@@ -1,11 +1,11 @@
 "use strict";
 
 /*
- * nylm's service worker: it keeps the pages of the apps that work offline
+ * nylm's service worker: it keeps the page and the apps that work offline
  * (home, notes, plants) on the device, so they open without the server and
  * work from what they keep (see notes.js, plants.js). Browsers run it only
- * over HTTPS. The other apps (music, server) are online only: their pages
- * are never kept, so offline the browser says it can't reach them.
+ * over HTTPS. The other apps (music, server) are online only: their modules
+ * are never kept, so offline the page says they need the server.
  *
  * The kept pages (SHELL_FILES) come from the server whenever it answers,
  * and each answer is kept; when it does not answer within NETWORK_MS (or
@@ -24,8 +24,8 @@ const NETWORK_MS = 4000;
 const SHELL_FILES = [
   "/", "/common.js", "/home.js", "/style.css", "/favicon.svg", "/manifest.json",
   "/icon-192.png", "/icon-512.png",
-  "/notes/", "/notes/notes.js", "/notes/notes.css",
-  "/plants/", "/plants/plants.js", "/plants/plants.css",
+  "/notes/notes.js", "/notes/notes.css",
+  "/plants/plants.js", "/plants/plants.css",
 ];
 
 self.addEventListener("install", (event) => {

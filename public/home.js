@@ -1,5 +1,3 @@
-"use strict";
-
 /* nylm home page: one tile per app, each with a short live summary. */
 
 /* Pills summing up the plants due list (late, today, this week) and the
@@ -69,10 +67,10 @@ async function serverSummary() {
 }
 
 const APPS = [
-  { name: "Notes", href: "/notes/", summary: notesSummary },
-  { name: "Plants", href: "/plants/", summary: plantsSummary },
-  { name: "Music", href: "/music/", summary: musicSummary },
-  { name: "Server", href: "/server/", summary: serverSummary },
+  { name: "Notes", href: "#/notes", summary: notesSummary },
+  { name: "Plants", href: "#/plants", summary: plantsSummary },
+  { name: "Music", href: "#/music", summary: musicSummary },
+  { name: "Server", href: "#/server", summary: serverSummary },
 ];
 
 /* A tile's pills; "Offline" when the server is out of reach. */
@@ -95,4 +93,7 @@ async function homePage() {
     el("nav", { class: "tiles", "aria-label": "Apps" }, tiles));
 }
 
-startApp(homePage, { home: true });
+/* Home has one page, whatever the hash says. */
+export function route() {
+  return homePage();
+}

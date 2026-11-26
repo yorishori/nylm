@@ -51,12 +51,17 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    answers JSON. The two exceptions (approved): `GET /api/music/art` sends a
    stored album art picture as it is, and `GET /api/plants/photo` a stored
    journal photo. The backend NEVER generates HTML.
-2. The frontend builds all UI in JavaScript. Each app is a page:
-   `public/<app>/index.html` with its own `<app>.js` (and `<app>.css`);
-   the home page is `public/index.html` + `home.js`. Anything more than one
-   page needs (helpers, session, router, dropdown, calendar, colour picker)
-   lives in `public/common.js`, and look shared by all pages in
-   `public/style.css`. Use the common dropdown and calendar, never native
+2. The frontend builds all UI in JavaScript, on one page (approved
+   2026-11-26): `public/index.html` loads `public/common.js` (app bar,
+   session, hash router, job panel). Each app is an ES module
+   `public/<app>/<app>.js` (and `<app>.css`), listed in `APP_LIST` in
+   `common.js`, that exports `route(parts)` (and `start()` if it needs one);
+   it is imported when first opened and its paths are `#/<app>/...`
+   (`navButton()`, `go()` and `appPage()` add the app). Home is
+   `public/home.js`. `public/<app>/index.html` only redirects old links.
+   Anything more than one app needs (helpers, session, router, dropdown,
+   calendar, colour picker) lives in `public/common.js`, and look shared by
+   all apps in `public/style.css`. Use the common dropdown and calendar, never native
    `<select>` or date inputs. Data goes in with `textContent` /
    `createTextNode` (the `el()` helper) and NEVER with `innerHTML`,
    `outerHTML`, `insertAdjacentHTML`, `document.write` or `eval`.

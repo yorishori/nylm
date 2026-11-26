@@ -17,8 +17,11 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
   most 32, each 60 s idle and 1000 requests), so a browser does not
   connect and do the TLS handshake again for each one; a client that
   connected before resumes its TLS session.
-- The frontend (`public/`) builds the whole UI in JavaScript, one page per app
-  (`/plants/`) plus the home page; the server only serves files and JSON.
+- The frontend (`public/`) builds the whole UI in JavaScript on one page:
+  `common.js` has the app bar, the session and the router, and loads each
+  app (an ES module) when it is first opened (`#/plants/...`); the server
+  only serves files and JSON. The Jobs button in the bar shows what runs,
+  in every app.
 - Files from `public/` carry an ETag: the browser keeps them and asks each
   time whether they changed (304 Not Modified when they did not). Text
   files and JSON of 1 KiB or more go as gzip (zlib) to a browser that
@@ -66,9 +69,9 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/auth.c`      | password hashing (Argon2id), sessions                    |
 | `src/db.c`        | SQLite connection, applies migrations                    |
 | `src/migrations.c`| the schema, one appended entry per change                |
-| `public/`         | home page, `common.js` + `style.css` shared by all pages |
-| `public/<app>/`   | one page per app: `index.html`, `<app>.js`, `<app>.css`  |
-| `public/sw.js`    | service worker: keeps the pages on the device (offline)  |
+| `public/`         | the page: `index.html`, `common.js`, `style.css`, `home.js` |
+| `public/<app>/`   | one module per app: `<app>.js`, `<app>.css` (`index.html`: old links) |
+| `public/sw.js`    | service worker: keeps the page, notes and plants on the device (offline) |
 | `tests/`          | unit tests (`test_*.c`), end-to-end (`smoke.sh`)         |
 | `deploy/`         | `install.sh`, systemd unit, root action scripts          |
 
@@ -127,10 +130,10 @@ again everywhere.
 Over HTTPS nylm is a web app a phone can install: open it in Chrome, then
 menu → Install app (or Add to home screen). It opens like an app, from its
 own icon (`manifest.json`, `icon-*.png`). Its service worker (`sw.js`)
-keeps the pages of home, notes and plants on the phone: they come from the
+keeps the page, home, notes and plants on the phone: they come from the
 server when it answers (within 4 seconds) and from the phone's copy when it
 does not, so they open offline. Music and server are online only: their
-pages are never kept. It never keeps API answers; notes and plants work
+modules are never kept, and offline the page says they need the server. It never keeps API answers; notes and plants work
 offline from their own copies (see Notes, Plants). Over plain HTTP browsers
 allow neither.
 

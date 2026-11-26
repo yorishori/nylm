@@ -1,7 +1,5 @@
-"use strict";
-
 /*
- * Notes app (/notes/). Sections by URL hash:
+ * Notes app, a module of nylm's one page (public/common.js). Sections, after #/notes:
  *   #/notes   quick reminders, then the notes, shown by tag and found by text
  *   #/tags    the tags: add, rename, recolour, delete
  *   #/stats   a few numbers about it all
@@ -209,6 +207,11 @@ function waitingText() {
  * any other field, it waits for the next redraw.
  */
 async function showChanges() {
+  /* Another app shows: notes are shown again when it is opened. */
+  if (currentApp !== "notes") {
+    staleView = true;
+    return;
+  }
   const a = document.activeElement;
   const field = a && app.contains(a) && (a.tagName === "TEXTAREA" || a.tagName === "INPUT");
   if (field && !a.hasAttribute("data-draft") && a.value) {
@@ -249,10 +252,10 @@ async function sync() {
   })();
   try {
     await syncRun;
-    setStatus(`Synced ${showTime(state.synced / 1000)}.${waitingText()}`);
+    if (currentApp === "notes") setStatus(`Synced ${showTime(state.synced / 1000)}.${waitingText()}`);
   } catch (err) {
     if (err instanceof ApiError && err.status === 0) {
-      setStatus(`Offline: working on this device.${waitingText()}`);
+      if (currentApp === "notes") setStatus(`Offline: working on this device.${waitingText()}`);
     } else {
       handleError(err);
     }
@@ -351,14 +354,7 @@ const TABS = [
 ];
 
 function shell(active, ...content) {
-  return el("section", { class: "page" },
-    el("header", { class: "app-head" },
-      el("h1", {}, "Notes"),
-      el("nav", { class: "tabs", "aria-label": "Notes sections" },
-        TABS.map(([key, label]) =>
-          el("a", { href: `#/${key}`, "aria-current": key === active ? "page" : null },
-             label)))),
-    ...content);
+  return appPage("Notes", TABS, active, ...content);
 }
 
 function liveTags() {
@@ -750,7 +746,7 @@ function statsPage() {
 
 /* ["tags"] -> the tags page, etc. Unknown hashes go to Notes. Each page
  * shown syncs (soon, to gather quick changes into one request). */
-function route(parts) {
+export function route(parts) {
   const [section, extra] = parts;
   const page = extra !== undefined ? null
              : section === "notes" ? notesPage
@@ -770,7 +766,7 @@ function route(parts) {
   return page();
 }
 
-async function start() {
+export async function start() {
   try {
     await loadState();
   } catch (err) {
@@ -789,7 +785,4 @@ async function start() {
     staleView = true;
     sync();
   });
-  startApp(route);
 }
-
-start();

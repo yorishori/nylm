@@ -14,7 +14,8 @@
  * Three layouts: wide (>= 56rem: two columns), vertical (one column),
  * small (<= 21rem, e.g. 3-inch phones: tighter, stacked buttons).
  *
- * Shared by every page; each app adds its own /<app>/<app>.css.
+ * Shared by every app; each adds its own /<app>/<app>.css, on only while it
+ * shows (public/common.js).
  */
 :root {
   --surface: #2b2e3b;
@@ -90,9 +91,39 @@ textarea:focus-visible, [role="listbox"]:focus-visible {
   margin: 0 auto;
   padding: 1rem var(--gap) 0.5rem;
 }
-.brand { font-weight: 700; font-size: 1.2rem; }
+.brand { font-weight: 700; font-size: 1.2rem; color: var(--text); text-decoration: none; }
 .status { flex: 1 1 8rem; color: var(--muted); font-size: 0.85rem; min-height: 1.3em; }
 .status.error { color: var(--rose); }
+
+/* The apps, always one tap away; the one showing is underlined. */
+.apps { display: flex; gap: 0.25rem 1rem; overflow-x: auto; scrollbar-width: none; }
+.apps a {
+  color: var(--muted);
+  text-decoration: none;
+  padding: 0.2rem 0;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+.apps a:hover { color: var(--text); }
+.apps a[aria-current] { color: var(--text); border-bottom-color: var(--sky); }
+
+/* Jobs: how many run, in every app; the panel lists them, under the bar's
+ * right end (the bar holds it, so it fits on a phone too). */
+.bar { position: relative; }
+.btn.jobs.busy { color: var(--sky); }
+.btn.jobs.busy::before { content: "● "; }
+.btn.jobs.bad { color: var(--rose); }
+.jobs-panel {
+  position: absolute;
+  right: var(--gap);
+  top: calc(100% + 0.4rem);
+  z-index: 30;
+  width: min(22rem, calc(100vw - 2 * var(--gap)));
+}
+.jobs-panel h2 { font-size: 1rem; margin: 0 0 0.4rem; }
+.jobs-panel h2:not(:first-child) { margin-top: 0.9rem; }
+.jobs-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.loading { color: var(--muted); }
 
 main {
   max-width: 46rem;
@@ -485,6 +516,7 @@ legend { padding: 0; }
 
 @media (min-width: 56rem) {
   .bar, main { max-width: 74rem; padding-inline: 2rem; }
+  .jobs-panel { right: 2rem; }
   .list.cols { grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr)); }
   .split {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

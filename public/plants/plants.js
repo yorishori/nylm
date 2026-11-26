@@ -1,7 +1,5 @@
-"use strict";
-
 /*
- * Plants app (/plants/). Sections by URL hash:
+ * Plants app, a module of nylm's one page (public/common.js). Sections, after #/plants:
  *   #/due            what to do, soonest first
  *   #/plants[/ID]    plants, or one plant with its care rules and its
  *                    journal (care log, notes and photos)
@@ -200,10 +198,11 @@ async function sendQueue() {
   } finally {
     sending = false;
   }
+  /* Only the plants app shows them again (another may show meanwhile). */
   if (sent) {
     setStatus(`Sent ${plural(sent, "entry", "entries")} logged on this device`);
-    refresh();
-  } else if (queue.entries.some((e) => e.error)) {
+    if (currentApp === "plants") refresh();
+  } else if (queue.entries.some((e) => e.error) && currentApp === "plants") {
     refresh();
   }
 }
@@ -241,14 +240,7 @@ const TABS = [
 ];
 
 function shell(active, ...content) {
-  return el("section", { class: "page" },
-    el("header", { class: "app-head" },
-      el("h1", {}, "Plants"),
-      el("nav", { class: "tabs", "aria-label": "Plants sections" },
-        TABS.map(([key, label]) =>
-          el("a", { href: `#/${key}`, "aria-current": key === active ? "page" : null },
-             label)))),
-    ...content);
+  return appPage("Plants", TABS, active, ...content);
 }
 
 /* Logs care done on a date, then shows the page again. */
@@ -1210,7 +1202,7 @@ async function typesPage() {
 /* ---- routing ----------------------------------------------------------- */
 
 /* The page of parts; built from what this device kept when offline. */
-async function route(parts) {
+export async function route(parts) {
   keptTime = null;
   const page = await pageOf(parts);
   if (page && keptTime !== null) {
@@ -1244,7 +1236,7 @@ function pageOf(parts) {
 
 /* Sends what waits, then keeps every page for offline use; again when
  * the device comes back online or the app back to the screen. */
-async function start() {
+export async function start() {
   try {
     queue = (await localGet("plants-queue")) || queue;
     /* Entries kept before keys were the server's get one now. */
@@ -1257,8 +1249,5 @@ async function start() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") catchUp();
   });
-  await startApp(route);
   catchUp();
 }
-
-start();

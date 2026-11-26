@@ -1,7 +1,5 @@
-"use strict";
-
 /*
- * Music app (/music/). Sections by URL hash:
+ * Music app, a module of nylm's one page (public/common.js). Sections, after #/music:
  *   #/albums       every album (tracks sharing ALBUM and ALBUMARTIST) in an
  *                  editable table with filters, and the library scan
  *   #/album/ID     the tracks of the album of track ID, every tag editable
@@ -216,7 +214,6 @@ function relative(path) {
 
 /* ---- shell --------------------------------------------------------------- */
 
-const tabLabels = {};
 
 function changesLabel(pending) {
   return pending ? `Changes (${pending})` : "Changes";
@@ -228,24 +225,15 @@ function shell(active, overview, ...content) {
                 ["names", "Names"], ["duplicates", "Duplicates"], ["fixes", "Fixes"],
                 ["files", "Files"], ["qobuz", "Qobuz"], ["navidrome", "Navidrome"],
                 ["dap", "DAP"], ["info", "Info"]];
-  return el("section", { class: "page" },
-    el("header", { class: "app-head" },
-      el("h1", {}, "Music"),
-      el("nav", { class: "tabs", "aria-label": "Music sections" },
-        tabs.map(([key, label]) => {
-          const a = el("a", { href: `#/${key}`, "aria-current": key === active ? "page" : null },
-                       label);
-          tabLabels[key] = a;
-          return a;
-        }))),
-    ...content);
+  return appPage("Music", tabs, active, ...content);
 }
 
 /* Updates the Changes tab's count after a change was queued. */
 async function updatePendingCount() {
   const o = await api("GET", "/api/music");
-  if (tabLabels.changes && tabLabels.changes.isConnected) {
-    tabLabels.changes.textContent = changesLabel(o.pending);
+  const tab = app.querySelector('nav.tabs a[data-tab="changes"]');
+  if (tab) {
+    tab.textContent = changesLabel(o.pending);
   }
 }
 
@@ -3105,7 +3093,7 @@ async function infoPage() {
 /* ---- routing ------------------------------------------------------------- */
 
 /* ["album", "3"] -> that album, etc. Anything else goes to the albums. */
-function route(parts) {
+export function route(parts) {
   const [section, rawId] = parts;
   const id = Number(rawId);
   if (section === "album" && Number.isInteger(id) && id > 0) return albumPage(id);
@@ -3123,4 +3111,3 @@ function route(parts) {
   return null;
 }
 
-startApp(route);

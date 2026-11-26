@@ -1,20 +1,18 @@
 "use strict";
 
 /*
- * Shared by every nylm page: helpers, forms, the session (login / logout),
- * the hash router, and the UI parts every app uses: dropdown, calendar,
- * colour picker.
+ * nylm's one page: the app bar, the session (login / logout), the hash
+ * router that loads each app (see "the apps" below), the job panel, and
+ * what every app uses: helpers, forms, dropdown, calendar, colour picker.
  *
- * Each app is a page (public/<app>/index.html) that loads this file and then
- * its own script, which calls startApp(route). The server only serves files
- * and JSON; everything the user sees is built in JavaScript. Rule: data goes
- * into the page with textContent (via el()), never innerHTML.
+ * The server only serves files and JSON; everything the user sees is built
+ * in JavaScript. Rule: data goes into the page with textContent (via el()),
+ * never innerHTML.
  */
 
 const app = document.getElementById("app");
 const statusLine = document.getElementById("status");
 const logoutButton = document.getElementById("logout");
-const homeButton = document.getElementById("home");
 
 /* ---- helpers ---------------------------------------------------------- */
 
@@ -63,6 +61,7 @@ async function api(method, path, body) {
   if (!res.ok) {
     throw new ApiError(res.status, (data && data.error) || res.statusText);
   }
+  if (res.status === 202) pollJobs(); /* a job was started */
   return data;
 }
 
@@ -78,10 +77,6 @@ function field(label, control, hint) {
  * A button that goes to another page. Everything that navigates looks like
  * a button; text is never a link.
  */
-function navButton(label, href, extra) {
-  return el("a", { class: extra ? "btn " + extra : "btn", href }, label);
-}
-
 /*
  * A group that opens and closes: a button with label (text or nodes) and
  * the content it shows, made by content() when it first opens. -> an li
@@ -730,41 +725,155 @@ function localClear() {
   return localRun("readwrite", (store) => store.clear());
 }
 
-/* ---- pages and session ------------------------------------------------- */
+/* ---- the apps ------------------------------------------------------------ */
 
-/* The page's router: (parts of the hash) -> Promise of the page, or null if
- * it navigated elsewhere. Set by startApp(). */
-let pageRoute = null;
+/*
+ * nylm is one page: this file, then each app as an ES module
+ * (public/<id>/<id>.js), imported when it is first opened. A module exports
+ * route(parts) -> Promise of its page, or null if it went elsewhere, and
+ * may export start(), run once when it is first opened. Its stylesheet is
+ * on only while it shows. Home is the app "".
+ */
+const APP_LIST = [
+  { id: "", name: "Home", module: "/home.js", css: null },
+  { id: "notes", name: "Notes", module: "/notes/notes.js", css: "/notes/notes.css" },
+  { id: "plants", name: "Plants", module: "/plants/plants.js", css: "/plants/plants.css" },
+  { id: "music", name: "Music", module: "/music/music.js", css: "/music/music.css" },
+  { id: "server", name: "Server", module: "/server/server.js", css: "/server/server.css" },
+];
+
+/* The id of the app showing (null before the first). */
+let currentApp = null;
+const appModules = new Map(); /* id -> Promise of the started module */
+const appSheets = new Map();  /* id -> its <link> */
 
 /* Each render bumps this; a render that finds it changed was overtaken. */
 let renderSeq = 0;
 
-/* "#/journal/3" -> ["journal", "3"] */
-function hashParts() {
+/* "#/music/album/3" -> ["music", "album", "3"] */
+function hashAll() {
   return location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
 }
 
-function go(hash) {
-  if (location.hash === hash) refresh();
-  else location.hash = hash;
+/* The app a hash's parts are for (home if the first is not an app's id). */
+function appOf(all) {
+  return APP_LIST.find((a) => a.id && a.id === all[0]) || APP_LIST[0];
 }
 
-/* Builds the current page again, e.g. after a change was saved. */
+/* "#/album/3" (a path in the app showing) -> "#/music/album/3". */
+function appHref(path) {
+  const rest = path.replace(/^#\/?/, "");
+  return "#/" + [currentApp, rest].filter(Boolean).join("/");
+}
+
+/* Goes to a path in the app showing ("#/album/3"). */
+function go(hash) {
+  const target = appHref(hash);
+  if (location.hash === target) refresh();
+  else location.hash = target;
+}
+
+/* A link in the app showing, styled as a button. */
+function navButton(label, href, extra) {
+  return el("a", { class: extra ? "btn " + extra : "btn",
+                   href: href.startsWith("#") ? appHref(href) : href }, label);
+}
+
+/*
+ * An app's page: its title, its sections as tabs ([[key, label]], each a
+ * link to "#/key" in the app; the one shown is active), then content.
+ */
+function appPage(title, tabs, active, ...content) {
+  return el("section", { class: "page" },
+    el("header", { class: "app-head" },
+      el("h1", {}, title),
+      el("nav", { class: "tabs", "aria-label": `${title} sections` },
+        tabs.map(([key, label]) =>
+          el("a", { href: appHref(`#/${key}`), "data-tab": key,
+                    "aria-current": key === active ? "page" : null }, label)))),
+    ...content);
+}
+
+/* Imports app a (its stylesheet first) and starts it, once. */
+function loadApp(a) {
+  if (!appModules.has(a.id)) {
+    const loading = (async () => {
+      if (a.css) {
+        const link = el("link", { rel: "stylesheet", href: a.css });
+        const ready = new Promise((resolve, reject) => {
+          link.addEventListener("load", resolve);
+          link.addEventListener("error", () => reject(new TypeError(a.css)));
+        });
+        document.head.append(link);
+        appSheets.set(a.id, link);
+        await ready;
+      }
+      const mod = await import(a.module);
+      if (mod.start) await mod.start();
+      return mod;
+    })();
+    /* A failed load (offline) is tried again next time. */
+    appModules.set(a.id, loading.catch((err) => {
+      appModules.delete(a.id);
+      throw err;
+    }));
+  }
+  return appModules.get(a.id);
+}
+
+/* Makes a the app showing: its stylesheet, the title, the app bar. */
+function showApp(a) {
+  if (currentApp !== a.id) {
+    setStatus(""); /* the last app's news */
+    app.replaceChildren(el("p", { class: "loading" }, "Loading…"));
+  }
+  currentApp = a.id;
+  for (const [id, link] of appSheets) link.disabled = id !== a.id;
+  document.title = a.id ? `${a.name} · nylm` : "nylm";
+  for (const link of appNav.querySelectorAll("a")) {
+    link.toggleAttribute("aria-current", link.dataset.app === a.id);
+  }
+}
+
+/* Builds the page of the hash again, e.g. after a change was saved. */
 async function refresh() {
   const seq = ++renderSeq;
-  logoutButton.hidden = false;
+  showBar(true);
   if (openPopover) popoverClosed(openPopover.owner);
+  const all = hashAll();
+  const a = appOf(all);
   try {
-    const page = await pageRoute(hashParts());
+    let mod;
+    try {
+      mod = await loadApp(a);
+    } catch (err) {
+      /* An app that is not kept on the device needs the server. */
+      throw err instanceof TypeError
+        ? new ApiError(0, `${a.name} needs nylm, which can't be reached: offline?`)
+        : err;
+    }
+    if (seq !== renderSeq) return;
+    showApp(a);
+    const page = await mod.route(a.id ? all.slice(1) : all);
     if (page && seq === renderSeq) app.replaceChildren(page);
   } catch (err) {
     if (seq === renderSeq) handleError(err);
   }
 }
 
+/* ---- session ------------------------------------------------------------- */
+
+/* The app bar's parts that need a login. */
+function showBar(loggedIn) {
+  logoutButton.hidden = !loggedIn;
+  appNav.hidden = !loggedIn;
+  jobsBox.hidden = !loggedIn;
+  if (loggedIn && jobsTimer === null) pollJobs();
+}
+
 function renderLogin() {
   renderSeq++; /* drop any page still loading */
-  logoutButton.hidden = true;
+  showBar(false);
   const password = el("input", { type: "password", name: "password", required: true,
                                  autocomplete: "current-password" });
   app.replaceChildren(form({ class: "raised login" }, async () => {
@@ -803,19 +912,98 @@ function handleError(err) {
   return false;
 }
 
+/* ---- jobs ------------------------------------------------------------------ */
+
 /*
- * Starts a page: route(parts) builds it from the URL hash. home: this is the
- * home page (no Home button).
+ * The app bar's Jobs button: how many of nylm's jobs run (GET /api/jobs,
+ * every app's), and a panel that lists them and the ones that failed,
+ * each a link to its app. It checks every POLL_MS while one runs, else
+ * every JOBS_IDLE_MS, and at once after a job was started (a 202).
  */
-async function startApp(route, { home } = {}) {
+const JOBS_IDLE_MS = 30000;
+let jobsTimer = null;
+
+function jobRunning(j) {
+  return j.queued || ["active", "activating", "deactivating", "reloading"].includes(j.active);
+}
+
+function jobItem(j, when) {
+  return el("li", {},
+    el("a", { href: `#/${j.app}` }, j.label),
+    el("span", { class: "muted" }, ` ${when}`));
+}
+
+function showJobs(list) {
+  const running = list.filter(jobRunning);
+  const failed = list.filter((j) => !jobRunning(j) && j.active === "failed");
+  jobsButton.textContent = running.length ? `Jobs: ${running.length} running` : "Jobs";
+  jobsButton.classList.toggle("busy", running.length > 0);
+  jobsButton.classList.toggle("bad", failed.length > 0);
+  jobsPanel.replaceChildren(...[
+    el("h2", {}, "Running"),
+    running.length
+      ? el("ul", {}, running.map((j) => jobItem(j, j.started ? `since ${showTime(j.started)}`
+                                                              : "waiting to start")))
+      : el("p", { class: "muted" }, "Nothing runs."),
+    failed.length ? el("h2", {}, "Failed") : null,
+    failed.length
+      ? el("ul", {}, failed.map((j) => jobItem(j, j.ended ? showTime(j.ended) : "")))
+      : null].filter(Boolean));
+}
+
+async function pollJobs() {
+  clearTimeout(jobsTimer);
+  jobsTimer = null;
+  if (document.visibilityState !== "visible" || logoutButton.hidden) return;
+  let running = false;
+  try {
+    const { jobs } = await api("GET", "/api/jobs");
+    showJobs(jobs);
+    running = jobs.some(jobRunning);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    jobsButton.textContent = "Jobs: ?";
+  }
+  if (!logoutButton.hidden) jobsTimer = setTimeout(pollJobs, running ? POLL_MS : JOBS_IDLE_MS);
+}
+
+function toggleJobs() {
+  const open = jobsPanel.hidden;
+  const close = (refocus) => {
+    jobsPanel.hidden = true;
+    jobsButton.setAttribute("aria-expanded", "false");
+    popoverClosed(jobsBox);
+    if (refocus) jobsButton.focus();
+  };
+  if (!open) {
+    close(false);
+    return;
+  }
+  jobsPanel.hidden = false;
+  jobsButton.setAttribute("aria-expanded", "true");
+  popoverOpened(jobsBox, jobsPanel, close);
+  pollJobs();
+}
+
+/* ---- start ------------------------------------------------------------------ */
+
+const appNav = el("nav", { class: "apps", "aria-label": "Apps", hidden: true },
+  APP_LIST.filter((a) => a.id).map((a) =>
+    el("a", { href: `#/${a.id}`, "data-app": a.id }, a.name)));
+const jobsButton = el("button", { class: "btn jobs", type: "button", "aria-expanded": "false",
+                                  "aria-controls": "jobs-panel", onclick: toggleJobs }, "Jobs");
+const jobsPanel = el("div", { id: "jobs-panel", class: "jobs-panel raised", hidden: true });
+const jobsBox = el("div", { class: "jobs-box", hidden: true }, jobsButton, jobsPanel);
+
+async function startShell() {
   /* The service worker keeps the pages for offline use and makes nylm an
    * app a phone can install. Browsers have it only over HTTPS. */
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js")
       .catch((err) => setStatus("Offline use is off: " + err.message, true));
   }
-  pageRoute = route;
-  homeButton.hidden = Boolean(home);
+  document.querySelector(".brand").after(appNav);
+  logoutButton.before(jobsBox);
   logoutButton.addEventListener("click", async () => {
     /* What this device keeps goes with the session. */
     try {
@@ -833,6 +1021,9 @@ async function startApp(route, { home } = {}) {
     renderLogin();
   });
   window.addEventListener("hashchange", refresh);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !logoutButton.hidden) pollJobs();
+  });
   try {
     await api("GET", "/api/session");
     refresh();
@@ -842,3 +1033,5 @@ async function startApp(route, { home } = {}) {
     else handleError(err);
   }
 }
+
+startShell();

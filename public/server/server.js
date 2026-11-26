@@ -1,7 +1,5 @@
-"use strict";
-
 /*
- * Server app (/server/). Sections by URL hash:
+ * Server app, a module of nylm's one page (public/common.js). Sections, after #/server:
  *   #/system   the host (uptime, load, memory, temperatures, whether a
  *              reboot is needed), the services (systemd units), its disks,
  *              their SMART health, what takes the room on them, and the
@@ -35,13 +33,7 @@ const ACTION_TEXT = {
 };
 
 function shell(active, ...content) {
-  return el("section", { class: "page" },
-    el("header", { class: "app-head" },
-      el("h1", {}, "Server"),
-      el("nav", { class: "tabs", "aria-label": "Server sections" },
-        TABS.map(([key, label]) =>
-          el("a", { href: `#/${key}`, "aria-current": key === active ? "page" : null }, label)))),
-    ...content);
+  return appPage("Server", TABS, active, ...content);
 }
 
 /* ---- helpers ------------------------------------------------------------- */
@@ -437,7 +429,7 @@ function waitForReboot(uptimeBefore) {
       const h = await api("GET", "/api/server");
       if (h.uptime < uptimeBefore) {
         setStatus("The server is back");
-        refresh();
+        if (currentApp === "server") refresh();
         return;
       }
     } catch (err) {
@@ -719,7 +711,7 @@ async function networkPage() {
 
 /* ---- routing ------------------------------------------------------------- */
 
-function route(parts) {
+export function route(parts) {
   const [section, rest] = parts;
   if (section === "system" && rest === undefined) return systemPage();
   if (section === "containers" && rest === undefined) return containersPage();
@@ -730,4 +722,3 @@ function route(parts) {
   return null;
 }
 
-startApp(route);
