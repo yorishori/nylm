@@ -108,7 +108,7 @@ static void handle(struct request *req, struct response *res)
     if (strncmp(req->path, "/api/", 5) == 0) {
         router_dispatch(req, res);
     } else if (strcmp(req->method, "GET") == 0) {
-        static_serve(cfg->public_dir, req->path, res);
+        static_serve(cfg->public_dir, req, res);
     } else {
         http_text(res, 405, "405 Method Not Allowed\n");
         if (http_add_header(res, "Allow", "GET") != 0)

@@ -16,6 +16,8 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
   arena, freed when it ends.
 - The frontend (`public/`) builds the whole UI in JavaScript, one page per app
   (`/plants/`) plus the home page; the server only serves files and JSON.
+- Files from `public/` carry an ETag: the browser keeps them and asks each
+  time whether they changed (304 Not Modified when they did not).
 - Access: bind to WireGuard + LAN addresses only → drop clients outside the
   allowed subnets → HTTPS, with nylm's own certificate authority → password
   login with a session cookie.

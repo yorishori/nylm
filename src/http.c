@@ -261,6 +261,7 @@ const char *http_status_text(int status)
     case 201: return "Created";
     case 202: return "Accepted";
     case 204: return "No Content";
+    case 304: return "Not Modified";
     case 403: return "Forbidden";
     case 422: return "Unprocessable Content";
     case 503: return "Service Unavailable";
@@ -313,16 +314,21 @@ long http_send(struct conn *c, const struct response *res)
     size_t body_len = res->file_fd >= 0 ? res->file_size : res->body_len;
 
     char head[2048];
+    /* 204 and 304 have no body, and no Content-Length of one. */
+    int bodyless = res->status == 204 || res->status == 304;
+    char length[40] = "";
+    if (!bodyless)
+        snprintf(length, sizeof length, "Content-Length: %zu\r\n", body_len);
     int n = snprintf(head, sizeof head,
         "HTTP/1.1 %d %s\r\n"
-        "Content-Length: %zu\r\n"
+        "%s"
         "Connection: close\r\n"
         "Cache-Control: %s\r\n"
         "X-Content-Type-Options: nosniff\r\n"
         "Referrer-Policy: no-referrer\r\n"
         "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'self'\r\n",
-        res->status, http_status_text(res->status), body_len,
+        res->status, http_status_text(res->status), length,
         res->cache_control ? res->cache_control : "no-store");
     if (res->content_type != NULL && n > 0 && (size_t)n < sizeof head)
         n += snprintf(head + n, sizeof head - (size_t)n, "Content-Type: %s\r\n",
@@ -338,6 +344,8 @@ long http_send(struct conn *c, const struct response *res)
     if (conn_write(c, head, (size_t)n) != 0)
         return -1;
 
+    if (bodyless)
+        return 0;
     if (res->file_fd < 0) {
         if (body_len > 0 && conn_write(c, res->body, body_len) != 0)
             return -1;

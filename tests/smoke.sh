@@ -238,6 +238,26 @@ expect 400 "bad header"         -H "Bad Name: x" "$B/"
 expect 413 "body too large"     -H "$J" -H "Content-Length: 2000000" -X POST "$B/api/login"
 expect_header "content-security-policy: default-src 'self'" "CSP header" "$B/"
 expect_header "x-content-type-options: nosniff"             "nosniff header" "$B/"
+# Static files: an ETag, and 304 without the file when the browser has it.
+expect_header "^etag: \"[0-9a-f]*-[0-9a-f]*-[0-9a-f]*\.[0-9a-f]*\"" "static ETag" "$B/common.js"
+expect_header "cache-control: no-cache" "static revalidated" "$B/common.js"
+ETAG=$(curl -s -D - -o /dev/null "$B/common.js" | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+expect 304 "static not modified"   -H "If-None-Match: $ETAG" "$B/common.js"
+GOT=$(curl -s -o /dev/null -w '%{size_download}' -H "If-None-Match: $ETAG" "$B/common.js")
+[ "$GOT" = 0 ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: 304 has a body ($GOT bytes)"; }
+expect_header "^etag: $ETAG" "304 has the ETag" -H "If-None-Match: $ETAG" "$B/common.js"
+if curl -s -D - -o /dev/null -H "If-None-Match: $ETAG" "$B/common.js" | grep -qi '^content-length'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: 304 has a Content-Length"
+else
+    PASSED=$((PASSED + 1))
+fi
+expect 304 "static weak match"     -H "If-None-Match: \"x\", W/$ETAG" "$B/common.js"
+expect 304 "static any"            -H "If-None-Match: *" "$B/common.js"
+expect 200 "static other ETag"     -H "If-None-Match: \"x\"" "$B/common.js"
+expect 200 "static bad ETag list"  -H "If-None-Match: junk" "$B/common.js"
+expect 200 "other file, same ETag" -H "If-None-Match: $ETAG" "$B/home.js"
+expect 404 "missing file, any"     -H "If-None-Match: *" "$B/nope.js"
 
 expect 200 "health"             "$B/api/health"
 expect 404 "unknown api"        "$B/api/nope"
