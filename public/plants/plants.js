@@ -114,7 +114,8 @@ async function keepAll() {
  * Journal entries made while the server was out of reach: {unsynced,
  * entries: [{key, plant_id, care_type_id, date, note, photos: [{image,
  * thumb}], log_id: set once the entry is on the server, error: why the
- * server refused it}]}, kept on this device until sent.
+ * server refused it}]}, kept on this device until sent. key (newId()) goes
+ * with the entry each time it is sent: the server adds it once.
  */
 let queue = { unsynced: 0, entries: [] };
 let sending = false;
@@ -132,14 +133,15 @@ function queuedFor(plantId, typeId) {
 /* Adds a journal entry {plant_id, care_type_id, date, note}; when the
  * server is out of reach, keeps it on this device. true if it was sent. */
 async function addEntry(entry) {
+  const key = newId();
   try {
-    await api("POST", "/api/plants/log/add", entry);
+    await api("POST", "/api/plants/log/add", { key, ...entry });
     return true;
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 0)) throw err;
   }
-  queue.entries.push({ key: `${Date.now()}-${Math.random()}`, ...entry, photos: [],
-                       log_id: null, error: null });
+  /* The server may have it already (its answer lost): the key says so. */
+  queue.entries.push({ key, ...entry, photos: [], log_id: null, error: null });
   await saveQueue();
   return false;
 }
@@ -168,7 +170,8 @@ async function sendQueue() {
       try {
         if (!e.log_id) {
           const created = await api("POST", "/api/plants/log/add", {
-            plant_id: e.plant_id, care_type_id: e.care_type_id, date: e.date, note: e.note,
+            key: e.key, plant_id: e.plant_id, care_type_id: e.care_type_id, date: e.date,
+            note: e.note,
           });
           e.log_id = created.id;
           await saveQueue();
@@ -1244,6 +1247,8 @@ function pageOf(parts) {
 async function start() {
   try {
     queue = (await localGet("plants-queue")) || queue;
+    /* Entries kept before keys were the server's get one now. */
+    for (const e of queue.entries) if (!/^[0-9a-f]{32}$/.test(e.key)) e.key = newId();
   } catch (err) {
     setStatus(err.message, true);
   }

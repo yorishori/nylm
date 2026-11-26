@@ -48,12 +48,6 @@ async function saveState() {
   await localSet("notes", state);
 }
 
-/* A new id, made here: 32 random lowercase hex characters. */
-function newId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 function nowSeconds() {
   return Math.floor(Date.now() / 1000);
 }

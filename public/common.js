@@ -199,6 +199,13 @@ function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/* A new id, made on this device (it may be offline): 32 random lowercase
+ * hex characters, as the server's notes and plant entries take them. */
+function newId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /* A page-unique id for aria references. */
 let idSeq = 0;
 function uniqueId(prefix) {

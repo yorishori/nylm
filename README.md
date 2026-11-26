@@ -167,9 +167,10 @@ logged then (Done, a new journal entry, photos on it) waits on the device,
 shown as "Logged, waiting to sync", and is sent when the server answers
 again (when the app opens, comes back to the screen or the device is back
 online). An entry the server refuses keeps its reason, to discard or try
-again. Editing plants, rules and care types needs the server. If the
-server's reply to a sent entry is lost, it is sent again: a duplicate entry
-to delete by hand.
+again. Editing plants, rules and care types needs the server. Each entry
+has a key the device made (`POST /api/plants/log/add {key, ...}`, 32
+lowercase hex): when the server's answer is lost, the entry is sent again
+with it, and the server adds it only once.
 
 Each plant and care type has a colour from a fixed palette (butter, lime,
 mint, teal, sky, periwinkle, lavender, orchid). In the app a plant's colour

@@ -100,6 +100,13 @@ const char *const plants_migrations[] = {
     "    PRIMARY KEY (log_id, hash)"
     ") STRICT, WITHOUT ROWID;"
     "CREATE INDEX care_photos_by_hash ON care_photos (hash);",
+
+    /* 4: the key the device made for a log entry (32 lowercase hex,
+     * src/notes.h's ids), so an entry sent again (its answer was lost)
+     * is not added twice. Entries from before have none. */
+    "ALTER TABLE care_log ADD COLUMN key TEXT"
+    "    CHECK (key IS NULL OR (length(key) = 32 AND key NOT GLOB '*[^0-9a-f]*'));"
+    "CREATE UNIQUE INDEX care_log_by_key ON care_log (key) WHERE key IS NOT NULL;",
 };
 
 const int plants_migration_count = sizeof plants_migrations / sizeof plants_migrations[0];

@@ -359,6 +359,8 @@ TOMORROW=$(date -d tomorrow +%F)
 IN4=$(date -d '+4 days' +%F)
 LONG101=$(printf '%0101d' 0 | tr 0 a)
 LONG4001=$(printf '%04001d' 0 | tr 0 a)
+# k N: a log entry's key (the device makes them), N as 32 hex digits.
+k() { printf '"key":"%032x",' "$1"; }
 
 for route in "GET /api/plants" "GET /api/plants/due" "GET /api/plants/year" \
              "GET /api/plants/plant?id=1" \
@@ -496,21 +498,39 @@ post "rule delete bad id"      400 /api/plants/rules/delete '{"plant_id":1,"care
 
 # log
 L="\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TODAY\""
-post "log add"                 201 /api/plants/log/add "{$L,\"note\":\"\"}"
+post "log add"                 201 /api/plants/log/add "{$(k 2)$L,\"note\":\"\"}"
 expect_body '"id":1' "log add returns id"
+# The same key again (an answer the device did not get): nothing added.
+post "log add again"           200 /api/plants/log/add "{$(k 2)$L,\"note\":\"\"}"
+expect_body '{"id":1}' "log add again: the same entry"
+post "log add again, other"    200 /api/plants/log/add "{$(k 2)\"plant_id\":2,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"x\"}"
+expect_body '{"id":1}' "a key's entry stays as it was"
+post "log add no key"          400 /api/plants/log/add "{$L,\"note\":\"\"}"
+expect_body "'key' must be 32 lowercase hex characters" "log add says why"
+post "log add key 31"          400 /api/plants/log/add "{\"key\":\"$(printf '%031x' 1)\",$L,\"note\":\"\"}"
+post "log add key 33"          400 /api/plants/log/add "{\"key\":\"$(printf '%033x' 1)\",$L,\"note\":\"\"}"
+post "log add key upper"       400 /api/plants/log/add "{\"key\":\"$(printf '%032X' 171)\",$L,\"note\":\"\"}"
+post "log add key not hex"     400 /api/plants/log/add "{\"key\":\"$(printf '%031x' 1)g\",$L,\"note\":\"\"}"
+post "log add key number"      400 /api/plants/log/add "{\"key\":12,$L,\"note\":\"\"}"
+post "log add key null"        400 /api/plants/log/add "{\"key\":null,$L,\"note\":\"\"}"
+# A refused entry keeps nothing: its key may come again, right this time.
+post "log add refused"         400 /api/plants/log/add "{$(k 50)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TOMORROW\",\"note\":\"\"}"
+post "log add its key again"   201 /api/plants/log/add "{$(k 50)$L,\"note\":\"retried\"}"
+expect_body '{"id":2}' "the retried entry"
+post "log delete the retried"  204 /api/plants/log/delete '{"id":2}'
 expect 200 "due after log"     -b "$JAR" "$B/api/plants/plant?id=1"
 expect_body "\"care_type\":\"Watering\",\"care_type_color\":\"sky\",\"interval_days\":4,\"yearly_month\":null,\"yearly_day\":null,\"periods\":[],\"created\":\"$TODAY\",\"last_done\":\"$TODAY\",\"due\":\"$IN4\",\"days_left\":4" "logging moves the due date"
-post "log add note"            201 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"new leaf\nunfurling\"}"
-post "log add archived plant"  201 /api/plants/log/add "{\"plant_id\":2,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add future"          400 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TOMORROW\",\"note\":\"\"}"
-post "log add bad date"        400 /api/plants/log/add '{"plant_id":1,"care_type_id":1,"date":"2026-13-01","note":""}'
-post "log add 1899"            400 /api/plants/log/add '{"plant_id":1,"care_type_id":1,"date":"1899-12-31","note":""}'
-post "log add null date"       400 /api/plants/log/add '{"plant_id":1,"care_type_id":1,"date":null,"note":""}'
-post "log add note long"       400 /api/plants/log/add "{$L,\"note\":\"$LONG4001\"}"
-post "log add no type key"     400 /api/plants/log/add "{\"plant_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add plant missing"   404 /api/plants/log/add "{\"plant_id\":999,\"care_type_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add type missing"    404 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":999,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add type archived"   400 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":4,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add note"            201 /api/plants/log/add "{$(k 3)\"plant_id\":1,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"new leaf\nunfurling\"}"
+post "log add archived plant"  201 /api/plants/log/add "{$(k 4)\"plant_id\":2,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add future"          400 /api/plants/log/add "{$(k 5)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TOMORROW\",\"note\":\"\"}"
+post "log add bad date"        400 /api/plants/log/add '{'"$(k 6)"'"plant_id":1,"care_type_id":1,"date":"2026-13-01","note":""}'
+post "log add 1899"            400 /api/plants/log/add '{'"$(k 7)"'"plant_id":1,"care_type_id":1,"date":"1899-12-31","note":""}'
+post "log add null date"       400 /api/plants/log/add '{'"$(k 8)"'"plant_id":1,"care_type_id":1,"date":null,"note":""}'
+post "log add note long"       400 /api/plants/log/add "{$(k 9)$L,\"note\":\"$LONG4001\"}"
+post "log add no type key"     400 /api/plants/log/add "{$(k 10)\"plant_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add plant missing"   404 /api/plants/log/add "{$(k 11)\"plant_id\":999,\"care_type_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add type missing"    404 /api/plants/log/add "{$(k 12)\"plant_id\":1,\"care_type_id\":999,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add type archived"   400 /api/plants/log/add "{$(k 13)\"plant_id\":1,\"care_type_id\":4,\"date\":\"$TODAY\",\"note\":\"\"}"
 
 post "log update"              204 /api/plants/log/update "{\"id\":2,\"care_type_id\":null,\"date\":\"2026-01-01\",\"note\":\"edited\"}"
 post "log update missing"      404 /api/plants/log/update "{\"id\":999,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"\"}"
@@ -534,7 +554,7 @@ expect 405 "log list POST"     -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/plants/
 i=0
 while [ $i -lt 51 ]; do
     curl -s -o /dev/null -b "$JAR" -H "$J" \
-        -d "{\"plant_id\":3,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"$i\"}" \
+        -d "{$(k $((100 + i)))\"plant_id\":3,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"$i\"}" \
         "$B/api/plants/log/add"
     i=$((i + 1))
 done
@@ -654,8 +674,8 @@ else PASSED=$((PASSED + 1)); fi
 
 # year: the 52 weeks up to this one, Monday to Sunday
 FROM=$(date -d "$TODAY -$(( $(date +%u) - 1 + 51 * 7 )) days" +%F)
-post "log add year start"      201 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":1,\"date\":\"$FROM\",\"note\":\"\"}"
-post "log add before year"     201 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":1,\"date\":\"$(date -d "$FROM -1 day" +%F)\",\"note\":\"\"}"
+post "log add year start"      201 /api/plants/log/add "{$(k 14)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$FROM\",\"note\":\"\"}"
+post "log add before year"     201 /api/plants/log/add "{$(k 15)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$(date -d "$FROM -1 day" +%F)\",\"note\":\"\"}"
 expect 200 "year"              -b "$JAR" "$B/api/plants/year"
 expect_body "{\"from\":\"$FROM\",\"counts\":[{\"week\":0,\"plant_id\":1,\"care_type_id\":1,\"count\":1}," \
     "year starts 51 Mondays back, without the day before"

@@ -22,6 +22,7 @@
 #include "care.h"
 #include "db.h"
 #include "json.h"
+#include "notes.h"
 
 #define ID_MAX           9007199254740991L /* 2^53 - 1: exact in a JSON number */
 #define PLANT_NAME_MAX   100
@@ -1015,18 +1016,49 @@ static const char *get_log_fields(const cJSON *obj, struct log_fields *f)
     return NULL;
 }
 
-/* POST /api/plants/log/add {plant_id, care_type_id or null, date, note} -> 201 {id} */
+/*
+ * POST /api/plants/log/add {key, plant_id, care_type_id or null, date,
+ * note} -> 201 {id}. key is the device's for this entry (src/notes.h's
+ * ids): sent again, it adds nothing and answers 200 with the entry's id.
+ */
 void plants_log_add(struct request *req, struct response *res)
 {
     cJSON *obj = json_body(req, res);
     long plant_id;
     struct log_fields f;
-    if (obj == NULL || bad_request(res, get_id(obj, "plant_id", 0, &plant_id)) ||
+    const char *key;
+    if (obj == NULL)
+        return;
+    if (json_get_string(obj, "key", NOTES_ID_LEN, NOTES_ID_LEN, &key) != NULL ||
+        !notes_id_valid(key)) {
+        json_error(res, 400, "'key' must be 32 lowercase hex characters");
+        return;
+    }
+    sqlite3_stmt *st = prepare("SELECT id FROM care_log WHERE key = ?", "t", key);
+    int rc = st != NULL ? sqlite3_step(st) : SQLITE_ERROR;
+    double id = rc == SQLITE_ROW ? (double)sqlite3_column_int64(st, 0) : 0;
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE)
+        db_log_error(plants_db, "plants_log_add: key");
+    sqlite3_finalize(st);
+    if (rc == SQLITE_ROW) {
+        cJSON *out = cJSON_CreateObject();
+        if (out == NULL || cJSON_AddNumberToObject(out, "id", id) == NULL) {
+            json_error(res, 500, "internal error");
+            return;
+        }
+        json_reply(res, 200, out);
+        return;
+    }
+    if (rc != SQLITE_DONE) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (bad_request(res, get_id(obj, "plant_id", 0, &plant_id)) ||
         bad_request(res, get_log_fields(obj, &f)) || check_plant(res, plant_id) != 0 ||
         (f.type_id != 0 && check_type(res, f.type_id) != 0))
         return;
-    if (run("INSERT INTO care_log (plant_id, care_type_id, date, note) VALUES (?, ?, ?, ?)",
-            "iztt", plant_id, f.type_id, f.date, f.note) != 0) {
+    if (run("INSERT INTO care_log (plant_id, care_type_id, date, note, key) VALUES (?, ?, ?, ?, ?)",
+            "izttt", plant_id, f.type_id, f.date, f.note, key) != 0) {
         json_error(res, 500, "internal error");
         return;
     }
