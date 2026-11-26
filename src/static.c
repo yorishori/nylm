@@ -90,16 +90,17 @@ int static_etag_matches(const char *if_none_match, const char *etag)
     }
 }
 
-/* The file's ETag: its inode, size and change time, quoted, in the arena.
- * NULL when the arena is full. */
-static const char *file_etag(const struct stat *st)
+/* The file's ETag: its inode, size and change time, and "-gz" for its
+ * gzip, quoted, in the arena. NULL when the arena is full. */
+static const char *file_etag(const struct stat *st, int gzip)
 {
     char *etag = arena_alloc(STATIC_ETAG_MAX);
     if (etag == NULL)
         return NULL;
-    int n = snprintf(etag, STATIC_ETAG_MAX, "\"%" PRIxMAX "-%" PRIxMAX "-%" PRIxMAX ".%lx\"",
+    int n = snprintf(etag, STATIC_ETAG_MAX, "\"%" PRIxMAX "-%" PRIxMAX "-%" PRIxMAX ".%lx%s\"",
                      (uintmax_t)st->st_ino, (uintmax_t)st->st_size,
-                     (uintmax_t)st->st_mtim.tv_sec, (unsigned long)st->st_mtim.tv_nsec);
+                     (uintmax_t)st->st_mtim.tv_sec, (unsigned long)st->st_mtim.tv_nsec,
+                     gzip ? "-gz" : "");
     return n > 0 && n < STATIC_ETAG_MAX ? etag : NULL;
 }
 
@@ -127,8 +128,14 @@ void static_serve(const char *root, const struct request *req, struct response *
         return;
     }
 
-    const char *etag = file_etag(&st);
-    if (etag == NULL || http_add_header(res, "ETag", etag) != 0) {
+    /* A text file goes as gzip to a browser that takes it (src/server.c
+     * compresses it, by the same rule): another ETag, and caches must
+     * tell the two apart. */
+    const char *type = static_content_type(rel);
+    int compressible = http_compressible(type, (size_t)st.st_size);
+    const char *etag = file_etag(&st, compressible && http_accepts_gzip(req));
+    if (etag == NULL || http_add_header(res, "ETag", etag) != 0 ||
+        (compressible && http_add_header(res, "Vary", "Accept-Encoding") != 0)) {
         close(fd);
         fprintf(stderr, "static: %s: no room for its ETag\n", rel);
         http_text(res, 500, "500 Internal Server Error\n");
@@ -136,7 +143,7 @@ void static_serve(const char *root, const struct request *req, struct response *
     }
     /* The browser keeps the file and asks each time whether it changed. */
     res->cache_control = "no-cache";
-    res->content_type = static_content_type(rel);
+    res->content_type = type;
     if (static_etag_matches(http_header(req, "If-None-Match"), etag)) {
         close(fd);
         res->status = 304;

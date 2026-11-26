@@ -139,6 +139,27 @@ static void client_close(struct client *cl)
     conn_close(&cl->c);
 }
 
+/* Sends res as gzip when the client takes it and it is worth it (text,
+ * JSON; src/static.c gives the file's gzip its own ETag by the same rule). */
+static void compress(const struct request *req, struct response *res)
+{
+    size_t len = res->file_fd >= 0 ? res->file_size : res->body_len;
+    if (res->status == 304 || res->status == 204 || !http_compressible(res->content_type, len) ||
+        !http_accepts_gzip(req))
+        return;
+    if (res->file_fd < 0 && http_add_header(res, "Vary", "Accept-Encoding") != 0) {
+        http_text(res, 500, "500 Internal Server Error\n");
+        return;
+    }
+    if (http_gzip(res) != 0) {
+        fprintf(stderr, "server: %s %s: can not compress the answer\n", req->method, req->path);
+        if (res->file_fd >= 0)
+            close(res->file_fd);
+        http_response_init(res);
+        http_text(res, 500, "500 Internal Server Error\n");
+    }
+}
+
 /* Reads, handles and answers one request on cl. 1 if the connection stays
  * open for another, 0 if it must be closed. */
 static int serve_one(struct client *cl)
@@ -164,6 +185,7 @@ static int serve_one(struct client *cl)
     } else {
         req.client = cl->ip;
         handle(&req, &res);
+        compress(&req, &res);
         cl->requests++;
         keep = req.keep_alive && !req.pipelined && cl->requests < MAX_REQUESTS && !stopping;
     }

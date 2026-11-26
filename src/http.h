@@ -82,4 +82,20 @@ long http_send(struct conn *c, const struct response *res, int keep_alive);
 
 #define HTTP_IDLE_SECONDS 60 /* an open connection waits this long for a request */
 
+#define HTTP_GZIP_MIN 1024               /* smaller bodies go as they are... */
+#define HTTP_GZIP_MAX (32 * 1024 * 1024) /* ...and larger ones too */
+
+/* 1 if the request's Accept-Encoding takes gzip (or x-gzip, or "*") with a
+ * q above 0, else 0 (also when absent). */
+int http_accepts_gzip(const struct request *req);
+
+/* 1 if a body of this type and length is worth compressing: text, JSON or
+ * SVG, of HTTP_GZIP_MIN to HTTP_GZIP_MAX bytes. */
+int http_compressible(const char *content_type, size_t len);
+
+/* Replaces res's body (or file, which it reads and closes) with its gzip,
+ * in the arena, and adds Content-Encoding. 0, or -1 (logged; res may be
+ * half changed: answer 500). */
+int http_gzip(struct response *res);
+
 #endif

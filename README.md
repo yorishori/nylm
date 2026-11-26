@@ -20,7 +20,9 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 - The frontend (`public/`) builds the whole UI in JavaScript, one page per app
   (`/plants/`) plus the home page; the server only serves files and JSON.
 - Files from `public/` carry an ETag: the browser keeps them and asks each
-  time whether they changed (304 Not Modified when they did not).
+  time whether they changed (304 Not Modified when they did not). Text
+  files and JSON of 1 KiB or more go as gzip (zlib) to a browser that
+  takes it.
 - Access: bind to WireGuard + LAN addresses only → drop clients outside the
   allowed subnets → HTTPS, with nylm's own certificate authority → password
   login with a session cookie.
@@ -735,7 +737,7 @@ Configuration is environment variables; `nylm --help` lists them.
 Build needs `gcc`, `make` and the system libraries `sqlite` (3.44+), `cjson`,
 `openssl` (4.0+; the `openssl` command makes the certificate),
 `taglib` (2.0+),
-`libjpeg-turbo` and `libpng`, linked dynamically: `pacman -Syu` brings their
+`libjpeg-turbo`, `libpng` and `zlib`, linked dynamically: `pacman -Syu` brings their
 fixes. `make` builds `nylm`, `nylm-qobuz` and `nylm-musicbrainz`. The server app's root
 actions also use `smartmontools`, `wireguard-tools`, `pacman-contrib`,
 `fakeroot`, `zstd`, and `rsync` for the copy to your PC (`install.sh`

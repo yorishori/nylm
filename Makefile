@@ -2,8 +2,8 @@ CC      = gcc
 CFLAGS  = -std=c11 -Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -MMD -MP
 LDFLAGS =
 # System libraries (Arch packages: sqlite, cjson, openssl, taglib, libjpeg-turbo,
-# libpng).
-LDLIBS  = -lsqlite3 -lcjson -lcrypto -ltag_c -ljpeg -lpng16
+# libpng, zlib).
+LDLIBS  = -lsqlite3 -lcjson -lcrypto -ltag_c -ljpeg -lpng16 -lz
 # libssl: the server's HTTPS (approved 2026-10-19), and nylm-qobuz and
 # nylm-musicbrainz, the services that talk to the internet.
 SSLLIBS = -lssl

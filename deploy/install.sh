@@ -44,7 +44,7 @@ iface_cidr() {
 }
 
 step "packages"
-pacman -S --needed --noconfirm gcc make openssl sqlite cjson taglib libjpeg-turbo libpng \
+pacman -S --needed --noconfirm gcc make openssl sqlite cjson taglib libjpeg-turbo libpng zlib \
     smartmontools wireguard-tools pacman-contrib fakeroot zstd rsync \
     sudo curl iproute2 util-linux
 

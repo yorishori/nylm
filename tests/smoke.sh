@@ -258,6 +258,33 @@ expect 200 "static other ETag"     -H "If-None-Match: \"x\"" "$B/common.js"
 expect 200 "static bad ETag list"  -H "If-None-Match: junk" "$B/common.js"
 expect 200 "other file, same ETag" -H "If-None-Match: $ETAG" "$B/home.js"
 expect 404 "missing file, any"     -H "If-None-Match: *" "$B/nope.js"
+# gzip for a browser that takes it: text files and JSON, not pictures or
+# small answers; the gzip has its own ETag.
+GZ="Accept-Encoding: gzip, deflate, br"
+expect_header "^content-encoding: gzip" "static gzip"         -H "$GZ" "$B/music/music.js"
+expect_header "^vary: accept-encoding" "static gzip vary"     -H "$GZ" "$B/music/music.js"
+expect_header "^vary: accept-encoding" "static vary without"  "$B/music/music.js"
+expect_header "^etag: \".*-gz\"" "gzip ETag"                   -H "$GZ" "$B/music/music.js"
+curl -s --compressed -o "$TMP/music.js" "$B/music/music.js"
+cmp -s "$TMP/music.js" public/music/music.js && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: gzip of music.js is not the file"; }
+GOT=$(curl -s -H "$GZ" -o /dev/null -w '%{size_download}' "$B/music/music.js")
+[ "$GOT" -lt "$(($(wc -c <public/music/music.js) / 3))" ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: music.js gzip is $GOT bytes"; }
+if curl -s -D - -o /dev/null "$B/music/music.js" | grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: gzip without Accept-Encoding"; else PASSED=$((PASSED + 1)); fi
+if curl -s -D - -o /dev/null -H "Accept-Encoding: gzip;q=0" "$B/music/music.js" |
+   grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: gzip;q=0 got gzip"; else PASSED=$((PASSED + 1)); fi
+if curl -s -D - -o /dev/null -H "$GZ" "$B/icon-512.png" | grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: a PNG got gzip"; else PASSED=$((PASSED + 1)); fi
+if curl -s -D - -o /dev/null -H "$GZ" "$B/api/health" | grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: a small answer got gzip"; else PASSED=$((PASSED + 1)); fi
+GZTAG=$(curl -s -D - -o /dev/null -H "$GZ" "$B/music/music.js" | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+expect 304 "gzip not modified"         -H "$GZ" -H "If-None-Match: $GZTAG" "$B/music/music.js"
+expect 200 "plain ETag is not the gzip" -H "$GZ" -H "If-None-Match: $(printf %s "$GZTAG" | sed 's/-gz//')" \
+    "$B/music/music.js"
+expect 200 "gzip ETag is not the plain" -H "If-None-Match: $GZTAG" "$B/music/music.js"
 
 # Connections stay open between requests (one TLS handshake, not one each).
 CONNECTS=$(curl -s -o /dev/null -o /dev/null -o /dev/null -w '%{num_connects} ' \
@@ -843,6 +870,12 @@ expect 200 "albums"            -b "$JAR" "$B/api/music/albums"
 expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"tracks":3,"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row"
 A=$(grep -o '"track":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
 expect 200 "album"             -b "$JAR" "$B/api/music/album?track=$A"
+# JSON of 1 KiB or more goes as gzip to a client that takes it.
+curl -s -b "$JAR" -o "$TMP/plain.json" "$B/api/music/album?track=$A"
+curl -s -b "$JAR" --compressed -D "$TMP/gz.head" -o "$TMP/gz.json" "$B/api/music/album?track=$A"
+[ "$(wc -c <"$TMP/plain.json")" -ge 1024 ] && grep -qi '^content-encoding: gzip' "$TMP/gz.head" &&
+    grep -qi '^vary: accept-encoding' "$TMP/gz.head" && cmp -s "$TMP/plain.json" "$TMP/gz.json" &&
+    PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: JSON gzip: $(cat "$TMP/gz.head")"; }
 # id_of FILE: the id of the track whose path ends in FILE, from the last body.
 id_of() {
     grep -o "\"id\":[0-9]*,\"path\":\"[^\"]*$1\"" "$TMP/body" | grep -o '^"id":[0-9]*' |
