@@ -29,8 +29,10 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 - nylm runs as user `nylm`. Root work happens only through scripts in
   `/usr/local/lib/nylm/actions/`, via a sudo rule that allows nothing else.
 - Background work is a job: a systemd unit of its own (the music services,
-  the server app's jobs), started from the web app by one root action,
-  `job-start UNIT`, which starts only nylm's jobs (`deploy/lib.sh`).
+  the server app's jobs; `src/jobs.c`), started from the web app by one
+  root action, `job-start UNIT`, which starts only nylm's jobs
+  (`deploy/lib.sh`, the same list). `GET /api/jobs` has every app's jobs
+  and what systemd says of each now, for one view of what runs.
 
 ## Where things are
 
@@ -58,6 +60,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/art.c`       | album art files, named by SHA-256; base64                |
 | `src/image.c`     | thumbnails (libjpeg-turbo, libpng), only in the services |
 | `src/action.c`    | runs root actions through `sudo -n`, and their output    |
+| `src/jobs.c`      | nylm's jobs: their units, systemd's state, starting one  |
 | `src/audit.c`     | dangerous actions: the password again, the audit log     |
 | `src/sysinfo.c`   | the server app's parsers of /proc, /sys, actions' output |
 | `src/auth.c`      | password hashing (Argon2id), sessions                    |

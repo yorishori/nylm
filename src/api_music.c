@@ -2697,7 +2697,8 @@ static int navidrome_answers(struct response *res, const char *what)
  * Records the start (action, in the audit table) and starts the service's
  * unit (root action job-start); the caller holds the lock, so no service
  * can start in between, and has done what the service needs (rc 0) or
- * not. -> 202
+ * not. Not jobs_start(): the audit row commits in the same transaction as
+ * what the service needs, so neither is there without the other. -> 202
  */
 static void start_action(struct request *req, struct response *res, int lock, int rc,
                          const char *action, const char *unit, const char *detail)

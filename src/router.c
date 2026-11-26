@@ -22,6 +22,7 @@ static const struct route routes[] = {
     { "POST",   "/api/logout",                session_logout,      1 },
     { "GET",    "/api/session",               session_check,       0 },
 
+    { "GET",    "/api/jobs",                  jobs_overview,       0 },
     { "GET",    "/api/plants",                plants_list,         0 },
     { "GET",    "/api/plants/due",            plants_due,          0 },
     { "GET",    "/api/plants/year",           plants_year,         0 },

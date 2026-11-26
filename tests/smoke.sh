@@ -2320,6 +2320,23 @@ expect_body '{"unit":"wg-quick@wg0.service",' "a unit name as systemd completes 
 expect_body '{"unit":"nylm.service",' "nylm's own units"
 expect_body '"unit":"nylm-disk-usage.service",' "nylm's jobs"
 
+# Every app's jobs at once, for the job panel (systemctl show, no root).
+expect 401 "jobs need login"     "$B/api/jobs"
+expect 200 "jobs"                -b "$JAR" "$B/api/jobs"
+expect_body '{"jobs":[{"unit":"nylm-music-scan.service",' "jobs start with the music scan"
+expect_body '"app":"music","label":"Library scan"}' "a job's app and label"
+expect_body '"unit":"nylm-update.service",' "the server app's jobs"
+expect_body '"app":"server","label":"Backup of nylm"}' "nylm's own backup"
+expect_body '"unit":"nylm-backup@immich.service",' "a backup entry's job"
+expect_body '"app":"server","label":"Backup of immich"}]}' "backup entries last"
+# The jobs nylm lists are the ones job-start starts (deploy/lib.sh).
+LISTED=$(grep -o '"unit":"[^"]*"' "$TMP/body" | sed 's/"unit":"\(.*\)"/\1/' | grep -v '@davis\|@immich' |
+         tr '\n' ' ')
+SCRIPT=$(sed -n '/^NYLM_JOB_UNITS="/,/"$/p' deploy/lib.sh | sed 's/^NYLM_JOB_UNITS=//' | tr -d '"' |
+         tr -s ' \n' '  ')
+[ "$LISTED" = "$SCRIPT" ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: jobs: nylm lists '$LISTED', lib.sh '$SCRIPT'"; }
+
 # Network: listening sockets from /proc/net, nylm's among them.
 expect 200 "ports"               -b "$JAR" "$B/api/server/ports"
 expect_body "{\"proto\":\"tcp\",\"address\":\"127.0.0.1\",\"port\":$PORT}" "nylm listens"

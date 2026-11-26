@@ -7,8 +7,9 @@
  * (src/action.c); anything that changes the machine asks for the password
  * again and is recorded in the server app's audit table.
  *
- * Long work (disk usage, updates, backups) is a job: a root script in
- * /usr/local/lib/nylm/jobs/ run as a systemd unit, started by an action.
+ * Long work (disk usage, updates, backups) is a job (src/jobs.h): a root
+ * script in /usr/local/lib/nylm/jobs/ run as a systemd unit, started by
+ * the action job-start.
  * Every root job holds an exclusive flock on that folder while it runs, so
  * only one runs at a time; its state comes from `systemctl show` and its
  * output from the journal (action unit-log).
@@ -30,15 +31,13 @@
 #include "arena.h"
 #include "audit.h"
 #include "db.h"
+#include "jobs.h"
 #include "json.h"
 #include "sysinfo.h"
 
 #define MAX_AUDIT  100 /* actions listed */
 #define JOBS_LOCK  "/usr/local/lib/nylm/jobs" /* see above */
 #define LOG_MAX    (2 * 1024 * 1024) /* a unit's log as unit-log or unit-journal prints it */
-#define RUNS_MAX   (256 * 1024)      /* the units' last starts as unit-runs prints them */
-#define SHOW_MAX   (256 * 1024)      /* systemctl show of the units */
-#define SHOW_TIMEOUT 10              /* seconds */
 #define SMART_MAX  (1024 * 1024)     /* smartctl's reports of every disk */
 #define DOCKER_MAX (2 * 1024 * 1024) /* docker-list: every container */
 #define WG_MAX     (256 * 1024)      /* wg-show: interfaces and peers */
@@ -49,15 +48,6 @@
 #define BUSY_MESSAGE \
     "another job is running (disk usage, update or backup); try again when it is done"
 
-/* nylm's own units: always shown, their logs always readable. */
-static const char *const nylm_units[] = {
-    "nylm.service", "nylm-music-scan.service", "nylm-music-write.service",
-    "nylm-music-move.service", "nylm-dap-sync.service", "nylm-qobuz.service",
-    "nylm-musicbrainz@ids.service",
-    "nylm-musicbrainz@genres.service", "nylm-disk-usage.service",
-    "nylm-updates-check.service", "nylm-update.service", "nylm-backup@nylm.service",
-};
-#define NNYLM_UNITS (sizeof nylm_units / sizeof nylm_units[0])
 
 /* ---- configuration ------------------------------------------------------ */
 
@@ -138,99 +128,28 @@ int server_configure(void)
     return 0;
 }
 
-/* 1 if nylm shows unit's log: nylm's own, NYLM_UNITS, a backup entry's job. */
+/* 1 if nylm shows unit's log: nylm's own (nylm.service and the jobs),
+ * NYLM_UNITS. */
 static int log_allowed(const char *unit)
 {
-    for (size_t i = 0; i < NNYLM_UNITS; i++)
-        if (strcmp(unit, nylm_units[i]) == 0)
-            return 1;
+    if (strcmp(unit, "nylm.service") == 0 || jobs_known(unit))
+        return 1;
     const cJSON *item;
     cJSON *units = watched_units();
     cJSON_ArrayForEach(item, units)
         if (strcmp(item->valuestring, unit) == 0)
             return 1;
-    cJSON *entries = backup_entries();
-    cJSON_ArrayForEach(item, entries) {
-        char name[64];
-        snprintf(name, sizeof name, "nylm-backup@%s.service",
-                 cJSON_GetObjectItemCaseSensitive(item, "name")->valuestring);
-        if (strcmp(name, unit) == 0)
-            return 1;
-    }
     return 0;
 }
 
-/* ---- helpers ------------------------------------------------------------ */
-
-/* The state of n units (valid names), from systemctl show, and the last
- * run from the journal of those systemd has forgotten (action unit-runs;
- * without it they stay as systemd says); NULL (logged) if it fails. */
-static cJSON *units_state(const char *const *units, size_t n)
-{
-    char *argv[16 + SYSINFO_MAX_UNITS + NNYLM_UNITS + SYSINFO_MAX_ENTRIES];
-    char systemctl[] = "/usr/bin/systemctl", show[] = "show", ts[] = "--timestamp=unix",
-         p[] = "-p", props[] = "Id,Description,LoadState,ActiveState,SubState,Result,"
-                               "ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp,"
-                               "ActiveEnterTimestamp,Type,Job",
-         dashes[] = "--";
-    size_t argc = 0;
-    if (n > sizeof argv / sizeof argv[0] - 8)
-        return NULL;
-    argv[argc++] = systemctl;
-    argv[argc++] = show;
-    argv[argc++] = ts;
-    argv[argc++] = p;
-    argv[argc++] = props;
-    argv[argc++] = dashes;
-    for (size_t i = 0; i < n; i++) {
-        if ((argv[argc++] = arena_strndup(units[i], strlen(units[i]))) == NULL)
-            return NULL;
-    }
-    argv[argc] = NULL;
-    char *out;
-    if (command_output(argv, SHOW_TIMEOUT, SHOW_MAX, &out, NULL, NULL) != 0)
-        return NULL;
-    cJSON *list = sysinfo_units(out);
-    if (list == NULL || cJSON_GetArraySize(list) != (int)n) {
-        fprintf(stderr, "server: unexpected output of systemctl show\n");
-        return NULL;
-    }
-    int forgotten = 0;
-    const cJSON *u;
-    cJSON_ArrayForEach(u, list)
-        forgotten |= sysinfo_run_forgotten(u);
-    char *runs;
-    if (forgotten && action_output("unit-runs", NULL, RUNS_MAX, &runs, NULL) == 0 &&
-        sysinfo_unit_runs(runs, list) != 0)
-        return NULL;
-    return list;
-}
-
-/* The state of one unit, or NULL (logged). */
+/* The state of one unit (jobs_state), or NULL (logged). */
 static cJSON *unit_state(const char *unit)
 {
-    cJSON *list = units_state(&unit, 1);
+    cJSON *list = jobs_state(&unit, 1);
     return list != NULL ? cJSON_DetachItemFromArray(list, 0) : NULL;
 }
 
-/* 1 if the unit (from units_state) is queued to start, starting or running. */
-static int unit_running(const cJSON *state)
-{
-    const cJSON *a = cJSON_GetObjectItemCaseSensitive(state, "active");
-    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(state, "queued")))
-        return 1;
-    return cJSON_IsString(a) && (strcmp(a->valuestring, "active") == 0 ||
-                                 strcmp(a->valuestring, "activating") == 0 ||
-                                 strcmp(a->valuestring, "deactivating") == 0 ||
-                                 strcmp(a->valuestring, "reloading") == 0);
-}
-
-/* 1 if the unit (from units_state) has run since boot and is done. */
-static int unit_ran(const cJSON *state)
-{
-    return cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(state, "started")) &&
-           !unit_running(state);
-}
+/* ---- helpers ------------------------------------------------------------ */
 
 /* The unit's last run's log through the root action, or NULL (logged). */
 static char *unit_log(const char *unit)
@@ -257,7 +176,7 @@ static void start_job(struct request *req, struct response *res, const cJSON *bo
         json_error(res, 500, "can not tell whether a job is running; see the server log");
         return;
     }
-    if (unit_running(state)) {
+    if (jobs_running(state)) {
         json_error(res, 409, "it is already running");
         return;
     }
@@ -265,16 +184,11 @@ static void start_job(struct request *req, struct response *res, const cJSON *bo
         json_error(res, 409, BUSY_MESSAGE);
         return;
     }
-    long long audit = audit_begin(server_db, req, action, detail != NULL ? detail : "");
-    if (audit < 0) {
-        json_error(res, 500, "can not write the audit log; nothing was started");
-        return;
-    }
-    int started = action_run("job-start", unit) == 0;
-    audit_end(server_db, audit,
-              started ? "ok: started" : "failed: the action did not start the job");
-    if (!started) {
-        json_error(res, 502, "could not start it; see the server log");
+    int rc = jobs_start(server_db, req, action, detail != NULL ? detail : "", unit);
+    if (rc != JOB_STARTED) {
+        json_error(res, rc == JOB_NO_AUDIT ? 500 : 502,
+                   rc == JOB_NO_AUDIT ? "can not write the audit log; nothing was started"
+                                      : "could not start it; see the server log");
         return;
     }
     json_reply(res, 202, cJSON_CreateObject());
@@ -448,7 +362,7 @@ void server_disk_usage(struct request *req, struct response *res)
         return;
     }
     cJSON *sizes = NULL;
-    if (unit_ran(job)) {
+    if (jobs_ran(job)) {
         char *log = unit_log("nylm-disk-usage.service");
         sizes = log != NULL ? sysinfo_du(log) : NULL;
     }
@@ -481,7 +395,7 @@ void server_updates(struct request *req, struct response *res)
 {
     (void)req;
     static const char *const units[] = { "nylm-updates-check.service", "nylm-update.service" };
-    cJSON *jobs = units_state(units, 2);
+    cJSON *jobs = jobs_state(units, 2);
     int busy = sysinfo_locked(JOBS_LOCK);
     struct utsname u;
     if (jobs == NULL || busy < 0 || uname(&u) != 0) {
@@ -492,7 +406,7 @@ void server_updates(struct request *req, struct response *res)
     cJSON *update = cJSON_DetachItemFromArray(jobs, 0);
     const cJSON *result = cJSON_GetObjectItemCaseSensitive(check, "result");
     cJSON *packages = NULL;
-    if (unit_ran(check) && cJSON_IsString(result) && strcmp(result->valuestring, "success") == 0) {
+    if (jobs_ran(check) && cJSON_IsString(result) && strcmp(result->valuestring, "success") == 0) {
         char *log = unit_log(units[0]);
         packages = log != NULL ? sysinfo_updates(log) : NULL;
     }
@@ -640,7 +554,7 @@ void server_backups(struct request *req, struct response *res)
                  cJSON_GetObjectItemCaseSensitive(e, "name")->valuestring);
         units[n++] = unit;
     }
-    cJSON *jobs = units_state(units, n);
+    cJSON *jobs = jobs_state(units, n);
     int busy = sysinfo_locked(JOBS_LOCK);
     struct stat sb;
     int available = dir != NULL && stat(dir, &sb) == 0 && S_ISDIR(sb.st_mode);
@@ -710,15 +624,16 @@ void server_backup_start(struct request *req, struct response *res)
 void server_units(struct request *req, struct response *res)
 {
     (void)req;
-    const char *names[SYSINFO_MAX_UNITS + NNYLM_UNITS];
+    const char *names[JOBS_MAX_UNITS];
     size_t n = 0;
     const cJSON *item;
     cJSON *watched = watched_units();
     cJSON_ArrayForEach(item, watched)
         names[n++] = item->valuestring;
-    for (size_t i = 0; i < NNYLM_UNITS; i++)
-        names[n++] = nylm_units[i];
-    cJSON *list = watched != NULL ? units_state(names, n) : NULL;
+    names[n++] = "nylm.service";
+    for (size_t i = 0; i < job_count; i++)
+        names[n++] = job_list[i].unit;
+    cJSON *list = watched != NULL ? jobs_state(names, n) : NULL;
     cJSON *out = list != NULL ? cJSON_CreateObject() : NULL;
     if (out == NULL || !cJSON_AddItemToObject(out, "units", list)) {
         json_error(res, 500, "can not read the services' state; see the server log");

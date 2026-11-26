@@ -10,6 +10,9 @@ void session_login(struct request *req, struct response *res);
 void session_logout(struct request *req, struct response *res);
 void session_check(struct request *req, struct response *res);
 
+/* api_jobs.c */
+void jobs_overview(struct request *req, struct response *res);
+
 /* api_plants.c */
 void plants_list(struct request *req, struct response *res);
 void plants_due(struct request *req, struct response *res);

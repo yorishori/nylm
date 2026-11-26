@@ -16,6 +16,7 @@
 #include "audit.h"
 #include "dap.h"
 #include "db.h"
+#include "jobs.h"
 #include "json.h"
 #include "music.h"
 #include "navidrome.h"
@@ -541,10 +542,9 @@ void music_dap_sync_start(struct request *req, struct response *res)
         db_log_error(music_db, "dap: queue a sync");
     sqlite3_finalize(st);
     long long id = ok ? sqlite3_last_insert_rowid(music_db) : -1;
-    long long audit = ok ? audit_begin(music_db, req, "dap-sync", detail) : -1;
-    int started = audit >= 0 && action_run("job-start", "nylm-dap-sync.service") == 0;
-    if (audit >= 0)
-        audit_end(music_db, audit, started ? "ok: started" : "failed: the action did not start it");
+    int rc = ok ? jobs_start(music_db, req, "dap-sync", detail, "nylm-dap-sync.service")
+                : JOB_NO_AUDIT;
+    int started = rc == JOB_STARTED;
     if (id > 0 && !started) {
         st = db_prepare(music_db, "UPDATE dap_syncs SET state = 'failed', finished = unixepoch(),"
                                   " note = 'the service did not start' WHERE id = ?");
@@ -555,8 +555,8 @@ void music_dap_sync_start(struct request *req, struct response *res)
     }
     music_unlock(lock);
     if (!started) {
-        json_error(res, 500, audit < 0 ? "can not write the audit log; nothing was started"
-                                       : "could not start it; see the server log");
+        json_error(res, 500, rc == JOB_NO_AUDIT ? "can not write the audit log; nothing was started"
+                                                : "could not start it; see the server log");
         return;
     }
     json_reply(res, 202, cJSON_CreateObject());
