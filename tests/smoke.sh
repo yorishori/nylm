@@ -2623,6 +2623,19 @@ for good in nylm-music-scan.service nylm-music-write.service nylm-music-move.ser
        [ "$(cat "$TMP/started")" = "start --no-block -- $good" ]; then PASSED=$((PASSED + 1))
     else FAILED=$((FAILED + 1)); echo "FAIL: job-start $good: $(cat "$TMP/lib.out")"; fi
 done
+# unit-log gives the run's messages as written (cat: tabs stay tabs), on a
+# copy with stand-ins that note what they are asked.
+printf '#!/bin/sh\necho 0123abcd\n' >"$TMP/systemctl-id"
+printf '#!/bin/sh\necho "$*" >"%s/journalctl.args"\n' "$TMP" >"$TMP/journalctl"
+chmod 755 "$TMP/systemctl-id" "$TMP/journalctl"
+sed -e "s#/usr/local/lib/nylm/lib.sh#$TMP/lib.sh#" -e "s#/usr/bin/systemctl#$TMP/systemctl-id#" \
+    -e "s#/usr/bin/journalctl#$TMP/journalctl#" deploy/actions/unit-log >"$TMP/unit-log"
+if sh "$TMP/unit-log" nylm-disk-usage.service >"$TMP/lib.out" 2>&1 &&
+   [ "$(cat "$TMP/journalctl.args")" = \
+     "--no-pager --quiet --output=cat --lines=500 _SYSTEMD_INVOCATION_ID=0123abcd" ]; then
+    PASSED=$((PASSED + 1))
+else FAILED=$((FAILED + 1)); echo "FAIL: unit-log: $(cat "$TMP/lib.out" "$TMP/journalctl.args")"; fi
+refused "unit-log, not shown"  "not a unit nylm shows" "$TMP/unit-log" sshd.service
 lib ok "job unit, own"      'job_unit nylm-update.service'
 lib ok "job unit, entry"    'job_unit nylm-backup@davis.service'
 lib no "job unit, nylm"     'job_unit nylm.service'
