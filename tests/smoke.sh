@@ -312,6 +312,12 @@ printf 'GET /api/health HTTP/1.1\r\nHost: x\r\n\r\nGET /api/health HTTP/1.1\r\nH
     curl -s --max-time 5 "telnet://127.0.0.1:$PORT" >"$TMP/pipe" 2>/dev/null
 [ "$(grep -c '^HTTP/1.1 200' "$TMP/pipe")" = 1 ] && grep -qi '^connection: close' "$TMP/pipe" &&
     PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: pipelined: $(cat "$TMP/pipe")"; }
+# Nor does a connection that sends nothing (browsers open them ahead).
+sleep 4 | curl -s --max-time 6 "telnet://127.0.0.1:$PORT" >/dev/null 2>&1 &
+SILENT=$!
+sleep 1
+expect 200 "served while a silent connection is open" --max-time 2 "$B/api/health"
+wait "$SILENT"
 # A connection left open after its request does not hold up other clients.
 { printf 'GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n'; sleep 4; } |
     curl -s --max-time 6 "telnet://127.0.0.1:$PORT" >"$TMP/idle" 2>/dev/null &
@@ -2733,6 +2739,12 @@ CONNECTS=$(curl -s --cacert "$TLS/ca.crt" -o /dev/null -o /dev/null -w '%{num_co
     "$S/api/health" "$S/common.js")
 [ "$CONNECTS" = "1 0 " ] && PASSED=$((PASSED + 1)) ||
     { FAILED=$((FAILED + 1)); echo "FAIL: https connection not kept open: connects $CONNECTS"; }
+sleep 4 | curl -s --max-time 6 "telnet://127.0.0.1:$PORT" >/dev/null 2>&1 &
+SILENT=$!
+sleep 1
+expect 200 "https while a silent connection is open" --max-time 2 --cacert "$TLS/ca.crt" \
+    "$S/api/health"
+wait "$SILENT"
 # A client that connected before resumes its TLS session (a shorter handshake).
 printf 'GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' |
     openssl s_client -quiet -connect "127.0.0.1:$PORT" -CAfile "$TLS/ca.crt" \

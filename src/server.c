@@ -130,6 +130,7 @@ struct client {
     char ip[INET_ADDRSTRLEN];
     double idle_since;
     int requests;
+    int ready; /* the TLS handshake is done (or there is no TLS) */
 };
 
 static struct client clients[MAX_CLIENTS];
@@ -243,18 +244,15 @@ static void accept_one(int listen_fd)
         return;
     }
 
+    /* Nothing is read yet: browsers open connections before they need
+     * them, and one that sends nothing must not hold up the others. It
+     * waits in poll() like an open connection. */
     struct client *cl = free_slot();
     cl->requests = 0;
+    cl->ready = tls == NULL;
+    cl->idle_since = now_seconds();
     snprintf(cl->ip, sizeof cl->ip, "%s", ip);
-    /* The handshake and the first request share one deadline, as before. */
-    if (conn_init(&cl->c, client, tls, ip) != 0) {
-        client_close(cl);
-        arena_reset();
-        return;
-    }
-    if (serve_one(cl))
-        cl->idle_since = now_seconds();
-    else
+    if (conn_init(&cl->c, client, tls) != 0)
         client_close(cl);
 }
 
@@ -266,6 +264,18 @@ static void serve_clients(const struct pollfd *fds, const int *slot, int n)
         if (fds[i].revents == 0)
             continue;
         struct client *cl = &clients[slot[i]];
+        if (!cl->ready) {
+            /* The client's first bytes: the TLS handshake. Its request
+             * comes next (poll() sees it), unless TLS read it already. */
+            if (conn_handshake(&cl->c, cl->ip) != 0) {
+                client_close(cl);
+                continue;
+            }
+            cl->ready = 1;
+            cl->idle_since = now_seconds();
+            if (!conn_pending(&cl->c))
+                continue;
+        }
         conn_start_request(&cl->c);
         if (serve_one(cl))
             cl->idle_since = now_seconds();
