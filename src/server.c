@@ -116,24 +116,44 @@ static void handle(struct request *req, struct response *res)
     }
 }
 
-static void serve(int client, const char *ip)
+/*
+ * The open connections. One request is served at a time; between requests
+ * a connection waits in poll() with the listening sockets, at most
+ * HTTP_IDLE_SECONDS, so a browser need not connect (and do the TLS
+ * handshake) again for each request.
+ */
+#define MAX_CLIENTS  32   /* connections open at once; the longest idle goes first */
+#define MAX_REQUESTS 1000 /* requests on one connection, then it closes */
+
+struct client {
+    struct conn c; /* c.fd < 0: a free slot */
+    char ip[INET_ADDRSTRLEN];
+    double idle_since;
+    int requests;
+};
+
+static struct client clients[MAX_CLIENTS];
+
+static void client_close(struct client *cl)
+{
+    conn_close(&cl->c);
+}
+
+/* Reads, handles and answers one request on cl. 1 if the connection stays
+ * open for another, 0 if it must be closed. */
+static int serve_one(struct client *cl)
 {
     double start = now_seconds();
-    struct conn c;
-    if (conn_init(&c, client, tls, ip) != 0) {
-        conn_close(&c);
-        return;
-    }
-
     struct request req;
     struct response res;
     http_response_init(&res);
 
-    int status = http_read_request(&c, &req);
+    int status = http_read_request(&cl->c, &req);
     if (status < 0) {
-        conn_close(&c);
-        return;
+        arena_reset();
+        return 0; /* the client left, or sent nothing in time */
     }
+    int keep = 0;
     if (status > 0) {
         char *text = arena_alloc(64);
         if (text != NULL)
@@ -142,18 +162,36 @@ static void serve(int client, const char *ip)
         req.method = "-";
         req.path = "-";
     } else {
-        req.client = ip;
+        req.client = cl->ip;
         handle(&req, &res);
+        cl->requests++;
+        keep = req.keep_alive && !req.pipelined && cl->requests < MAX_REQUESTS && !stopping;
     }
 
-    long sent = http_send(&c, &res);
+    long sent = http_send(&cl->c, &res, keep);
     if (res.file_fd >= 0)
         close(res.file_fd);
-    conn_close(&c);
 
-    printf("%s %s %s %d %ld %.1fms\n", ip, req.method, req.path, res.status, sent,
+    printf("%s %s %s %d %ld %.1fms\n", cl->ip, req.method, req.path, res.status, sent,
            (now_seconds() - start) * 1000.0);
     fflush(stdout);
+    arena_reset();
+    return keep && sent >= 0;
+}
+
+/* A slot for a new connection: a free one, else the one idle longest
+ * (closed). */
+static struct client *free_slot(void)
+{
+    struct client *oldest = NULL;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (clients[i].c.fd < 0)
+            return &clients[i];
+        if (oldest == NULL || clients[i].idle_since < oldest->idle_since)
+            oldest = &clients[i];
+    }
+    client_close(oldest);
+    return oldest;
 }
 
 static void accept_one(int listen_fd)
@@ -183,8 +221,53 @@ static void accept_one(int listen_fd)
         return;
     }
 
-    serve(client, ip);
-    arena_reset();
+    struct client *cl = free_slot();
+    cl->requests = 0;
+    snprintf(cl->ip, sizeof cl->ip, "%s", ip);
+    /* The handshake and the first request share one deadline, as before. */
+    if (conn_init(&cl->c, client, tls, ip) != 0) {
+        client_close(cl);
+        arena_reset();
+        return;
+    }
+    if (serve_one(cl))
+        cl->idle_since = now_seconds();
+    else
+        client_close(cl);
+}
+
+/* Serves the next request of each open connection poll() found readable,
+ * then closes those idle too long. */
+static void serve_clients(const struct pollfd *fds, const int *slot, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (fds[i].revents == 0)
+            continue;
+        struct client *cl = &clients[slot[i]];
+        conn_start_request(&cl->c);
+        if (serve_one(cl))
+            cl->idle_since = now_seconds();
+        else
+            client_close(cl);
+    }
+    double now = now_seconds();
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].c.fd >= 0 && now - clients[i].idle_since >= HTTP_IDLE_SECONDS)
+            client_close(&clients[i]);
+}
+
+/* How long poll() may wait (ms): until the next open connection's idle
+ * time ends, or forever (-1) when none is open. */
+static int poll_timeout(void)
+{
+    double first = -1;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].c.fd >= 0 && (first < 0 || clients[i].idle_since < first))
+            first = clients[i].idle_since;
+    if (first < 0)
+        return -1;
+    double ms = (first + HTTP_IDLE_SECONDS - now_seconds()) * 1000.0 + 1;
+    return ms < 0 ? 0 : ms > 1e6 ? 1000000 : (int)ms;
 }
 
 static void on_stop_signal(int sig)
@@ -207,7 +290,10 @@ int server_run(const struct server_config *config)
     if (cfg->tls_cert != NULL && (tls = conn_tls_init(cfg->tls_cert, cfg->tls_key)) == NULL)
         return -1;
 
-    struct pollfd fds[SERVER_MAX_LISTEN];
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        clients[i].c.fd = -1;
+    struct pollfd fds[SERVER_MAX_LISTEN + MAX_CLIENTS];
+    int slot[MAX_CLIENTS]; /* the client of fds[nlisten + i] */
     for (int i = 0; i < cfg->nlisten; i++) {
         fds[i].fd = listen_on(cfg->listen[i], cfg->port);
         fds[i].events = POLLIN;
@@ -217,11 +303,20 @@ int server_run(const struct server_config *config)
     fflush(stdout);
 
     while (!stopping) {
-        if (poll(fds, (nfds_t)cfg->nlisten, -1) < 0) {
+        int n = 0;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            if (clients[i].c.fd < 0)
+                continue;
+            fds[cfg->nlisten + n] = (struct pollfd){ .fd = clients[i].c.fd, .events = POLLIN };
+            slot[n++] = i;
+        }
+        if (poll(fds, (nfds_t)(cfg->nlisten + n), poll_timeout()) < 0) {
             if (errno != EINTR)
                 perror("poll");
             continue;
         }
+        /* Open connections first: accepting may reuse their slots. */
+        serve_clients(fds + cfg->nlisten, slot, n);
         for (int i = 0; i < cfg->nlisten; i++)
             if (fds[i].revents & POLLIN)
                 accept_one(fds[i].fd);
@@ -229,6 +324,9 @@ int server_run(const struct server_config *config)
 
     printf("nylm: shutting down\n");
     fflush(stdout);
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].c.fd >= 0)
+            client_close(&clients[i]);
     for (int i = 0; i < cfg->nlisten; i++)
         close(fds[i].fd);
     SSL_CTX_free(tls);

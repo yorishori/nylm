@@ -26,6 +26,10 @@ struct request {
     char *body;        /* NUL-terminated, NULL if no body */
     size_t body_len;
     const char *client; /* the client's IP address, for audit logs */
+    int keep_alive;     /* HTTP/1.1 without "Connection: close": the client
+                         * may send another request on the connection */
+    int pipelined;      /* bytes came after the request: the connection must
+                         * close after the answer (they are not read) */
 };
 
 struct response {
@@ -72,7 +76,10 @@ void http_response_init(struct response *res);
 int http_add_header(struct response *res, const char *name, const char *value);
 void http_text(struct response *res, int status, const char *text);
 
-/* Writes the response; returns bytes of body sent, or -1 on error. */
-long http_send(struct conn *c, const struct response *res);
+/* Writes the response, saying whether the connection stays open
+ * (keep_alive) or closes; returns bytes of body sent, or -1 on error. */
+long http_send(struct conn *c, const struct response *res, int keep_alive);
+
+#define HTTP_IDLE_SECONDS 60 /* an open connection waits this long for a request */
 
 #endif

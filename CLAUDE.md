@@ -73,8 +73,11 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    connection. Schema changes are a new entry appended to that app's list.
    NEVER edit, reorder or delete an existing entry.
    New tables are `STRICT`.
-7. The server is single-threaded on purpose. NEVER add threads, forks for
-   request handling, or async I/O without the user's approval.
+7. The server is single-threaded on purpose: one request at a time.
+   (approved 2026-11-26) Between requests, open connections wait in the one
+   `poll()` loop of `src/server.c` with the listening sockets. NEVER add
+   threads, forks for request handling, or async I/O without the user's
+   approval.
 
 ## 4. C rules
 
@@ -98,7 +101,8 @@ If a rule blocks the task, stop and ask the user; do not work around it.
 1. NEVER change these without the user's explicit approval:
    - binding only to `NYLM_LISTEN` (never `0.0.0.0`) and the `NYLM_ALLOW`
      subnet check;
-   - the HTTP limits (header/body/path sizes, timeouts);
+   - the HTTP limits (header/body/path sizes, timeouts, and for open
+     connections the idle time, how many and requests per connection);
    - the response security headers (CSP, nosniff, Referrer-Policy);
    - the session cookie attributes (`HttpOnly; SameSite=Strict`, and
      `Secure` over HTTPS);

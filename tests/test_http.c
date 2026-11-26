@@ -156,11 +156,42 @@ static void test_query(void)
     CHECK(query("id=%", "id", &v) == -1);
 }
 
+/* Whether the connection may stay open after the answer. */
+static void test_keep_alive(void)
+{
+    struct request req;
+    CHECK(parse("GET / HTTP/1.1\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 1);
+    CHECK(parse("GET / HTTP/1.0\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 0);
+    CHECK(parse("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 0); /* 1.0 always closes */
+    CHECK(parse("GET / HTTP/1.1\r\nConnection: close\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 0);
+    CHECK(parse("GET / HTTP/1.1\r\nconnection: CLOSE\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 0);
+    CHECK(parse("GET / HTTP/1.1\r\nConnection: keep-alive, close\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 0);
+    CHECK(parse("GET / HTTP/1.1\r\nConnection: Upgrade,\tclose \r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 0);
+    CHECK(parse("GET / HTTP/1.1\r\nConnection: keep-alive\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 1);
+    CHECK(parse("GET / HTTP/1.1\r\nConnection: closed\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 1); /* not the token close */
+    CHECK(parse("GET / HTTP/1.1\r\nConnection: xclose\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 1);
+    CHECK(parse("GET / HTTP/1.1\r\nConnection:\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 1);
+    CHECK(parse("GET / HTTP/1.1\r\nX-Connection: close\r\n\r\n", &req) == 0);
+    CHECK(req.keep_alive == 1);
+}
+
 int main(void)
 {
     if (arena_init(64 * 1024) != 0)
         return 1;
     test_request_line();
+    test_keep_alive();
     test_query();
     test_headers();
     test_content_length();

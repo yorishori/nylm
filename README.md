@@ -13,7 +13,10 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 ```
 
 - One process, one request at a time. Every request gets its own memory
-  arena, freed when it ends.
+  arena, freed when it ends. Connections stay open between requests (at
+  most 32, each 60 s idle and 1000 requests), so a browser does not
+  connect and do the TLS handshake again for each one; a client that
+  connected before resumes its TLS session.
 - The frontend (`public/`) builds the whole UI in JavaScript, one page per app
   (`/plants/`) plus the home page; the server only serves files and JSON.
 - Files from `public/` carry an ETag: the browser keeps them and asks each

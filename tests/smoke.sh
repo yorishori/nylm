@@ -259,6 +259,42 @@ expect 200 "static bad ETag list"  -H "If-None-Match: junk" "$B/common.js"
 expect 200 "other file, same ETag" -H "If-None-Match: $ETAG" "$B/home.js"
 expect 404 "missing file, any"     -H "If-None-Match: *" "$B/nope.js"
 
+# Connections stay open between requests (one TLS handshake, not one each).
+CONNECTS=$(curl -s -o /dev/null -o /dev/null -o /dev/null -w '%{num_connects} ' \
+    "$B/api/health" "$B/common.js" "$B/api/health")
+[ "$CONNECTS" = "1 0 0 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: connection not kept open: connects $CONNECTS"; }
+expect_header "^connection: keep-alive" "keep-alive said"  "$B/api/health"
+expect_header "^keep-alive: timeout=60" "idle time said"   "$B/api/health"
+expect_header "^connection: close" "client says close"    -H "Connection: close" "$B/api/health"
+expect_header "^connection: close" "HTTP/1.0 closes"      --http1.0 "$B/api/health"
+expect_header "^connection: close" "error closes"         -H "Bad Name: x" "$B/"
+CONNECTS=$(curl -s -o /dev/null -o /dev/null -w '%{num_connects} ' \
+    -H "Bad Name: x" "$B/" "$B/api/health")
+[ "$CONNECTS" = "1 1 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: connection open after an error: connects $CONNECTS"; }
+# 1000 requests on a connection, then it closes.
+i=0
+while [ $i -lt 1001 ]; do printf 'url = "%s"\noutput = "/dev/null"\n' "$B/api/health"; i=$((i + 1)); done \
+    >"$TMP/urls"
+CONNECTS=$(curl -s -w '%{num_connects}\n' -K "$TMP/urls" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')
+[ "$CONNECTS" = " 999 0  2 1 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: 1000 requests a connection: $CONNECTS"; }
+# Pipelined requests: the first is answered, then the connection closes.
+printf 'GET /api/health HTTP/1.1\r\nHost: x\r\n\r\nGET /api/health HTTP/1.1\r\nHost: x\r\n\r\n' |
+    curl -s --max-time 5 "telnet://127.0.0.1:$PORT" >"$TMP/pipe" 2>/dev/null
+[ "$(grep -c '^HTTP/1.1 200' "$TMP/pipe")" = 1 ] && grep -qi '^connection: close' "$TMP/pipe" &&
+    PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: pipelined: $(cat "$TMP/pipe")"; }
+# A connection left open after its request does not hold up other clients.
+{ printf 'GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n'; sleep 4; } |
+    curl -s --max-time 6 "telnet://127.0.0.1:$PORT" >"$TMP/idle" 2>/dev/null &
+IDLE=$!
+sleep 1
+expect 200 "served while another connection is open" --max-time 2 "$B/api/health"
+wait "$IDLE"
+grep -qi '^connection: keep-alive' "$TMP/idle" && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: idle connection: $(cat "$TMP/idle")"; }
+
 expect 200 "health"             "$B/api/health"
 expect 404 "unknown api"        "$B/api/nope"
 expect 401 "session needs login" "$B/api/session"
@@ -2660,6 +2696,18 @@ expect_header "set-cookie: nylm_session=; .*SameSite=Strict; Secure" "logout coo
     --cacert "$TLS/ca.crt" -X POST "$S/api/logout"
 expect_header "content-security-policy: default-src 'self'" "CSP header over https" \
     --cacert "$TLS/ca.crt" "$S/"
+CONNECTS=$(curl -s --cacert "$TLS/ca.crt" -o /dev/null -o /dev/null -w '%{num_connects} ' \
+    "$S/api/health" "$S/common.js")
+[ "$CONNECTS" = "1 0 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: https connection not kept open: connects $CONNECTS"; }
+# A client that connected before resumes its TLS session (a shorter handshake).
+printf 'GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' |
+    openssl s_client -quiet -connect "127.0.0.1:$PORT" -CAfile "$TLS/ca.crt" \
+        -sess_out "$TMP/tls.sess" >/dev/null 2>&1
+printf 'GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' |
+    openssl s_client -connect "127.0.0.1:$PORT" -CAfile "$TLS/ca.crt" \
+        -sess_in "$TMP/tls.sess" 2>/dev/null | grep -q '^Reused' &&
+    PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: TLS session not resumed"; }
 stop
 grep -q "listening on https://127.0.0.1:$PORT" "$TMP/log" && PASSED=$((PASSED + 1)) ||
     { FAILED=$((FAILED + 1)); echo "FAIL: https listen address not logged"; }

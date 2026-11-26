@@ -63,6 +63,25 @@ static char *next_line(char **p, char *end)
     return NULL;
 }
 
+#define STR_(x) #x
+#define STR(x)  STR_(x)
+
+/* 1 if the comma-separated list value holds token (any case). */
+static int has_token(const char *value, const char *token)
+{
+    size_t n = strlen(token);
+    for (const char *p = value;;) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            p++;
+        if (*p == '\0')
+            return 0;
+        size_t len = strcspn(p, ", \t");
+        if (len == n && strncasecmp(p, token, n) == 0)
+            return 1;
+        p += len;
+    }
+}
+
 static int parse_request_line(char *line, struct request *req)
 {
     char *sp1 = strchr(line, ' ');
@@ -78,6 +97,8 @@ static int parse_request_line(char *line, struct request *req)
 
     if (strcmp(version, "HTTP/1.1") != 0 && strcmp(version, "HTTP/1.0") != 0)
         return strncmp(version, "HTTP/", 5) == 0 ? 505 : 400;
+    /* HTTP/1.0 closes after each answer; 1.1 stays open unless told. */
+    req->keep_alive = strcmp(version, "HTTP/1.1") == 0;
 
     if (strcmp(line, "GET") != 0 && strcmp(line, "POST") != 0 &&
         strcmp(line, "PUT") != 0 && strcmp(line, "DELETE") != 0) {
@@ -161,6 +182,8 @@ int http_parse_head(char *buf, size_t len, struct request *req)
 
         if (strcasecmp(line, "Transfer-Encoding") == 0)
             return 501; /* no chunked bodies */
+        if (strcasecmp(line, "Connection") == 0 && has_token(value, "close"))
+            req->keep_alive = 0;
         if (strcasecmp(line, "Content-Length") == 0) {
             size_t n;
             status = parse_content_length(value, &n);
@@ -206,6 +229,7 @@ int http_read_request(struct conn *c, struct request *req)
     int status = http_parse_head(buf, head_len, req);
     if (status != 0)
         return status;
+    req->pipelined = len - head_len > req->content_length || conn_pending(c);
     if (req->content_length == 0)
         return 0;
 
@@ -224,6 +248,7 @@ int http_read_request(struct conn *c, struct request *req)
     }
     req->body[have] = '\0';
     req->body_len = have;
+    req->pipelined = req->pipelined || conn_pending(c);
     return 0;
 }
 
@@ -309,7 +334,7 @@ void http_text(struct response *res, int status, const char *text)
     res->body_len = strlen(text);
 }
 
-long http_send(struct conn *c, const struct response *res)
+long http_send(struct conn *c, const struct response *res, int keep_alive)
 {
     size_t body_len = res->file_fd >= 0 ? res->file_size : res->body_len;
 
@@ -322,13 +347,15 @@ long http_send(struct conn *c, const struct response *res)
     int n = snprintf(head, sizeof head,
         "HTTP/1.1 %d %s\r\n"
         "%s"
-        "Connection: close\r\n"
+        "%s"
         "Cache-Control: %s\r\n"
         "X-Content-Type-Options: nosniff\r\n"
         "Referrer-Policy: no-referrer\r\n"
         "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'self'\r\n",
         res->status, http_status_text(res->status), length,
+        keep_alive ? "Connection: keep-alive\r\nKeep-Alive: timeout=" STR(HTTP_IDLE_SECONDS) "\r\n"
+                   : "Connection: close\r\n",
         res->cache_control ? res->cache_control : "no-store");
     if (res->content_type != NULL && n > 0 && (size_t)n < sizeof head)
         n += snprintf(head + n, sizeof head - (size_t)n, "Content-Type: %s\r\n",

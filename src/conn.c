@@ -87,6 +87,16 @@ int conn_init(struct conn *c, int fd, SSL_CTX *tls, const char *ip)
     return 0;
 }
 
+void conn_start_request(struct conn *c)
+{
+    c->deadline = now_seconds() + REQUEST_SECONDS;
+}
+
+int conn_pending(struct conn *c)
+{
+    return c->ssl != NULL && SSL_has_pending(c->ssl) == 1;
+}
+
 ssize_t conn_read(struct conn *c, void *buf, size_t len)
 {
     for (;;) {
