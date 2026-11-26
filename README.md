@@ -728,7 +728,7 @@ NYLM_DATA=dev-data ./nylm-musicbrainz-debug ids      # or genres
 
 Configuration is environment variables; `nylm --help` lists them.
 Build needs `gcc`, `make` and the system libraries `sqlite` (3.44+), `cjson`,
-`openssl` (3.2+; the `openssl` command makes the certificate),
+`openssl` (4.0+; the `openssl` command makes the certificate),
 `taglib` (2.0+),
 `libjpeg-turbo` and `libpng`, linked dynamically: `pacman -Syu` brings their
 fixes. `make` builds `nylm`, `nylm-qobuz` and `nylm-musicbrainz`. The server app's root

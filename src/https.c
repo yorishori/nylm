@@ -428,6 +428,14 @@ done:
     return ok ? 0 : -1;
 }
 
+int https_expect_peer(SSL *ssl, const char *host)
+{
+    struct in_addr a;
+    if (inet_pton(AF_INET, host, &a) == 1)
+        return SSL_set1_ipaddr(ssl, host);
+    return SSL_set1_dnsname(ssl, host);
+}
+
 int https_request(const char *method, const char *url, const char *const *headers,
                   const char *type, const char *body, size_t body_len, int fd, size_t max,
                   struct https_response *out, char *err, size_t errlen)
@@ -447,11 +455,12 @@ int https_request(const char *method, const char *url, const char *const *header
     SSL *ssl = SSL_new(c);
     int ok = 0;
     if (ssl == NULL || SSL_set_fd(ssl, sock) != 1 || SSL_set_tlsext_host_name(ssl, host) != 1 ||
-        SSL_set1_host(ssl, host) != 1 || SSL_connect(ssl) != 1) {
+        https_expect_peer(ssl, host) != 1 || SSL_connect(ssl) != 1) {
         long v = ssl != NULL ? SSL_get_verify_result(ssl) : X509_V_OK;
+        const char *why = v != X509_V_OK ? X509_verify_cert_error_string(v)
+                                         : ERR_reason_error_string(ERR_get_error());
         snprintf(err, errlen, "%s: TLS failed: %s", host,
-                 v != X509_V_OK ? X509_verify_cert_error_string(v)
-                                : ERR_reason_error_string(ERR_get_error()));
+                 why != NULL ? why : "a host name OpenSSL can not check");
     } else {
         const struct stream s = { ssl, sock };
         ok = exchange(&s, host, method, path, headers, type, body, body_len, fd, max, out, err,

@@ -4,7 +4,11 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+
+#include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
 
 #include "../src/arena.h"
 #include "../src/art.h"
@@ -273,6 +277,72 @@ static void test_tag_file(void)
     free(cover);
 }
 
+/* What https_expect_peer(host) makes a connection check: "dns:NAME",
+ * "ip:ADDRESS", "refused" (it failed) or "none". */
+static const char *expected_peer(SSL_CTX *c, const char *host)
+{
+    static char got[HTTPS_MAX_HOST + 8];
+    SSL *ssl = SSL_new(c);
+    if (ssl == NULL)
+        return "no SSL";
+    snprintf(got, sizeof got, "none");
+    if (https_expect_peer(ssl, host) != 1) {
+        snprintf(got, sizeof got, "refused");
+    } else {
+        X509_VERIFY_PARAM *p = SSL_get0_param(ssl);
+        const char *name = X509_VERIFY_PARAM_get0_host(p, 0);
+        char *ip = X509_VERIFY_PARAM_get1_ip_asc(p);
+        if (name != NULL && ip == NULL)
+            snprintf(got, sizeof got, "dns:%s", name);
+        else if (name == NULL && ip != NULL)
+            snprintf(got, sizeof got, "ip:%s", ip);
+        else if (name != NULL)
+            snprintf(got, sizeof got, "both");
+        OPENSSL_free(ip);
+    }
+    SSL_free(ssl);
+    return got;
+}
+
+static void test_https_expect_peer(void)
+{
+    SSL_CTX *c = SSL_CTX_new(TLS_client_method());
+    CHECK(c != NULL);
+    if (c == NULL)
+        return;
+    CHECK_STR(expected_peer(c, "www.qobuz.com"), "dns:www.qobuz.com");
+    CHECK_STR(expected_peer(c, "musicbrainz.org"), "dns:musicbrainz.org");
+    CHECK_STR(expected_peer(c, "192.0.2.1"), "ip:192.0.2.1");
+    CHECK_STR(expected_peer(c, "0.0.0.0"), "ip:0.0.0.0");
+    CHECK_STR(expected_peer(c, "255.255.255.255"), "ip:255.255.255.255");
+    /* Not IPv4 addresses: names, which no certificate for an address matches. */
+    CHECK_STR(expected_peer(c, "256.0.0.1"), "dns:256.0.0.1");
+    CHECK_STR(expected_peer(c, "1.2.3"), "dns:1.2.3");
+    CHECK_STR(expected_peer(c, "1.2.3.4.5"), "dns:1.2.3.4.5");
+    /* Names that https_split() takes but are not DNS names: refused, so the
+     * connection does not go on. */
+    CHECK_STR(expected_peer(c, "-a.b"), "refused");
+    CHECK_STR(expected_peer(c, "a-.b"), "refused");
+    CHECK_STR(expected_peer(c, "a..b"), "refused");
+    CHECK_STR(expected_peer(c, "a.b."), "refused");
+    /* Labels of up to 63 characters; a host of up to HTTPS_MAX_HOST. */
+    char name[HTTPS_MAX_HOST + 2], want[HTTPS_MAX_HOST + 6];
+    memset(name, 'a', 64);
+    snprintf(name + 63, sizeof name - 63, ".b");
+    snprintf(want, sizeof want, "dns:%s", name);
+    CHECK_STR(expected_peer(c, name), want);
+    memset(name, 'a', 64);
+    snprintf(name + 64, sizeof name - 64, ".b");
+    CHECK_STR(expected_peer(c, name), "refused");
+    for (size_t i = 0; i < HTTPS_MAX_HOST; i++)
+        name[i] = i % 64 == 63 ? '.' : 'a';
+    name[HTTPS_MAX_HOST] = '\0';
+    CHECK(strlen(name) == HTTPS_MAX_HOST);
+    snprintf(want, sizeof want, "dns:%s", name);
+    CHECK_STR(expected_peer(c, name), want);
+    SSL_CTX_free(c);
+}
+
 static void test_https_split(void)
 {
     char host[HTTPS_MAX_HOST + 1];
@@ -338,6 +408,7 @@ int main(void)
     test_tags();
     test_tag_file();
     test_https_split();
+    test_https_expect_peer();
     test_dechunk();
     TEST_DONE();
 }
