@@ -2694,12 +2694,13 @@ static int navidrome_answers(struct response *res, const char *what)
 }
 
 /*
- * Records the start in the audit table and runs the root action, which
- * starts the service; the caller holds the lock, so no service can start
- * in between, and has done what the service needs (rc 0) or not. -> 202
+ * Records the start (action, in the audit table) and starts the service's
+ * unit (root action job-start); the caller holds the lock, so no service
+ * can start in between, and has done what the service needs (rc 0) or
+ * not. -> 202
  */
 static void start_action(struct request *req, struct response *res, int lock, int rc,
-                         const char *action, const char *arg, const char *detail)
+                         const char *action, const char *unit, const char *detail)
 {
     long long audit = rc == 0 ? audit_begin(music_db, req, action, detail) : -1;
     if (audit < 0) {
@@ -2718,7 +2719,7 @@ static void start_action(struct request *req, struct response *res, int lock, in
     }
     /* The service waits a moment for this lock, so it starts after we
      * release it. */
-    int started = action_run(action, arg) == 0;
+    int started = action_run("job-start", unit) == 0;
     audit_end(music_db, audit,
               started ? "ok: started" : "failed: the action did not start the service");
     music_unlock(lock);
@@ -2771,7 +2772,7 @@ void music_scan_start(struct request *req, struct response *res)
         sqlite3_finalize(st);
     char detail[64];
     snprintf(detail, sizeof detail, track != 0 ? "{\"album_of_track\":%lld}" : "{}", track);
-    start_action(req, res, lock, rc, "music-scan", NULL, detail);
+    start_action(req, res, lock, rc, "music-scan", "nylm-music-scan.service", detail);
 }
 
 /*
@@ -2854,7 +2855,7 @@ void music_move_start(struct request *req, struct response *res)
         music_unlock(lock);
         return;
     }
-    start_action(req, res, lock, 0, "music-move", NULL, "{}");
+    start_action(req, res, lock, 0, "music-move", "nylm-music-move.service", "{}");
 }
 
 /* ---- Qobuz ------------------------------------------------------------ */
@@ -2989,7 +2990,7 @@ void music_qobuz_start(struct request *req, struct response *res)
     char detail[64];
     snprintf(detail, sizeof detail, "{\"login\":%s,\"albums\":%d}", login != NULL ? "true" : "false",
              nurls);
-    start_action(req, res, lock, rc, "qobuz", NULL, detail);
+    start_action(req, res, lock, rc, "qobuz", "nylm-qobuz.service", detail);
 }
 
 /* ---- MusicBrainz ------------------------------------------------------- */
@@ -3065,7 +3066,7 @@ void music_musicbrainz_start(struct request *req, struct response *res)
         return;
     }
     /* A constant, not the request's text, goes to the action. */
-    const char *arg = strcmp(what, "ids") == 0 ? "ids" : "genres";
+    int ids = strcmp(what, "ids") == 0;
     int lock = music_musicbrainz_lock(0);
     if (lock < 0) {
         json_error(res, lock == MUSIC_BUSY ? 409 : 500,
@@ -3073,8 +3074,9 @@ void music_musicbrainz_start(struct request *req, struct response *res)
                                       : "internal error");
         return;
     }
-    start_action(req, res, lock, 0, "musicbrainz", arg,
-                 arg[0] == 'i' ? "{\"what\":\"ids\"}" : "{\"what\":\"genres\"}");
+    start_action(req, res, lock, 0, "musicbrainz",
+                 ids ? "nylm-musicbrainz@ids.service" : "nylm-musicbrainz@genres.service",
+                 ids ? "{\"what\":\"ids\"}" : "{\"what\":\"genres\"}");
 }
 
 /* POST /api/music/write {password}: starts nylm-music-write.service. -> 202 */
@@ -3096,5 +3098,5 @@ void music_write_start(struct request *req, struct response *res)
         music_unlock(lock);
         return;
     }
-    start_action(req, res, lock, 0, "music-write", NULL, "{}");
+    start_action(req, res, lock, 0, "music-write", "nylm-music-write.service", "{}");
 }

@@ -15,11 +15,15 @@ NYLM_BACKUP_GROUP=
 # Every root job holds an exclusive flock on this folder while it runs.
 JOBS_LOCK=/usr/local/lib/nylm/jobs
 
-# nylm's own units: their logs are always shown.
-NYLM_OWN_UNITS="nylm.service nylm-music-scan.service nylm-music-write.service
-nylm-music-move.service nylm-dap-sync.service nylm-qobuz.service nylm-musicbrainz@ids.service
+# nylm's jobs: the units the action job-start starts (and the backup job of
+# each entry in NYLM_BACKUP). Must match src/jobs.c.
+NYLM_JOB_UNITS="nylm-music-scan.service nylm-music-write.service nylm-music-move.service
+nylm-dap-sync.service nylm-qobuz.service nylm-musicbrainz@ids.service
 nylm-musicbrainz@genres.service nylm-disk-usage.service nylm-updates-check.service
 nylm-update.service nylm-backup@nylm.service"
+
+# nylm's own units: their logs are always shown.
+NYLM_OWN_UNITS="nylm.service $NYLM_JOB_UNITS"
 
 die() {
     echo "${0##*/}: $*" >&2
@@ -106,6 +110,19 @@ unit_shown() {
         [ "$u" = "$1" ] && return 0
     done
     return 1
+}
+
+# job_unit UNIT: UNIT is one of nylm's jobs (NYLM_JOB_UNITS, or the backup
+# job of an entry in NYLM_BACKUP); UNIT is a full name.
+job_unit() {
+    valid_unit "$1" || return 1
+    for u in $NYLM_JOB_UNITS; do
+        [ "$u" = "$1" ] && return 0
+    done
+    case $1 in nylm-backup@?*.service) ;; *) return 1 ;; esac
+    entry=${1#nylm-backup@}
+    entry=${entry%.service}
+    valid_entry "$entry" && entry_paths "$entry" >/dev/null
 }
 
 # entry_paths NAME: the paths of backup entry NAME, one per line. Fails if

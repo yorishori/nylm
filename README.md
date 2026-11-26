@@ -28,6 +28,9 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
   login with a session cookie.
 - nylm runs as user `nylm`. Root work happens only through scripts in
   `/usr/local/lib/nylm/actions/`, via a sudo rule that allows nothing else.
+- Background work is a job: a systemd unit of its own (the music services,
+  the server app's jobs), started from the web app by one root action,
+  `job-start UNIT`, which starts only nylm's jobs (`deploy/lib.sh`).
 
 ## Where things are
 
@@ -219,8 +222,8 @@ stale one hides nylm's value.
 The server never opens a music file. It reads the cache, queues changes
 and scans, and starts the three services that do work on the files, each its
 own process, started by hand or from the web app (password again,
-recorded in the `audit` table) through a root action that only starts its
-unit:
+recorded in the `audit` table) through the root action `job-start`, which
+only starts its unit:
 
 - `nylm music-scan [PATH]` (`nylm-music-scan.service`): with a path (the
   folder, or a folder or file in it) scans that; without, runs the scans
@@ -379,7 +382,7 @@ that hash and decode completely (which makes the thumbnail), then
 replaces all of the track's pictures with it as the front cover, and
 checks it reads back.
 
-Qobuz (`nylm-qobuz`, `nylm-qobuz.service`, root action `qobuz`): one of
+Qobuz (`nylm-qobuz`, `nylm-qobuz.service`): one of
 the two parts of nylm that talk to the internet (with MusicBrainz, below),
 each a binary of its own so that only they link libssl (`src/https.c`:
 TLS 1.2+, certificates checked, 30 s timeouts; the server never links it). The web app queues what it should do (`POST
@@ -407,8 +410,8 @@ downloads, so the library can be edited meanwhile. The signing scheme is
 Qobuz's own and may change; then the service says that no secret signs
 downloads.
 
-MusicBrainz (`nylm-musicbrainz ids|genres`, `nylm-musicbrainz@.service`,
-root action `musicbrainz ids|genres`; Fixes tab): two jobs, each started
+MusicBrainz (`nylm-musicbrainz ids|genres`, `nylm-musicbrainz@.service`;
+Fixes tab): two jobs, each started
 with the password again (`POST /api/music/musicbrainz/start {password,
 what}`, audited), what they did in `GET /api/music/musicbrainz` (the
 latest 100 searches and lookups). Both ask musicbrainz.org (one request a
@@ -503,7 +506,7 @@ artist), tracks and Navidrome playlists, added on the DAP tab from the
 library's albums or Navidrome's starred albums and songs and playlists
 (`GET /api/music/dap/items?uuid=`, `POST .../items/add`,
 `.../items/remove`). Sync (`POST /api/music/dap/sync`, the password
-again, audited; root action `dap-sync`) starts `nylm dap-sync`
+again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):
 
@@ -554,7 +557,7 @@ temperature, hours on, and the signs of wear: reallocated, pending and
 uncorrectable sectors (SATA), % used, spare and media errors (NVMe).
 
 Long work is a job: a root script in `/usr/local/lib/nylm/jobs/` (from
-`deploy/jobs/`) run by its own systemd unit, which a root action starts.
+`deploy/jobs/`) run by its own systemd unit, which `job-start` starts.
 Every job holds an exclusive flock on that folder while it runs, so only
 one runs at a time (the web app answers 409 meanwhile). The page shows the
 unit's state (`systemctl show`, no root). systemd unloads a unit that has

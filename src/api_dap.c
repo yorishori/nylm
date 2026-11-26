@@ -542,7 +542,7 @@ void music_dap_sync_start(struct request *req, struct response *res)
     sqlite3_finalize(st);
     long long id = ok ? sqlite3_last_insert_rowid(music_db) : -1;
     long long audit = ok ? audit_begin(music_db, req, "dap-sync", detail) : -1;
-    int started = audit >= 0 && action_run("dap-sync", NULL) == 0;
+    int started = audit >= 0 && action_run("job-start", "nylm-dap-sync.service") == 0;
     if (audit >= 0)
         audit_end(music_db, audit, started ? "ok: started" : "failed: the action did not start it");
     if (id > 0 && !started) {

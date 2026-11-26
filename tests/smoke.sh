@@ -2564,7 +2564,32 @@ refused "dap-mount, no drive"  "no drive has a file system with the UUID 0000-00
     "$TMP/dap-mount" 0000-0000
 refused "dap-umount, argument" "takes no arguments" "$TMP/dap-umount" x
 refused "dap-umount, nothing"  "no drive is mounted at $TMP/dap" "$TMP/dap-umount"
-refused "dap-sync, argument"   "takes no arguments" deploy/actions/dap-sync x
+# job-start, on a copy with a stand-in systemctl that notes what it starts.
+printf '#!/bin/sh\necho "$*" >>"%s/started"\n' "$TMP" >"$TMP/systemctl"
+chmod 755 "$TMP/systemctl"
+sed -e "s#/usr/local/lib/nylm/lib.sh#$TMP/lib.sh#" -e "s#/usr/bin/systemctl#$TMP/systemctl#" \
+    deploy/actions/job-start >"$TMP/job-start"
+refused "job-start, nothing"   "takes one unit name" "$TMP/job-start"
+refused "job-start, two"       "takes one unit name" "$TMP/job-start" nylm-qobuz.service x
+for bad in nylm.service docker.service nylm-qobuz nylm-musicbrainz@other.service \
+           nylm-backup@other.service nylm-backup@Davis.service nylm-backup@.service \
+           nylm-backup@davis.timer -nylm-qobuz.service 'nylm-qobuz.service x' ''; do
+    refused "job-start, $bad" "not one of nylm's jobs" "$TMP/job-start" "$bad"
+done
+for good in nylm-music-scan.service nylm-music-write.service nylm-music-move.service \
+            nylm-dap-sync.service nylm-qobuz.service nylm-musicbrainz@ids.service \
+            nylm-musicbrainz@genres.service nylm-disk-usage.service \
+            nylm-updates-check.service nylm-update.service nylm-backup@nylm.service \
+            nylm-backup@davis.service nylm-backup@immich.service; do
+    rm -f "$TMP/started"
+    if sh "$TMP/job-start" "$good" >"$TMP/lib.out" 2>&1 &&
+       [ "$(cat "$TMP/started")" = "start --no-block -- $good" ]; then PASSED=$((PASSED + 1))
+    else FAILED=$((FAILED + 1)); echo "FAIL: job-start $good: $(cat "$TMP/lib.out")"; fi
+done
+lib ok "job unit, own"      'job_unit nylm-update.service'
+lib ok "job unit, entry"    'job_unit nylm-backup@davis.service'
+lib no "job unit, nylm"     'job_unit nylm.service'
+lib no "job unit, no entry" 'job_unit nylm-backup@x.service'
 for bad in 'davis' 'davis=' 'davis=/srv/a,' 'davis=,/srv/a' 'davis=/srv/a,,/srv/b' \
            'davis=/srv/../etc' 'davis=srv' 'Davis=/srv/a'; do
     name=${bad%%=*}

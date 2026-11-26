@@ -242,11 +242,12 @@ static char *unit_log(const char *unit)
 /*
  * Starts a job with the password: unless unit (the job's own) is still
  * running or, for a root job (exclusive), another job runs (409), records
- * it in the audit log and runs the action (arg: NULL or checked by the
- * caller); body is the request's, with the password. -> 202
+ * it in the audit log (action, with detail: NULL or checked by the caller)
+ * and starts the unit (root action job-start); body is the request's,
+ * with the password. -> 202
  */
 static void start_job(struct request *req, struct response *res, const cJSON *body,
-                      const char *action, const char *arg, const char *unit, int exclusive)
+                      const char *action, const char *detail, const char *unit, int exclusive)
 {
     if (!audit_password_ok(body, res))
         return;
@@ -264,12 +265,12 @@ static void start_job(struct request *req, struct response *res, const cJSON *bo
         json_error(res, 409, BUSY_MESSAGE);
         return;
     }
-    long long audit = audit_begin(server_db, req, action, arg != NULL ? arg : "");
+    long long audit = audit_begin(server_db, req, action, detail != NULL ? detail : "");
     if (audit < 0) {
         json_error(res, 500, "can not write the audit log; nothing was started");
         return;
     }
-    int started = action_run(action, arg) == 0;
+    int started = action_run("job-start", unit) == 0;
     audit_end(server_db, audit,
               started ? "ok: started" : "failed: the action did not start the job");
     if (!started) {

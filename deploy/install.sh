@@ -72,6 +72,14 @@ install -d -m 755 "$SHARE"
 cp -r public "$SHARE/public"
 cp README.md "$SHARE/README.md"
 chmod -R a+rX,go-w "$SHARE"
+# An action or job no longer in deploy/ goes: sudo must not run it.
+for f in "$ACTIONS"/* "$JOBS"/*; do
+    [ -e "$f" ] || continue
+    case $f in
+        "$ACTIONS"/*) [ -e "deploy/actions/${f##*/}" ] || rm -f -- "$f" ;;
+        *) [ -e "deploy/jobs/${f##*/}" ] || rm -f -- "$f" ;;
+    esac
+done
 for f in deploy/actions/*; do
     install -m 755 -o root -g root "$f" "$ACTIONS/"
 done
