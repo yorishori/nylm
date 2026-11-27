@@ -551,13 +551,26 @@ of `server.db` (shown as the latest actions). Status that needs no root
 comes from `/proc`, `/sys` and `statvfs()` (parsed by `src/sysinfo.c`);
 what needs root goes through a root action.
 
-System: host name, kernel, uptime, load, memory and swap, temperatures
+The app has five tabs. Overview: what needs attention, worst first (a
+service stopped or failed, a container unhealthy or exited, a reboot
+needed, a disk or memory nearly full, a hot sensor, a backup that never
+ran, failed or is over 30 days old, an update that failed, a VPN peer
+that never connected, a source that could not be read), each with what
+fixes it (Log, Restart…, Reboot…, Back up now…); then the machine in
+figures. Services: the units and the containers. Network: WireGuard and
+the open ports. Storage: disks, their health and what takes the room.
+Maintenance: updates, reboot, backups and the latest actions. Every list
+is rows of status (a dot and a word), name, details and buttons; a log
+opens in a sheet over the page, and a root action asks for the password
+in a dialog (`public/server/server.css` has the look).
+
+Host: host name, kernel, uptime, load, memory and swap, temperatures
 (`/sys/class/hwmon`), and "reboot needed" when the running kernel's
 modules folder (`/usr/lib/modules/$(uname -r)`) is gone, i.e. a newer
 kernel was installed. Disks: each filesystem on a disk (ext4, btrfs, xfs,
 vfat, ...; each device once), its size and free space; network and pseudo
 filesystems are left out (a network mount that is gone would hang the
-server). Rose from 90 % used, peach from 80 %. Disk health: each disk's
+server). Red from 90 % used, amber from 80 %. Disk health: each disk's
 SMART data (action `smart`: `smartctl -j -a -n standby` for every disk
 `lsblk` lists, so a disk that is asleep is not woken): pass or fail,
 temperature, hours on, and the signs of wear: reallocated, pending and
@@ -580,16 +593,17 @@ systemd has forgotten it). All three show only nylm's own units, those in
 its values by the same rules as nylm; nylm refuses to start when a value
 is invalid.
 
-Services: the units in `NYLM_UNITS`, then nylm's own: state, since when
-or how the last run ended (rose: failed, or a service that is stopped),
-and Log (the last 100 lines of its journal). A name without a unit type is a service,
+Services: the units in `NYLM_UNITS` and nylm itself (nylm's jobs are in
+the Jobs panel and on their own tabs): state, since when or how the last
+run ended (failed, or a service that is stopped, is wrong), and Log (the
+last 100 lines of its journal). A name without a unit type is a service,
 as systemd reads it (`docker` is `docker.service`).
 
 Disk usage (`nylm-disk-usage.service`): Measure (password) sizes nylm's
 data, the music, the backups, `/var/lib/docker` and each backup entry
 with `du -sxb`, one line each in the journal, which the page reads back.
 
-Containers: every Docker container (action `docker-list`, which prints
+Containers (on Services, by compose project): every Docker container (action `docker-list`, which prints
 only the fields shown, never a container's environment): state, health,
 up since or exit code, restarts, published ports, CPU and memory; Log
 (action `docker-logs NAME`: its last 500 lines) and Restart (password,
@@ -718,7 +732,7 @@ sudo -u nylm env NYLM_DATA=/mnt/data/nylm NYLM_MUSIC=/mnt/data/music \
     nylm music-scan /mnt/data/music/Some/Album   # scan one folder or file
 journalctl -u nylm-music-scan -u nylm-music-write -u nylm-music-move -u nylm-qobuz \
     -u nylm-dap-sync -u 'nylm-musicbrainz@*'
-sudo systemctl start nylm-disk-usage    # measure the folders (see the System tab)
+sudo systemctl start nylm-disk-usage    # measure the folders (see the Storage tab)
 journalctl -u nylm-disk-usage
 sudo systemctl start nylm-updates-check # list the package updates
 sudo systemctl start nylm-update       # update every package (what Update now does)
