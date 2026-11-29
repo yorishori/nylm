@@ -4,8 +4,8 @@
  * nylm's service worker: it keeps the page and the apps that work offline
  * (home, notes, plants) on the device, so they open without the server and
  * work from what they keep (see notes.js, plants.js). Browsers run it only
- * over HTTPS. The other apps (music, server) are online only: their modules
- * are never kept, so offline the page says they need the server.
+ * over HTTPS. The other apps (library, music, server) are online only: their
+ * modules are never kept, so offline the page says they need the server.
  *
  * The kept pages (SHELL_FILES) come from the server whenever it answers,
  * and each answer is kept; when it does not answer within NETWORK_MS (or

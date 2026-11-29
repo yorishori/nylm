@@ -263,17 +263,31 @@ They never run together: each holds `$NYLM_DATA/music/library.lock`
 exclusively. The server holds it shared for its own writes to `music.db`,
 and refuses to queue or discard anything while a service runs (409).
 
-The web app has eight tabs. Albums: the last scan and a button to scan
-again, filters (search; a field each, with a switch for albums where a track
+The tags are edited in the Library app (`public/library/`): Inbox, Albums,
+Unsaved and Tools (Names, Duplicates, Fixes, Files, Info). Music
+(`public/music/`) has Qobuz, Navidrome and DAP. Inbox (`GET
+/api/music/albums`): the last scan with Scan again, then the albums with
+unsaved changes, those that break the minimum (a required tag missing or
+invalid, the date or compilation differing between tracks, a track
+without a cover, covers that differ, several artists without being a
+compilation), newest first (`added`), then those without a genre
+(encouraged, not required); each opens its album. The album page: the
+cover, the names and what is wrong; Save to files (that album's changes
+only) and Discard; the album's tags, set for every track at once, genres
+and composers with Copy and Paste (kept on the device; the list popup
+adds the copied values); the tracks (disc, track, title, artist, and each
+shared tag their values differ in); and, folded, every tag of every file
+(below); Next in inbox opens the next album there. Editing never moves a
+file: that is Files, a job of its own. Albums: filters (search; a field each, with a switch for albums where a track
 has no value for it; and switches for albums with invalid tags, missing
 tags, invalid genres, genres that differ between tracks, several artists
 without being a compilation, tracks without art, art that differs between
 tracks), and a table of
 albums edited in place: the cover, album, album artist, date, composers,
 genres, compilation, for every track at once. The tracks count opens the
-album: buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
+album, which also has buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
 (in a new tab), its pictures (each once: type, size, on how many tracks, full
-size) with Set cover, then every track with every tag, edited in place, under an album line
+size) with Set cover, and every track with every tag, edited in place, under an album line
 that sets a tag for every track at once (not the tags each track has its
 own: disc, track, title, BPM, ISRC, MusicBrainz track; for BPM it has
 Clear all, which removes the BPM of every track);
@@ -287,10 +301,10 @@ saved. Genres, composers and disc and track numbers are set in a popup in
 the middle of the screen. Disc and track numbers: X first and Y worked out:
 saving numbers the whole album again (Y per disc for track numbers; a
 missing X gets the lowest free number). Every edit is queued at once as
-one batch (`changes` table), and colours what will change. Changes: the
+one batch (`changes` table), and colours what will change. Unsaved: the
 pending changes by album, then track, each opening on its own (those of tracks a scan removed in
 one group), a search over every field, Discard for an album, a track or
-all, and Write; a change the write would refuse (its tag breaks a rule,
+all, and Write (everything, with the password); a change the write would refuse (its tag breaks a rule,
 after the write's own fixes such as the disc number) is marked ⚠ with
 why, and its track has ⚠, a button to its album: a track's changes are
 written together, so none of them is written. Names (`GET /api/music/names?field=`, by
@@ -504,7 +518,7 @@ Navidrome runs already, then asks for its own (`startScan`) and waits
 until `getScanStatus` says it ended (at most an hour). When Navidrome
 does not answer, the server refuses Write and Move (502; 409 without a
 login) and the services change nothing; a scan after the files changed
-that fails is recorded, and the Files and Changes tabs say to start one
+that fails is recorded, and the Files and Unsaved tabs say to start one
 in Navidrome by hand. The Navidrome tab lists the last 20.
 
 DAP (`src/dap.c`, `src/api_dap.c`, API under `/api/music/dap`): a digital

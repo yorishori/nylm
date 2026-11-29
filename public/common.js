@@ -668,6 +668,53 @@ function passwordForm(path, extra, intro, submitLabel, started, then = refresh) 
   return node;
 }
 
+/*
+ * While the service whose state GET path gives (running) runs, checks back
+ * every few seconds; when it ends, says done and shows the page again.
+ * Stops when node is no longer on the page.
+ */
+function watchRunning(path, node, done) {
+  const poll = async () => {
+    if (!node.isConnected) return;
+    try {
+      const now = await api("GET", path);
+      if (!node.isConnected) return;
+      if (now.running) setTimeout(poll, POLL_MS);
+      else {
+        setStatus(done);
+        refresh();
+      }
+    } catch (err) {
+      handleError(err);
+    }
+  };
+  setTimeout(poll, POLL_MS);
+}
+
+/* Items shown at a time in a long list. */
+const LIST_STEP = 200;
+
+/* A long list (ul of class cls) shown LIST_STEP items at a time, with Show
+ * more. render(item) -> li. -> [list, its actions]. */
+function steppedList(cls, items, render) {
+  const list = el("ul", { class: cls });
+  const more = el("button", { class: "btn", type: "button" }, "Show more");
+  let shown = 0;
+  const show = () => {
+    list.append(...items.slice(shown, shown + LIST_STEP).map(render));
+    shown += LIST_STEP;
+    more.hidden = items.length <= shown;
+  };
+  more.addEventListener("click", show);
+  show();
+  return [list, el("div", { class: "actions" }, more)];
+}
+
+/* What each of Navidrome's scans (or checks) is for: Library and Music. */
+const NAVIDROME_REASON = { "before-write": "before the write", "after-write": "after the write",
+                           "before-move": "before the move", "after-move": "after the move",
+                           "after-qobuz": "after the Qobuz downloads" };
+
 /* ---- data kept on this device ------------------------------------------ */
 
 /*
@@ -738,6 +785,7 @@ const APP_LIST = [
   { id: "", name: "Home", module: "/home.js", css: null },
   { id: "notes", name: "Notes", module: "/notes/notes.js", css: "/notes/notes.css" },
   { id: "plants", name: "Plants", module: "/plants/plants.js", css: "/plants/plants.css" },
+  { id: "library", name: "Library", module: "/library/library.js", css: "/library/library.css" },
   { id: "music", name: "Music", module: "/music/music.js", css: "/music/music.css" },
   { id: "server", name: "Server", module: "/server/server.js", css: "/server/server.css" },
 ];
