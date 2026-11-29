@@ -1,0 +1,15 @@
+[Unit]
+Description=nylm MusicBrainz genres, every night
+Documentation=file:///usr/local/share/nylm/README.md
+
+# Enabled by install.sh when NYLM_MUSIC is set. Proposes genres for the
+# newest albums that have an album id (in the files or accepted) and no
+# genre, to accept or dismiss in the Library.
+[Timer]
+OnCalendar=*-*-* 03:55
+# Not Persistent: missed at boot, it would run with the scan and the other
+# lookup, and fail on their locks; it runs the next night.
+Unit=nylm-musicbrainz@genres.service
+
+[Install]
+WantedBy=timers.target

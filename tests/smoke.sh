@@ -876,7 +876,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "GET /api/music/dap" "POST /api/music/dap/mount" "POST /api/music/dap/unmount" \
              "POST /api/music/dap/name" "GET /api/music/dap/items?uuid=0A1B-C2D3" \
              "POST /api/music/dap/items/add" "POST /api/music/dap/items/remove" \
-             "POST /api/music/dap/sync"; do
+             "POST /api/music/dap/sync" "GET /api/music/proposals" \
+             "POST /api/music/proposals/decide"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
@@ -1899,6 +1900,68 @@ query "2" "B keeps its change, A gets its clean-up" \
     "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "discard the clean-up"    200 /api/music/discard '{"all":true}'
 sqlite3 "$MDB" "PRAGMA foreign_keys = ON; DELETE FROM tracks WHERE album GLOB 'Stray ?'"
+
+# Proposals: what MusicBrainz found waits to be accepted (queued) or
+# dismissed; only what a track still needs is listed.
+PR=/api/music/proposals
+PD=/api/music/proposals/decide
+MBID=f2c9c0f4-9c9b-4a7b-8f3a-1234567890ab
+# The album of the first track left, and how many tracks it has.
+TP=$(sqlite3 "$MDB" "SELECT min(id) FROM tracks")
+OF_TP="album IS (SELECT album FROM tracks WHERE id = $TP)
+       AND albumartist IS (SELECT albumartist FROM tracks WHERE id = $TP)"
+NTP=$(sqlite3 "$MDB" "SELECT count(*) FROM tracks WHERE $OF_TP")
+TPALBUM=$(sqlite3 "$MDB" "SELECT album FROM tracks WHERE id = $TP")
+sqlite3 "$MDB" "UPDATE tracks SET musicbrainz_albumid = NULL WHERE $OF_TP"
+propose_other() {
+    sqlite3 "$MDB" "INSERT INTO proposals (track_id, field, value, source)
+                    SELECT id, 'musicbrainz_albumid', '$MBID', 'musicbrainz' FROM tracks
+                    WHERE $OF_TP"
+}
+expect 200 "proposals, none"         -b "$JAR" "$B$PR"
+expect_body '[]' "no proposals"
+propose_other
+expect 200 "proposals"               -b "$JAR" "$B$PR"
+expect_body "[{\"track\":$TP,\"album\":\"$TPALBUM\",\"albumartist\":" "a proposal's album"
+expect_body "\"field\":\"musicbrainz_albumid\",\"value\":\"$MBID\",\"source\":\"musicbrainz\",\"tracks\":$NTP,\"made\":" "a proposal's value"
+expect 200 "proposals of the album"  -b "$JAR" "$B$PR?track=$TP"
+expect_body "\"value\":\"$MBID\"" "the album's proposal"
+expect 400 "proposals track 0"       -b "$JAR" "$B$PR?track=0"
+expect 400 "proposals track text"    -b "$JAR" "$B$PR?track=x"
+expect 404 "proposals unknown track" -b "$JAR" "$B$PR?track=999999"
+expect 200 "overview counts proposals" -b "$JAR" "$B/api/music"
+expect_body '"proposals":1,' "one album with a proposal"
+post "decide no track"        400 $PD '{"field":"genre","accept":true}'
+post "decide track 0"         400 $PD '{"track":0,"field":"genre","accept":true}'
+post "decide no field"        400 $PD "{\"track\":$TP,\"accept\":true}"
+post "decide field other"     400 $PD "{\"track\":$TP,\"field\":\"title\",\"accept\":true}"
+expect_body 'field must be \"genre\" or \"musicbrainz_albumid\"' "decide field message"
+post "decide field number"    400 $PD "{\"track\":$TP,\"field\":1,\"accept\":true}"
+post "decide field too long"  400 $PD "{\"track\":$TP,\"field\":\"$(printf '%033d' 0)\",\"accept\":true}"
+post "decide no accept"       400 $PD "{\"track\":$TP,\"field\":\"genre\"}"
+post "decide accept text"     400 $PD "{\"track\":$TP,\"field\":\"genre\",\"accept\":\"yes\"}"
+post "decide unknown track"   404 $PD '{"track":999999,"field":"genre","accept":true}'
+post "decide nothing open"    404 $PD "{\"track\":$TP,\"field\":\"genre\",\"accept\":true}"
+expect_body "no open proposal" "decide nothing open message"
+expect 415 "decide needs json" -b "$JAR" -d "{\"track\":$TP,\"field\":\"genre\",\"accept\":true}" "$B$PD"
+post "dismiss"                200 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":false}"
+expect_body "{\"decided\":$NTP,\"queued\":0}" "dismissed, nothing queued"
+expect 200 "dismissed is gone" -b "$JAR" "$B$PR"
+expect_body '[]' "no proposal after dismissing"
+post "dismiss again"          404 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":false}"
+propose_other
+post "accept"                 200 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":true}"
+expect_body "{\"decided\":$NTP,\"queued\":$NTP}" "accepted and queued"
+[ "$(sqlite3 "$MDB" "SELECT DISTINCT value FROM changes WHERE state = 'pending' AND field = 'musicbrainz_albumid'")" = "$MBID" ] \
+    && PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: an accepted proposal is a pending change"; }
+[ "$(sqlite3 "$MDB" "SELECT group_concat(DISTINCT state) FROM proposals")" = "dismissed,accepted" ] \
+    && PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: decided proposals are kept"; }
+propose_other  # the track has a valid (planned) id now: not needed
+expect 200 "a proposal not needed" -b "$JAR" "$B$PR"
+expect_body '[]' "a proposal the track no longer needs is not listed"
+post "accept not needed"      200 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":true}"
+expect_body "{\"decided\":$NTP,\"queued\":0}" "decided, nothing more queued"
+sqlite3 "$MDB" "DELETE FROM changes WHERE state = 'pending' AND field = 'musicbrainz_albumid'"
 
 # ---- navidrome ---------------------------------------------------------------
 

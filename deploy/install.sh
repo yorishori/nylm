@@ -87,7 +87,7 @@ for f in deploy/jobs/*; do
     install -m 755 -o root -g root "$f" "$JOBS/"
 done
 install -m 644 -o root -g root deploy/lib.sh /usr/local/lib/nylm/lib.sh
-for f in deploy/*.service; do
+for f in deploy/*.service deploy/*.timer; do
     install -m 644 "$f" /etc/systemd/system/
 done
 
@@ -217,6 +217,15 @@ fi
 
 step "service"
 systemctl daemon-reload
+# The nightly music scan and MusicBrainz lookups, only with a music folder.
+MUSIC_TIMERS="nylm-music-scan.timer nylm-musicbrainz-ids.timer nylm-musicbrainz-genres.timer"
+if [ -n "$NYLM_MUSIC" ]; then
+    # shellcheck disable=SC2086
+    systemctl enable --now $MUSIC_TIMERS
+else
+    # shellcheck disable=SC2086
+    systemctl disable --now $MUSIC_TIMERS
+fi
 systemctl enable nylm.service
 systemctl restart nylm.service
 sleep 1

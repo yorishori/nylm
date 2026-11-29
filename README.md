@@ -266,7 +266,8 @@ and refuses to queue or discard anything while a service runs (409).
 The tags are edited in the Library app (`public/library/`): Inbox, Albums,
 Unsaved and Tools (Names, Duplicates, Fixes, Files, Info). Music
 (`public/music/`) has Qobuz, Navidrome and DAP. Inbox (`GET
-/api/music/albums`): the last scan with Scan again, then the albums with
+/api/music/albums`): the last scan with Scan again, then MusicBrainz's
+suggestions (below) with Accept and Dismiss, then the albums with
 unsaved changes, those that break the minimum (a required tag missing or
 invalid, the date or compilation differing between tracks, a track
 without a cover, covers that differ, several artists without being a
@@ -448,28 +449,43 @@ Fixes tab): two jobs, each started
 with the password again (`POST /api/music/musicbrainz/start {password,
 what}`, audited), what they did in `GET /api/music/musicbrainz` (the
 latest 100 searches and lookups). Both ask musicbrainz.org (one request a
-second) about 10 albums a run and queue what they find as one batch, like
-any edit, holding the library lock as the server does; they never touch
-the files.
+second) about 10 albums a run, the newest first (by `tracks.added`), and
+propose what they find (`proposals` table), holding the library lock as
+the server does; they never queue a change or touch the files. They also
+run every night (`nylm-musicbrainz-ids.timer` at 03:40,
+`nylm-musicbrainz-genres.timer` at 03:55), after the nightly scan
+(`nylm-music-scan.timer`, 03:10); `install.sh` enables the three only when
+`NYLM_MUSIC` is set. Qobuz scans its downloads itself.
+
+A proposal (one per track and field while open) waits in the Library's
+Inbox, under Suggestions, and on its album page: `GET
+/api/music/proposals[?track=N]` lists the open ones a track still needs
+(a genre while it has none, an id while it has no valid one), by album,
+field and value, the newest first. `POST /api/music/proposals/decide
+{track, field, accept}` decides those of the album of `track` for `field`
+(`genre` or `musicbrainz_albumid`): accepted ones are queued as one batch,
+like any edit, for the tracks that still need them; dismissed ones are
+not. Decided proposals are kept (`accepted`, `dismissed`).
 
 Album ids (`ids`): the next 10 albums, by their planned album and album
 artist (both present), none of whose tracks has a valid planned
 MusicBrainz album id (a release id, lowercase `8-4-4-4-12` hex; anything
-else counts as none), in the order of the albums list. Each is searched
+else counts as none), the newest first, then in the order of the albums
+list. Each is searched
 for (`release:"album" AND artist:"album artist"`, the first 25 releases;
 again without a leading "The " in the artist when that finds nothing
 sure). Only a release whose title and artist credit are the same names
 once normalised (ASCII case and punctuation, typographic quotes and
 dashes, spaces, a leading "the" aside) is taken, an Official one first;
-its id is queued for the tracks still without a valid one. Recorded in
-`musicbrainz_searches`: queued, unsure (releases found, none with these
+its id is proposed for the tracks still without a valid one. Recorded in
+`musicbrainz_searches`: queued (proposed), unsure (releases found, none with these
 names), not_found, failed, skipped (the album got an id meanwhile). An
 album searched by the same names with queued, unsure or not_found is not
 searched again; failed and skipped are.
 
-Genres (`genres`): the next 10 albums without a planned genre, in the
-order of the albums list, whose tracks without a genre all have one
-planned MusicBrainz album id (one queued by `ids` counts). It asks for
+Genres (`genres`): the next 10 albums without a planned genre, the newest
+first, then in the order of the albums list, whose tracks without a genre
+all have one planned MusicBrainz album id (an accepted one counts). It asks for
 the release, then its release group: the genres MusicBrainz's users voted
 for the group, else for the release; the 5 with the most votes that fit
 the genre rule (and are at most 100 bytes), then the languages of the
@@ -479,10 +495,11 @@ same request), any sung on at least one track, the 3 on the most tracks;
 work says, the release's language instead (that of its titles, so
 English-titled albums sung in Japanese say only `english`). Languages
 not in nylm's list or "several" are left out, and all of them when
-`instrumental` is among the voted genres. They are queued for the tracks that
-still have no genre. Recorded in `musicbrainz_lookups`: queued, none,
+`instrumental` is among the voted genres. They are proposed for the tracks
+that still have no genre. Recorded in `musicbrainz_lookups`: queued
+(proposed), none,
 not_found, failed, skipped (the album got a genre meanwhile). An album
-whose id was queued, none or not_found is not asked again; failed and
+whose id was queued (proposed), none or not_found is not asked again; failed and
 skipped are.
 
 The service holds `$NYLM_DATA/music/musicbrainz.lock` while it runs (one

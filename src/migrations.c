@@ -498,6 +498,23 @@ const char *const music_migrations[] = {
     "CREATE TABLE write_scope ("
     "    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE"
     ") STRICT;",
+    /* 15: proposals: changes a service found (MusicBrainz: an album id, a
+     * genre), not queued until accepted in the Library; the value as the
+     * changes table keeps it. A track has at most one open proposal per
+     * field. Accepted ones are queued as changes; dismissed ones stay, so
+     * what was decided is known. */
+    "CREATE TABLE proposals ("
+    "    id INTEGER PRIMARY KEY,"
+    "    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,"
+    "    field TEXT NOT NULL CHECK (field IN ('genre', 'musicbrainz_albumid')),"
+    "    value TEXT NOT NULL,"
+    "    source TEXT NOT NULL CHECK (source IN ('musicbrainz')),"
+    "    made INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    state TEXT NOT NULL DEFAULT 'open'"
+    "        CHECK (state IN ('open', 'accepted', 'dismissed')),"
+    "    decided INTEGER"
+    ") STRICT;"
+    "CREATE UNIQUE INDEX proposals_open ON proposals (track_id, field) WHERE state = 'open';",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

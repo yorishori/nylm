@@ -9,6 +9,7 @@
  *              red    = breaks the minimum: missing, invalid, differs
  *              grey   = encouraged only (a genre)
  *              blue   = new; green = complete
+ *              violet = suggested by MusicBrainz, until accepted
  *   Shape    flat: thin rules and 8px corners, no shadows; the one thing
  *            to do (Save to files) is filled ink
  *   Layout   the album page: the cover and names, the save bar, then the
@@ -34,6 +35,8 @@
   --green: #2c7a4b;
   --green-bg: #dff1e6;
   --soft-bg: #ebe9e4;
+  --violet: #6a4bb8;
+  --violet-bg: #ece6fa;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --raised: none;
   --raised-small: none;
@@ -64,6 +67,8 @@
     --green: #74cf98;
     --green-bg: #15301f;
     --soft-bg: #2a2926;
+    --violet: #b9a3f5;
+    --violet-bg: #2a2140;
     --shade: rgb(0 0 0 / 0.5);
   }
 }
@@ -152,6 +157,7 @@ h1 { font-size: 1.9rem; letter-spacing: -0.02em; }
 .chip.edit { color: var(--amber); background: var(--amber-bg); }
 .chip.new { color: var(--blue); background: var(--blue-bg); }
 .chip.ok { color: var(--green); background: var(--green-bg); }
+.chip.suggest { color: var(--violet); background: var(--violet-bg); }
 
 /* ---- inbox ------------------------------------------------------------------ */
 
@@ -187,6 +193,27 @@ h1 { font-size: 1.9rem; letter-spacing: -0.02em; }
 .inbox-text > strong, .inbox-text > span { overflow-wrap: anywhere; }
 .inbox-text > .muted { font-size: 0.85rem; }
 .all-done { color: var(--green); font-weight: 600; }
+
+/* A suggestion: like an inbox album, with what it sets and its buttons. */
+.proposal {
+  display: grid;
+  grid-template-columns: 3.5rem 1fr;
+  gap: 0.75rem;
+  align-items: start;
+  padding: 0.6rem 0.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.proposal .thumb { width: 3.5rem; height: 3.5rem; }
+.proposal-text { display: grid; gap: 0.25rem; min-width: 0; grid-column: 2; }
+.proposal-text > strong, .proposal-text > span { overflow-wrap: anywhere; }
+.proposal-text > .muted { font-size: 0.85rem; }
+.proposal-value { font-weight: 600; overflow-wrap: anywhere; }
+.proposal-value .mbid { font-family: ui-monospace, Menlo, monospace; font-weight: 400; font-size: 0.85rem; }
+.proposal .actions { gap: 0.4rem; }
+.proposal .actions .btn { padding: 0.3rem 0.8rem; }
+.album-suggestions { margin-bottom: 1rem; }
+.album-suggestions .proposal { grid-template-columns: 1fr; padding-inline: 1rem; border: 1px solid var(--violet-bg); border-radius: 10px; }
+.album-suggestions .proposal-text { grid-column: 1; }
 .done-line { font-size: 0.9rem; }
 
 /* ---- the album page ----------------------------------------------------------- */

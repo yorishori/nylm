@@ -68,6 +68,8 @@ static const struct route routes[] = {
     { "POST",   "/api/music/discard",         music_discard,       0 },
     { "POST",   "/api/music/scan",            music_scan_start,    0 },
     { "POST",   "/api/music/save",            music_save_start,    0 },
+    { "GET",    "/api/music/proposals",       music_proposals,     0 },
+    { "POST",   "/api/music/proposals/decide", music_proposal_decide, 0 },
     { "POST",   "/api/music/write",           music_write_start,   0 },
     { "GET",    "/api/music/moves",           music_moves,         0 },
     { "POST",   "/api/music/move",            music_move_start,    0 },

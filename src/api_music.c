@@ -359,7 +359,8 @@ static int add_last_scan(cJSON *obj)
 /*
  * GET /api/music: whether music is set up, the folder, which service runs
  * (busy: "scan", "write", "busy" or null), the scan running now (path null:
- * the whole library) and how many wait, pending changes, the last scan of
+ * the whole library) and how many wait, pending changes, the albums with
+ * open proposals a track still needs (proposals), the last scan of
  * the whole library, counts of the library, whether Navidrome is set up
  * (navidrome) and its latest scan or check (navidrome_scan: id, reason,
  * started, finished, state, note; null if none or not set up).
@@ -378,8 +379,12 @@ void music_overview(struct request *req, struct response *res)
         single_number("SELECT count(*) FROM (SELECT 1 FROM tracks GROUP BY album, albumartist)", 0);
     long long pending = single_number("SELECT count(*) FROM changes WHERE state = 'pending'", 0);
     long long queued = single_number("SELECT count(*) FROM scans WHERE state = 'queued'", 0);
+    long long proposals = single_number(
+        "SELECT count(*) FROM (SELECT 1 FROM proposals p JOIN tracks t ON t.id = p.track_id"
+        " WHERE p.state = 'open' AND " MUSIC_PROPOSAL_NEEDED " GROUP BY t.album, t.albumartist)",
+        0);
     if (error || stats == NULL || tracks < 0 || size < 0 || albums < 0 || pending < 0 ||
-        queued < 0 || cJSON_AddBoolToObject(obj, "configured", configured) == NULL ||
+        queued < 0 || proposals < 0 || cJSON_AddBoolToObject(obj, "configured", configured) == NULL ||
         cJSON_AddBoolToObject(obj, "available", configured && music_available()) == NULL ||
         (configured ? cJSON_AddStringToObject(obj, "root", music_root())
                     : cJSON_AddNullToObject(obj, "root")) == NULL ||
@@ -387,6 +392,7 @@ void music_overview(struct request *req, struct response *res)
                       : cJSON_AddNullToObject(obj, "busy")) == NULL ||
         cJSON_AddNumberToObject(obj, "pending", (double)pending) == NULL ||
         cJSON_AddNumberToObject(obj, "queued_scans", (double)queued) == NULL ||
+        cJSON_AddNumberToObject(obj, "proposals", (double)proposals) == NULL ||
         cJSON_AddNumberToObject(stats, "tracks", (double)tracks) == NULL ||
         cJSON_AddNumberToObject(stats, "albums", (double)albums) == NULL ||
         cJSON_AddNumberToObject(stats, "size", (double)size) == NULL ||
@@ -3168,4 +3174,140 @@ void music_write_start(struct request *req, struct response *res)
     if (rc == 0)
         rc = db_exec(music_db, "DELETE FROM write_scope");
     start_action(req, res, lock, rc, "music-write", "nylm-music-write.service", "{}");
+}
+
+/* ---- proposals ----------------------------------------------------------- */
+
+#define MAX_PROPOSALS 500 /* groups listed, at most */
+
+/*
+ * GET /api/music/proposals[?track=N]: the open proposals that a track
+ * still needs (MUSIC_PROPOSAL_NEEDED), by album (the files' album and album
+ * artist; N: only the album of track N), field and value, the newest
+ * first: [{track (one of them), album, albumartist, field, value (as the
+ * changes table keeps it), source, tracks, made}].
+ */
+void music_proposals(struct request *req, struct response *res)
+{
+    long long one = 0;
+    const char *s;
+    int found = http_query(req, "track", &s);
+    if (found < 0 || (found == 0 && query_id(req, res, "track", &one) != 0)) {
+        if (found < 0)
+            json_error(res, 400, "query parameter 'track' must be a positive whole number");
+        return;
+    }
+    if (one != 0 && track_exists(res, one) != 1)
+        return;
+    cJSON *list = cJSON_CreateArray();
+    sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
+        "SELECT min(t.id) AS track, t.album AS album, t.albumartist AS albumartist,"
+        " p.field AS field, p.value AS value, p.source AS source, count(*) AS tracks,"
+        " max(p.made) AS made FROM proposals p JOIN tracks t ON t.id = p.track_id"
+        " WHERE p.state = 'open' AND " MUSIC_PROPOSAL_NEEDED " AND (?1 = 0 OR" SAME_ALBUM ")"
+        " GROUP BY t.album, t.albumartist, p.field, p.value, p.source"
+        " ORDER BY max(p.made) DESC, t.albumartist, t.album, p.field") : NULL;
+    if (st == NULL || sqlite3_bind_int64(st, 1, one) != SQLITE_OK ||
+        add_rows(list, st, 8, MAX_PROPOSALS) != 0) {
+        sqlite3_finalize(st);
+        cJSON_Delete(list);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_finalize(st);
+    json_reply(res, 200, list);
+}
+
+/*
+ * POST /api/music/proposals/decide {track, field, accept}: the open
+ * proposals of field ("genre" or "musicbrainz_albumid") for the album of
+ * track: accept queues them (one batch, for the tracks that still need
+ * them, like any edit), else they are dismissed; either way they are
+ * decided. -> {decided, queued}; 404 when there is none.
+ */
+void music_proposal_decide(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL)
+        return;
+    long long track = 0;
+    const char *field = NULL;
+    int accept = 0;
+    const char *err = get_id(body, "track", &track);
+    if (err == NULL)
+        err = json_get_string(body, "field", 1, 32, &field);
+    if (err == NULL && strcmp(field, "genre") != 0 && strcmp(field, "musicbrainz_albumid") != 0)
+        err = "field must be \"genre\" or \"musicbrainz_albumid\"";
+    if (err == NULL)
+        err = json_get_bool(body, "accept", &accept);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    if (track_exists(res, track) != 1)
+        return;
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    long long batch = -1;
+    int queued = 0, decided = 0;
+    int rc = db_exec(music_db, "BEGIN IMMEDIATE");
+    if (rc == 0 &&
+        (batch = single_number("SELECT coalesce(max(batch), 0) + 1 FROM changes", 0)) < 0)
+        rc = -1;
+    if (rc == 0 && accept) {
+        sqlite3_stmt *st = db_prepare(music_db,
+            "INSERT INTO changes (batch, track_id, field, value)"
+            " SELECT ?3, p.track_id, p.field, p.value FROM proposals p"
+            " JOIN tracks t ON t.id = p.track_id"
+            " WHERE p.state = 'open' AND p.field = ?2 AND" SAME_ALBUM
+            " AND " MUSIC_PROPOSAL_NEEDED
+            " ON CONFLICT (track_id, field) WHERE state = 'pending' DO UPDATE SET"
+            "  batch = excluded.batch, value = excluded.value");
+        if (st == NULL || sqlite3_bind_int64(st, 1, track) != SQLITE_OK ||
+            sqlite3_bind_text(st, 2, field, -1, SQLITE_STATIC) != SQLITE_OK ||
+            sqlite3_bind_int64(st, 3, batch) != SQLITE_OK) {
+            sqlite3_finalize(st);
+            rc = -1;
+        } else {
+            rc = run_once(st);
+            queued = rc == 0 ? sqlite3_changes(music_db) : 0;
+        }
+    }
+    if (rc == 0) {
+        sqlite3_stmt *st = db_prepare(music_db,
+            "UPDATE proposals SET state = CASE WHEN ?3 THEN 'accepted' ELSE 'dismissed' END,"
+            " decided = unixepoch() WHERE state = 'open' AND field = ?2 AND track_id IN"
+            " (SELECT t.id FROM tracks t WHERE" SAME_ALBUM ")");
+        if (st == NULL || sqlite3_bind_int64(st, 1, track) != SQLITE_OK ||
+            sqlite3_bind_text(st, 2, field, -1, SQLITE_STATIC) != SQLITE_OK ||
+            sqlite3_bind_int(st, 3, accept) != SQLITE_OK) {
+            sqlite3_finalize(st);
+            rc = -1;
+        } else {
+            rc = run_once(st);
+            decided = rc == 0 ? sqlite3_changes(music_db) : 0;
+        }
+    }
+    if (rc == 0 && decided > 0)
+        rc = db_exec(music_db, "COMMIT");
+    if ((rc != 0 || decided == 0) && sqlite3_get_autocommit(music_db) == 0)
+        db_exec(music_db, "ROLLBACK");
+    music_unlock(lock);
+    if (rc != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (decided == 0) {
+        json_error(res, 404, "this album has no open proposal for that field");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "decided", decided) == NULL ||
+        cJSON_AddNumberToObject(out, "queued", queued) == NULL) {
+        cJSON_Delete(out);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
 }

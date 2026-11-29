@@ -1,7 +1,8 @@
 /*
  * Library app, a module of nylm's one page (public/common.js): the music
  * library's tags. Sections, after #/library:
- *   #/inbox        what needs a look: albums with unsaved changes, then
+ *   #/inbox        what needs a look: MusicBrainz's suggestions (accept or
+ *                  dismiss each), albums with unsaved changes, then
  *                  albums missing a required tag (new ones first), then
  *                  albums without a genre; and the library scan
  *   #/album/ID     the album of track ID: its shared tags, its tracks, its
@@ -977,6 +978,64 @@ function inboxItem(a, issues) {
                     ...(isNew(a) ? [{ tone: "new", text: "New" }] : []), ...issues]))));
 }
 
+/* ---- proposals -------------------------------------------------------------- */
+
+/* What a proposal sets, for people: the genres, or the release id with a
+ * button that opens the release on MusicBrainz (to check it). */
+function proposalValue(p) {
+  if (p.field === "genre") {
+    const v = fromStored("genre", p.value);
+    return el("p", { class: "proposal-value" }, Array.isArray(v) ? v.join("; ") : String(v));
+  }
+  return el("p", { class: "proposal-value" }, el("span", { class: "mbid" }, p.value), " ",
+    el("a", { class: "btn mini", target: "_blank", rel: "noopener",
+              href: `https://musicbrainz.org/release/${encodeURIComponent(p.value)}` },
+       "Check it on MusicBrainz"));
+}
+
+/* Accepts (queues) or dismisses proposal p; buttons are off meanwhile. */
+async function decide(p, accept, buttons) {
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    const r = await api("POST", "/api/music/proposals/decide",
+                        { track: p.track, field: p.field, accept });
+    setStatus(!accept ? "Dismissed"
+              : r.queued ? `Accepted for ${plural(r.queued, "track", "tracks")}: not saved yet`
+                         : "Accepted: the tracks no longer need it");
+    valueCache.clear();
+    refresh();
+  } catch (err) {
+    handleError(err);
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+/*
+ * One proposal: who suggests what, for how many tracks, Accept and
+ * Dismiss. In the inbox (album: the album's row, or null) also the album
+ * and a button to it.
+ */
+function proposalItem(p, inInbox, album) {
+  const accept = el("button", { class: "btn go", type: "button" }, "Accept");
+  const dismiss = el("button", { class: "btn", type: "button" }, "Dismiss");
+  accept.addEventListener("click", () => decide(p, true, [accept, dismiss]));
+  dismiss.addEventListener("click", () => decide(p, false, [accept, dismiss]));
+  const what = p.field === "genre" ? "Genres" : "Album id";
+  return el("li", { class: "proposal" },
+    inInbox ? (album && album.cover ? thumbImage(album.cover, "", "thumb")
+                                    : el("span", { class: "thumb no-art", "aria-hidden": "true" },
+                                         "no cover"))
+            : null,
+    el("div", { class: "proposal-text" },
+      inInbox ? el("strong", {}, p.album ?? "No album name") : null,
+      inInbox ? el("span", { class: "muted" }, p.albumartist ?? "No album artist") : null,
+      el("p", {}, el("span", { class: "chip suggest" }, "MusicBrainz suggests"),
+         ` ${what} for ${plural(p.tracks, "track", "tracks")}`),
+      proposalValue(p),
+      el("div", { class: "actions" }, accept, dismiss,
+         inInbox ? navButton("Open album", `#/album/${p.track}`) : null)));
+}
+
 /* A group of the inbox: a heading with its count, the albums, Show more. */
 function inboxGroup(title, about, list) {
   if (!list.length) return null;
@@ -990,7 +1049,9 @@ async function inboxPage() {
   const o = await api("GET", "/api/music");
   if (!o.configured) return notSetUp();
   backTo = "inbox";
-  const albums = await api("GET", "/api/music/albums");
+  const [albums, proposals] = await Promise.all([api("GET", "/api/music/albums"),
+                                                 api("GET", "/api/music/proposals")]);
+  const byName = new Map(albums.map((a) => [JSON.stringify([a.album, a.albumartist]), a]));
   firstSeen = albums.reduce((min, a) => Math.min(min, a.added || Infinity), Infinity);
   const rows = albums.map((a) => ({ a, issues: albumIssues(a) }));
   const newest = (x, y) => (y.a.added || 0) - (x.a.added || 0) ||
@@ -1005,6 +1066,15 @@ async function inboxPage() {
   return shell("inbox", o,
     scanLine(o),
     !albums.length ? el("p", { class: "empty" }, "No albums yet. Scan the library.") : null,
+    proposals.length
+      ? el("section", { class: "inbox-group suggestions-group" },
+          el("header", {},
+            el("h2", {}, "Suggestions ", el("span", { class: "count" }, proposals.length)),
+            el("p", { class: "muted small" }, "Found by MusicBrainz. Nothing changes until you " +
+                                              "accept; accepted ones wait in Not saved.")),
+          steppedList("inbox-list", proposals, (p) =>
+            proposalItem(p, true, byName.get(JSON.stringify([p.album, p.albumartist])))))
+      : null,
     inboxGroup("Not saved", "Edited here, not in the files yet: open one and save it.", unsaved),
     inboxGroup("Needs work", "A required tag, the cover or the artists: newest first.", broken),
     inboxGroup("Could use a genre", "Nothing required is missing; a genre helps.", genre),
@@ -1506,9 +1576,11 @@ function bigCover(row) {
 }
 
 async function albumPage(id) {
-  const [o, list, [row]] = await Promise.all([api("GET", "/api/music"),
-                                              api("GET", `/api/music/album?track=${id}`),
-                                              api("GET", `/api/music/albums?track=${id}`)]);
+  const [o, list, [row], proposals] = await Promise.all([
+    api("GET", "/api/music"),
+    api("GET", `/api/music/album?track=${id}`),
+    api("GET", `/api/music/albums?track=${id}`),
+    api("GET", `/api/music/proposals?track=${id}`)]);
   musicRoot = o.root || "";
   const tracks = [...list].sort(trackOrder);
   const readOnly = Boolean(o.busy);
@@ -1545,6 +1617,10 @@ async function albumPage(id) {
         issues.length ? issueChips(issues)
                       : el("ul", { class: "chips" }, el("li", { class: "chip ok" }, "Complete")),
         searchButtons(artist, name))),
+    proposals.length
+      ? el("section", { class: "album-suggestions" },
+          el("ul", { class: "inbox-list" }, proposals.map((p) => proposalItem(p, false, null))))
+      : null,
     saveBar(id, tracks, o),
     el("div", { class: "album-body" },
       sharedTags(id, tracks, readOnly, redraw),
@@ -2377,9 +2453,9 @@ function fixSection(key, title, about, controls, button, why) {
     fixResults[key] ? fixResult(fixResults[key], why) : null);
 }
 
-const LOOKUP_STATE = { queued: "Genres queued", none: "No genres", not_found: "Not on MusicBrainz",
+const LOOKUP_STATE = { queued: "Genres proposed", none: "No genres", not_found: "Not on MusicBrainz",
                        failed: "Failed", skipped: "Skipped" };
-const SEARCH_STATE = { queued: "Id queued", unsure: "No sure match",
+const SEARCH_STATE = { queued: "Id proposed", unsure: "No sure match",
                        not_found: "Not on MusicBrainz", failed: "Failed", skipped: "Skipped" };
 
 /* One MusicBrainz lookup or search (states names its states): the album,
@@ -2407,7 +2483,7 @@ function mbItem(l, states, ...lines) {
 function musicbrainzSection(mb, what, title, about, button, list, item, watch) {
   const status = el("p", {}, mb.running ? "The MusicBrainz service is running…" : "");
   if (mb.running && watch) watchRunning("/api/music/musicbrainz", status,
-                                        "MusicBrainz finished: see what it queued in Unsaved");
+                                        "MusicBrainz finished: see what it proposes in the Inbox");
   const password = el("input", { type: "password", name: "password", required: true,
                                  autocomplete: "current-password" });
   const start = form({ class: "raised" }, async () => {
@@ -2566,20 +2642,20 @@ async function fixesPage() {
       "a track has no album artist, or it breaks the rules (fix it in the album)."),
     musicbrainzSection(mb, "ids", "Album ids from MusicBrainz",
       `Searches MusicBrainz for the next ${FIX_ALBUMS} albums without a valid MusicBrainz album ` +
-      "id, by album and album artist. Only a release with exactly these names is taken " +
-      "(case, punctuation and a leading \"The\" aside; an Official one first); its id is " +
-      "queued for the album's tracks. Check the ids in Unsaved before looking up genres. " +
-      "Each album is searched once by its names; a failed search is tried again next time.",
+      "id (the newest first), by album and album artist. Only a release with exactly these " +
+      "names is taken (case, punctuation and a leading \"The\" aside; an Official one " +
+      "first); its id is proposed in the Inbox, to accept or dismiss. Each album is searched " +
+      "once by its names; a failed search is tried again next time. It also runs every night.",
       `Find ids for ${FIX_ALBUMS} albums`, mb.searches,
       (l) => mbItem(l, SEARCH_STATE, l.mbid ? el("p", {}, l.mbid) : null), true),
     musicbrainzSection(mb, "genres", "Genres from MusicBrainz",
       `Looks up the next ${FIX_ALBUMS} albums without a genre whose tracks share one ` +
-      "MusicBrainz album id (a queued one counts): the genres MusicBrainz's users voted for the " +
+      "MusicBrainz album id (an accepted one counts): the genres MusicBrainz's users voted for the " +
       `release group (else the release), the ${MB_GENRES} with the most votes that fit the ` +
       "rules, and up to 3 languages of the lyrics (\"spanish\", \"instrumental\"; else the " +
-      "release's language; none when the votes already say instrumental), queued for the " +
-      "tracks without a genre. Each album is looked up once; a failed lookup is tried again " +
-      "next time.",
+      "release's language; none when the votes already say instrumental), proposed in the " +
+      "Inbox for the tracks without a genre. Each album is looked up once; a failed lookup " +
+      "is tried again next time. It also runs every night.",
       `Look up genres for ${FIX_ALBUMS} albums`, mb.lookups,
       (l) => mbItem(l, LOOKUP_STATE, l.genres.length ? el("p", {}, l.genres.join("; ")) : null),
       false),
