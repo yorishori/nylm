@@ -145,10 +145,14 @@ rule per plant and type says how often it is due: every N days, with optional
 seasonal periods that change the interval or pause it, or once a year on a
 fixed date. Logging a care entry makes the next due date count from that day;
 nothing comes due during a pause. Due dates are computed on every read, from
-the server's local date (the system time zone). Due lists what is late,
-today and this week; Later is grouped by plant, each opening on its care.
-A plant's page has its care rules, details and, at the bottom, its journal.
-Year shows the last 52 weeks (Monday to Sunday, this week last) as one
+the server's local date (the system time zone). Today lists what is late,
+due today or this week, one group per care type (a watering round), most
+urgent first: one tap on a row logs it done today, with Undo for 6 s;
+its menu logs it on another day or opens the plant; the rest is under
+Later. Plants lists the plants (care types are reached from there); a
+plant's page has its schedule (ticked off the same way), its details
+behind Edit, and its journal, a line per entry by month, each opening on
+its note, photos, Edit and Delete. History shows the last 52 weeks (Monday to Sunday, this week last) as one
 square per week, shaded by how many journal entries it has, notes and
 archived plants and care types included; it filters by plant and care type
 (`GET /api/plants/year` counts entries per week, plant and care type).
@@ -167,7 +171,7 @@ reads on the device (IndexedDB), and every plant's page every 10 minutes
 it is open, and shows them when the server is out of reach, with the due
 dates counted from today; journal photos once seen are kept too. Care
 logged then (Done, a new journal entry, photos on it) waits on the device,
-shown as "Logged, waiting to sync", and is sent when the server answers
+shown as "logged, waiting to sync", and is sent when the server answers
 again (when the app opens, comes back to the screen or the device is back
 online). An entry the server refuses keeps its reason, to discard or try
 again. Editing plants, rules and care types needs the server. Each entry

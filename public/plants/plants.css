@@ -1,46 +1,299 @@
-/* Plants app. Shared look and parts: /style.css. */
+/*
+ * Plants app: a greenhouse. On only while the app shows (public/common.js),
+ * so it sets the whole page's look, and no other app's. Light, because the
+ * app is used in daylight, phone in hand, walking round the plants.
+ *
+ *   Type     serif headings (a gardener's notebook), the system's sans
+ *   Colour   warm paper and deep green; a plant's colour is the edge of its
+ *            row, a care type's colour its pill; only red (late) and amber
+ *            (today) say when
+ *   Touch    every row you act on is one big button (44 px or more); one
+ *            tap is Done, Undo shows a few seconds; the rest is behind "⋯"
+ */
 
-/* Name on the left, status on the right, buttons underneath. */
-.due-row, .plant-card {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 0.5rem 1rem;
-  align-items: center;
+:root {
+  color-scheme: light;
+  --surface: #f3efe6;
+  --panel: #fbf9f4;
+  --text: #1f3326;
+  --muted: #687669;
+  --edge: #ddd5c4;
+  --line: #e3dccd;
+  --green: #2f6b45;
+  --late: #b5482f;
+  --soon: #9a6210;
+  --shade: #e3dccd;  /* an empty square of the year */
+  --ink: #1f3326;    /* text on a coloured pill */
+  --rose: var(--late);
+  --peach: var(--soon);
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --raised: 0 10px 30px rgba(60, 50, 20, 0.16);
+  --raised-small: 0 1px 2px rgba(60, 50, 20, 0.14);
+  --pressed: inset 0 0 0 1px var(--edge);
 }
-.due-row .what { display: grid; gap: 0.25rem; justify-items: start; }
-.due-row .done, .plant-card .actions, .plant-card .muted, .plant-card .next {
-  grid-column: 1 / -1;
-}
-.due-row .done { display: grid; gap: 0.75rem; margin-top: 0.25rem; }
-.plant-card .actions { margin-top: 0.25rem; }
-.when { justify-self: end; }
 
-.rule { display: grid; gap: 0.6rem; }
-.rule > header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  align-items: center;
+html { font-size: 16px; }
+
+/* ---- bar, head, tabs ----------------------------------------------------- */
+
+.bar .btn { background: none; box-shadow: none; color: var(--muted); padding: 0.3rem 0.5rem; }
+.bar .btn:hover { color: var(--text); }
+.apps a[aria-current] { border-bottom-color: var(--green); }
+.jobs-panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 1rem; }
+
+.greenhouse h1, .greenhouse h2, .greenhouse h3 { font-family: var(--serif); }
+.greenhouse h1 { font-size: 2.1rem; font-weight: 600; color: var(--green); letter-spacing: -0.01em; }
+.greenhouse .app-head { gap: 0.6rem; margin-bottom: 0.5rem; }
+.greenhouse .tabs { gap: 0.35rem; padding: 0; border-radius: 0; box-shadow: none; }
+.greenhouse .tabs a { flex: none; padding: 0.45rem 1rem; color: var(--muted); }
+.greenhouse .tabs a[aria-current="page"] { background: var(--green); color: #fff; box-shadow: none; }
+
+/* ---- sections ------------------------------------------------------------ */
+
+.sec { display: grid; gap: 0.6rem; margin-top: 1.4rem; }
+.sec > header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+                flex-wrap: wrap; }
+.sec h2 { font-size: 1.35rem; font-weight: 600; }
+.sec h2 .count { margin-left: 0.5rem; font: 500 0.95rem var(--font); color: var(--muted); }
+.sec .aside { color: var(--muted); font-size: 0.9rem; }
+.summary { color: var(--muted); margin-top: 0.4rem; }
+.hint, .muted { color: var(--muted); }
+.empty { color: var(--muted); }
+.links { color: var(--muted); font-size: 0.95rem; }
+.links a, .back, .later summary { color: var(--green); font-weight: 600; text-decoration: none; }
+.back { display: inline-block; margin-top: 0.25rem; }
+.grow { flex: 1; }
+
+/* ---- pills: a care type in its colour ------------------------------------ */
+
+.pill, .chip {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c) 60%, #fff);
+  color: var(--ink);
+  font-weight: 650;
+  font-family: var(--font);
+  font-size: 0.95rem;
+  white-space: nowrap;
 }
-.seasons {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.pill.small, .chip { font-size: 0.8rem; padding: 0.05rem 0.5rem; }
+.pill.note, .chip.note { background: var(--line); }
+.round > header h2 .pill { font-size: 1.05rem; padding: 0.2rem 0.85rem; }
+
+.due { font-size: 0.9rem; color: var(--muted); white-space: nowrap; }
+.due.late { color: var(--late); font-weight: 700; }
+.due.today { color: var(--soon); font-weight: 700; }
+.due.paused { font-style: italic; }
+
+/* ---- rows to tick off ------------------------------------------------------ */
+
+.ticks, .plants, .journal, .types, .plain { list-style: none; margin: 0; padding: 0; }
+.ticks { display: grid; gap: 0.5rem; }
+.tick {
   display: grid;
-  gap: 0.2rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-left: 6px solid var(--c);
+}
+.tick-box {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.85rem;
+  align-items: center;
+  min-height: 3.5rem;
+  padding: 0.6rem 0.5rem 0.6rem 0.85rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tick-box:disabled { cursor: default; }
+.ring {
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+  border: 2.5px solid color-mix(in srgb, var(--c) 70%, var(--text));
+  background: #fff;
+}
+.tick-box:not(:disabled):hover .ring { background: color-mix(in srgb, var(--c) 35%, #fff); }
+.tick-text { display: grid; gap: 0.1rem; min-width: 0; justify-items: start; }
+.tick-text .plant-name { font-weight: 650; font-size: 1.05rem; }
+.tick-detail { color: var(--muted); font-size: 0.85rem; }
+.tick .btn.menu {
+  align-self: center;
+  margin-right: 0.35rem;
+  background: none;
+  box-shadow: none;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 1.2rem;
+  padding: 0.4rem 0.7rem;
 }
+.tick > .more, .tick > .rule-tools, .tick > div[hidden] + * { grid-column: 1 / -1; }
+.tick > .more { padding: 0 0.85rem 0.85rem; }
+.tick > .rule-tools { padding: 0 0.85rem 0.6rem 3.3rem; gap: 0.25rem 1rem; }
+.tick > div:last-child:not(.more):not(.rule-tools) { grid-column: 1 / -1; padding: 0 0.85rem 0.85rem; }
+/* Done: ticked, then gone when the page shows again. */
+.tick.done .ring { background: var(--green); border-color: var(--green); }
+.tick.done .ring::after {
+  content: "✓";
+  display: block;
+  color: #fff;
+  font-weight: 800;
+  text-align: center;
+  line-height: 1.35rem;
+}
+.tick.done .tick-text { text-decoration: line-through; color: var(--muted); }
 
+.plant-name { display: inline-flex; align-items: center; gap: 0.45rem; }
+.dot { width: 0.65rem; height: 0.65rem; border-radius: 50%; background: var(--c); flex: none; }
+
+/* The bar that says what was done, with Undo. */
+.undo-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.6rem 0.6rem 0.6rem 1.1rem;
+  border-radius: 14px;
+  background: var(--text);
+  color: #fff;
+  box-shadow: var(--raised);
+}
+.undo-bar .btn.quiet { color: #a9e2bd; font-weight: 800; }
+
+/* ---- buttons, forms -------------------------------------------------------- */
+
+.greenhouse .btn, .undo-bar .btn, .jobs-panel .btn {
+  min-height: 2.6rem;
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  background: #e9e3d6;
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 600;
+}
+.greenhouse .btn:hover { background: #dfd7c6; }
+.greenhouse .btn.go { background: var(--green); color: #fff; }
+.greenhouse .btn.go:hover { background: #275b3a; }
+.greenhouse .btn.danger { background: none; color: var(--late); box-shadow: inset 0 0 0 1.5px #e2b7aa; }
+.greenhouse .btn.quiet, .undo-bar .btn.quiet { background: none; color: var(--green); padding-inline: 0.4rem; }
+.greenhouse .btn.quiet:hover { text-decoration: underline; }
+.greenhouse .btn.quiet.danger { box-shadow: none; color: var(--late); }
+
+.panel, .greenhouse .raised {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  box-shadow: none;
+}
+.inline-form { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
+.greenhouse input, .greenhouse textarea {
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.greenhouse input:focus, .greenhouse textarea:focus { box-shadow: inset 0 0 0 2px var(--green); outline: none; }
+.well { padding: 0.75rem; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+.choice { display: flex; gap: 0.5rem; align-items: center; }
 .season-row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
 .season-row input[type="number"] { width: 4.5rem; }
 
-.entry { display: grid; gap: 0.5rem; }
-.entry > header { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
-.entry .note { white-space: pre-wrap; overflow-wrap: anywhere; }
+details.later { margin-top: 1.25rem; }
+details.later summary { cursor: pointer; }
+.plain { display: grid; gap: 0.5rem; margin-top: 0.6rem; }
+.plain a { color: var(--text); text-decoration: none; font-weight: 600; }
 
-/* An entry's photos: raised thumbnails (pressable), full size in place. */
+/* ---- plants -------------------------------------------------------------- */
+
+.plants { display: grid; gap: 0.5rem; }
+.plant-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.25rem 1rem;
+  align-items: center;
+  min-height: 3.5rem;
+  padding: 0.7rem 1rem;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-left: 6px solid var(--c);
+  color: var(--text);
+  text-decoration: none;
+}
+.plant-row:hover { border-color: color-mix(in srgb, var(--c) 60%, var(--edge)); }
+.plant-main { display: grid; gap: 0.1rem; min-width: 0; }
+.plant-main strong { font-size: 1.05rem; }
+.plant-main .muted { font-size: 0.9rem; overflow-wrap: anywhere; }
+.plant-next { display: flex; gap: 0.5rem; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+/* A plant's head: its name, where it lives, its newest photo. */
+.plant-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: start;
+  margin-top: 0.75rem;
+  padding: 1rem 1.1rem;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-top: 6px solid var(--c);
+}
+.plant-head h2 { font-size: 1.8rem; font-weight: 600; }
+.plant-id { display: grid; gap: 0.3rem; }
+.plant-notes { white-space: pre-wrap; }
+.plant-photo { width: 6.5rem; height: 6.5rem; object-fit: cover; border-radius: 12px; }
+
+/* ---- journal: a line per entry, by month --------------------------------- */
+
+.journal { display: grid; }
+.journal .month {
+  margin-top: 1rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 2px solid var(--line);
+  font: 600 1.05rem var(--serif);
+  color: var(--green);
+}
+.entry { border-bottom: 1px solid var(--line); }
+.entry-line {
+  display: grid;
+  grid-template-columns: 3.6rem auto minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: center;
+  width: 100%;
+  min-height: 2.9rem;
+  padding: 0.35rem 0.25rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.entry-line:hover { background: color-mix(in srgb, var(--panel) 70%, transparent); }
+.entry-day { color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.entry-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.entry-photos { color: var(--muted); font-size: 0.85rem; }
+.entry-body { display: grid; gap: 0.75rem; padding: 0.25rem 0.25rem 1rem 4.2rem; }
+.entry .note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry.waiting .entry-line { cursor: default; }
+
 .photos { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .photo-thumb {
   padding: 0;
@@ -49,40 +302,49 @@
   overflow: hidden;
   width: 5.5rem;
   height: 5.5rem;
-  background: var(--surface);
-  box-shadow: var(--raised-small);
+  background: var(--line);
   cursor: pointer;
 }
 .photo-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.photo-thumb:focus-visible { outline: 2px solid var(--lavender); outline-offset: 3px; }
-.photo-full {
-  display: block;
-  max-width: 100%;
-  max-height: 80vh;
-  margin: 0 auto;
-  border-radius: 10px;
-}
+.photo-full { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto; border-radius: 10px; }
+.photo-viewer { display: grid; gap: 0.75rem; }
 
-/* The year: one square per week, this week last; 13 weeks (a quarter) to a
- * row, one row of 52 on wide screens. Shade: how much care, against the
- * busiest week shown; colour: the care type or plant filtered on. */
-.year-filters { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+/* ---- care types ---------------------------------------------------------- */
+
+.types { display: grid; gap: 0.25rem; }
+.type-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.type-row > .panel { grid-column: 1 / -1; margin-bottom: 0.5rem; }
+
+/* ---- history: one square per week ---------------------------------------- */
+
+.year-filters { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1rem; }
 .year-filters > .field { flex: 1 1 12rem; }
-.year { display: grid; gap: 0.9rem; }
+.year {
+  display: grid;
+  gap: 0.9rem;
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+}
 .year-grid {
   display: grid;
   grid-template-columns: repeat(13, minmax(0, 1fr));
   gap: 0.3rem 4px;
   max-width: 32rem;
 }
-.week { display: grid; gap: 2px; }
-.week .month {
-  height: 1.2em;
-  font-size: 0.7rem;
-  line-height: 1.2;
-  color: var(--muted);
-  white-space: nowrap;
-}
+.week { display: grid; gap: 2px; min-width: 0; }
+/* A month's name hangs over the next weeks: it never widens its own. */
+.week .month { width: 0; height: 1.2em; overflow: visible; font-size: 0.7rem; line-height: 1.2;
+               color: var(--muted); white-space: nowrap; }
 .square {
   display: block;
   width: 100%;
@@ -93,29 +355,33 @@
   background: var(--shade);
 }
 button.square { cursor: pointer; }
-.square.l1 { background: color-mix(in srgb, var(--c) 30%, var(--shade)); }
-.square.l2 { background: color-mix(in srgb, var(--c) 55%, var(--shade)); }
-.square.l3 { background: color-mix(in srgb, var(--c) 78%, var(--shade)); }
-.square.l4 { background: var(--c); }
-.square[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 1px; }
-.year-foot {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem 1rem;
-}
+.square.l1 { background: color-mix(in srgb, var(--c) 35%, var(--shade)); }
+.square.l2 { background: color-mix(in srgb, var(--c) 60%, var(--shade)); }
+.square.l3 { background: color-mix(in srgb, var(--c) 85%, #000 5%); }
+.square.l4 { background: color-mix(in srgb, var(--c) 80%, #000 20%); }
+.square[aria-pressed="true"] { outline: 2.5px solid var(--text); outline-offset: 1px; }
+.year-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+             gap: 0.5rem 1rem; font-size: 0.85rem; }
 .year-legend { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 0.8rem; }
 .year-legend .square { width: 0.8rem; }
-.week-plant { display: grid; gap: 0.6rem; }
-.chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+
+/* ---- wide ------------------------------------------------------------------ */
 
 @media (min-width: 56rem) {
+  .bar, main { max-width: 60rem; }
   .year-grid { grid-template-columns: repeat(52, minmax(0, 1fr)); gap: 3px; max-width: none; }
+  .ticks, .plants { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
 
-@media (max-width: 21rem) {
-  .due-row, .plant-card { grid-template-columns: 1fr; }
-  .when { justify-self: start; }
-  .season-row { gap: 0.4rem; }
+/* ---- phone ----------------------------------------------------------------- */
+
+@media (max-width: 40rem) {
+  .greenhouse h1 { font-size: 1.8rem; }
+  .plant-row { grid-template-columns: 1fr; }
+  .plant-next { justify-content: flex-start; }
+  .plant-photo { width: 5rem; height: 5rem; }
+  .entry-line { grid-template-columns: 3.7rem auto minmax(0, 1fr); gap: 0.5rem; }
+  .entry-photos { display: none; }
+  .entry-body { padding-left: 0.25rem; }
+  .tick > .rule-tools { padding-left: 0.85rem; }
 }
