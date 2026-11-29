@@ -1,128 +1,288 @@
-/* Notes app. Shared look and parts: /style.css. */
+/*
+ * Notes app: paper. On only while the app shows (public/common.js), so it
+ * sets the whole page's look, and no other app's.
+ *
+ *   Layout   the list on the left, the note open on the right; a phone
+ *            shows one of them (show-list / show-note)
+ *   Type     the note in a large serif, to read; everything around it in
+ *            the system's sans, smaller
+ *   Colour   warm paper by day, warm ink by night (the device's dark mode:
+ *            notes are often written at night); one rust accent; tags in
+ *            their own colours
+ */
 
-/* A reminder: the text, and a round button that ticks it off. */
-.reminder-add { grid-template-columns: 1fr auto; align-items: center; gap: 0.75rem; }
-.reminder-add .form-error { grid-column: 1 / -1; }
-.reminders { gap: 0.6rem; }
-.reminder {
-  display: flex;
-  gap: 0.8rem;
-  align-items: center;
-  padding: 0.5rem 0.9rem;
-  overflow-wrap: anywhere;
+:root {
+  color-scheme: light;
+  --surface: #f7f5f0;
+  --side: #efebe2;
+  --panel: #fffdf8;
+  --text: #26231e;
+  --muted: #7a736a;
+  --edge: #e0dace;
+  --line: #e6e0d4;
+  --accent: #b4532a;
+  --code: #ebe6db;
+  --ink: #26231e;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --raised: 0 10px 30px rgba(40, 30, 10, 0.16);
+  --raised-small: none;
+  --pressed: inset 0 0 0 1px var(--edge);
+  --rose: #b4432a;
 }
-.btn.tick {
-  flex: none;
-  width: 2.2rem;
-  height: 2.2rem;
-  padding: 0;
-  border-radius: 50%;
-  color: var(--mint);
-  font-weight: 700;
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface: #1d1b18;
+    --side: #23211d;
+    --panel: #2a2723;
+    --text: #e9e3d6;
+    --muted: #a09888;
+    --edge: #3a362f;
+    --line: #34302a;
+    --accent: #e08a5f;
+    --code: #34302a;
+    --raised: 0 10px 30px rgba(0, 0, 0, 0.5);
+    --rose: #e8846c;
+  }
 }
 
-/* Notes flow in columns, each card as tall as its text. */
-.notes-grid { columns: 17rem; column-gap: var(--gap); }
-.notes-grid > * { break-inside: avoid; margin-bottom: var(--gap); }
-.notes-grid > .empty { column-span: all; }
-.note-card { display: grid; gap: 0.75rem; }
-.note-card > footer {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem;
-}
-.composer textarea, .note-editor textarea { min-height: 7rem; }
-.note-editor textarea { min-height: 12rem; }
+html { font-size: 15px; }
 
-/* Tags: chips that switch on (filled) and off (outlined). */
-.tag-list, .tag-toggles { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.chip.toggle { border: 0; cursor: pointer; font: inherit; font-size: 0.85rem; font-weight: 700; }
+/* ---- the bar and the head ------------------------------------------------- */
+
+.bar .btn { background: none; box-shadow: none; color: var(--muted); padding: 0.3rem 0.5rem; }
+.bar .btn:hover { color: var(--text); }
+.apps a[aria-current] { border-bottom-color: var(--accent); }
+.jobs-panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 10px; padding: 1rem; }
+.paper .app-head { display: none; } /* the app bar says Notes; the space is the notes' */
+main:has(> .paper) { max-width: 76rem; padding-top: 0.5rem; }
+
+/* ---- buttons, inputs --------------------------------------------------------- */
+
+.paper .btn, .undo-bar .btn {
+  min-height: 2.4rem;
+  padding: 0.45rem 0.95rem;
+  border-radius: 8px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  color: var(--text);
+  font-weight: 600;
+}
+.paper .btn:hover { background: var(--panel); }
+.paper .btn.go { background: var(--accent); box-shadow: none; color: #fff; }
+.paper .btn.danger { color: var(--rose); }
+.paper .btn.quiet, .undo-bar .btn.quiet { box-shadow: none; color: var(--accent); padding-inline: 0.3rem; }
+.paper .btn.menu { font-size: 1.1rem; padding-inline: 0.7rem; }
+.paper input, .paper textarea {
+  background: var(--panel);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.paper input:focus, .paper textarea:focus { box-shadow: inset 0 0 0 2px var(--accent); outline: none; }
+.grow { flex: 1; }
+
+/* Tags: chips in their colour; a filter is outlined until it is on. */
+.chip {
+  display: inline-block;
+  padding: 0.05rem 0.55rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c, var(--muted)) 55%, var(--panel));
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tag-toggles { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.chip.toggle { border: 0; cursor: pointer; font: inherit; font-size: 0.8rem; font-weight: 600; }
 .chip.toggle[aria-pressed="false"] {
   background: none;
-  color: var(--c, var(--muted));
-  box-shadow: inset 0 0 0 1px var(--c, var(--edge));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--muted)) 70%, var(--edge));
+  color: var(--text);
 }
-.chip.toggle.untagged[aria-pressed="true"] { background: var(--muted); color: var(--ink); }
-.chip.toggle:focus-visible { outline: 2px solid var(--lavender); outline-offset: 3px; }
-.filters { gap: 0.75rem; }
+.chip.toggle.untagged[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.edit-tags { margin-left: 0.4rem; font-size: 0.85rem; color: var(--accent); text-decoration: none; }
 
-/* A note's Markdown. */
-.md { display: grid; gap: 0.5rem; overflow-wrap: anywhere; }
-.md p, .md ul, .md ol, .md blockquote, .md pre { margin: 0; }
-.md ul, .md ol { padding-left: 1.4rem; }
-.md .md-h { line-height: 1.3; }
-.md h3 { font-size: 1.15rem; }
-.md h4 { font-size: 1.05rem; }
-.md h5 { font-size: 1rem; color: var(--muted); }
-.md code {
-  padding: 0 0.3em;
-  border-radius: 6px;
-  background: var(--surface);
-  font-size: 0.9em;
-}
-.md pre {
-  padding: 0.6rem 0.8rem;
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: var(--pressed);
-  overflow-x: auto;
-}
-.md pre code { padding: 0; background: none; }
-.md blockquote { padding-left: 0.8rem; border-left: 3px solid var(--edge); color: var(--muted); }
-.md .tasks { list-style: none; padding-left: 0; display: grid; gap: 0.2rem; }
-.md .tasks .choice { align-items: flex-start; }
-.md .tasks input { margin-top: 0.3em; }
-.md .tasks .done span { color: var(--muted); text-decoration: line-through; }
+/* ---- the layout: list | note ---------------------------------------------- */
 
-/* Stats: numbers in a grid, counts as bars. */
-.stats {
+/* Wide: the list and the note scroll each in its own place; the page
+ * does not. */
+.notes-layout {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
-  gap: var(--gap);
-  margin: 0;
+  grid-template-columns: minmax(18rem, 23rem) minmax(0, 1fr);
+  height: calc(100dvh - 5.5rem);
+  min-height: 24rem;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--panel);
 }
-.stats > div {
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.9rem 0 0.5rem;
+  background: var(--side);
+  border-right: 1px solid var(--edge);
+  min-width: 0;
+  overflow-y: auto;
+}
+.filters { display: grid; gap: 0.6rem; padding: 0 0.9rem; }
+.find { display: flex; gap: 0.5rem; }
+.find input { flex: 1; }
+
+.reminders {
   display: grid;
   gap: 0.2rem;
-  padding: 0.8rem 1rem;
-  border-radius: 14px;
+  margin: 0 0.9rem;
+  padding: 0.6rem 0.75rem 0.4rem;
+  border-radius: 10px;
   background: var(--panel);
   border: 1px solid var(--edge);
 }
-.stats dt { color: var(--muted); font-size: 0.85rem; }
-.stats dd { margin: 0; font-size: 1.3rem; font-weight: 700; }
-.count-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
-.count-bar {
-  display: grid;
-  grid-template-columns: minmax(6rem, 10rem) 1fr 3rem;
-  gap: 0.75rem;
+.reminders h2 {
+  font: 700 0.75rem var(--font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.reminders .count { margin-left: 0.4rem; color: var(--accent); }
+.reminders ul { list-style: none; margin: 0; padding: 0; }
+.tick {
+  display: flex;
+  gap: 0.7rem;
   align-items: center;
-}
-.count-bar .num { text-align: right; }
-.count-bar meter {
   width: 100%;
-  height: 0.8rem;
-  border-radius: 999px;
-  background: var(--surface);
-  box-shadow: var(--pressed);
+  min-height: 2.4rem;
+  padding: 0.2rem 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
 }
-.count-bar meter::-webkit-meter-bar { background: none; border: 0; height: 0.8rem; }
-.count-bar meter::-webkit-meter-optimum-value { background: var(--lavender); border-radius: 999px; }
-.count-bar meter::-moz-meter-bar { background: var(--lavender); border-radius: 999px; }
+.ring { flex: none; width: 1.15rem; height: 1.15rem; border-radius: 50%; border: 1.5px solid var(--muted); }
+.tick:hover .ring { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.reminders > .btn.quiet { justify-self: start; min-height: 0; font-size: 0.85rem; }
+.reminder-add { display: grid; gap: 0.3rem; margin-top: 0.2rem; }
+.reminder-add input { padding: 0.35rem 0.5rem; font-size: 0.9rem; }
+.form-error { color: var(--rose); font-size: 0.85rem; }
+.form-error:empty { display: none; }
 
-/* Small (3-inch) phones: three tabs in one row, a tag's buttons two by two,
- * the numbers two by two, and tasks easier to tick with a thumb. */
-@media (max-width: 21rem) {
-  .tabs { grid-template-columns: repeat(3, 1fr); }
-  .tabs a { padding-inline: 0.25rem; }
-  main .tag-row .actions { grid-template-columns: 1fr 1fr; }
-  .stats { grid-template-columns: 1fr 1fr; gap: 0.5rem; }
-  .stats > div { padding: 0.6rem 0.7rem; }
-  .stats dd { font-size: 1.1rem; overflow-wrap: anywhere; }
-  .md .tasks input { width: 1.3rem; height: 1.3rem; margin-top: 0.1em; }
-  .md .tasks .choice { gap: 0.7rem; }
-  .count-bar { grid-template-columns: 1fr 2.5rem; }
-  .count-bar meter { grid-column: 1 / -1; grid-row: 2; }
+.note-list { list-style: none; margin: 0; padding: 0; flex: 1; }
+.note-list .item {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.7rem 0.9rem;
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  text-decoration: none;
+}
+.note-list .item:hover { background: color-mix(in srgb, var(--panel) 60%, transparent); }
+.note-list .item[aria-current] { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+.note-list strong { font-weight: 650; overflow-wrap: anywhere; }
+.snip { color: var(--muted); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { display: flex; flex-wrap: wrap; gap: 0.3rem 0.4rem; align-items: center; color: var(--muted);
+        font-size: 0.8rem; }
+.note-list .empty, .empty { padding: 1rem 0.9rem; color: var(--muted); }
+.sync-note { padding: 0 0.9rem; color: var(--muted); font-size: 0.8rem; }
+
+/* ---- a note ----------------------------------------------------------------- */
+
+.note { padding: 1.4rem 3rem 3rem; min-width: 0; overflow-y: auto; }
+.note.empty { color: var(--muted); }
+.note-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-bottom: 1.2rem; }
+.note-bar .meta { flex: 1; }
+.note-bar .acts { display: flex; gap: 0.4rem; }
+.note-more { display: flex; justify-content: flex-end; margin: -0.6rem 0 1rem; }
+.back { display: none; color: var(--accent); text-decoration: none; font-weight: 600; }
+
+.md {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 42rem;
+  font: 1.2rem/1.65 var(--serif);
+  overflow-wrap: anywhere;
+}
+.md p, .md ul, .md ol, .md blockquote, .md pre { margin: 0; }
+.md ul, .md ol { padding-left: 1.4rem; }
+.md .md-h { font-family: var(--serif); line-height: 1.25; }
+.md h3 { font-size: 2rem; font-weight: 600; }
+.md h4 { font-size: 1.45rem; font-weight: 600; }
+.md h5 { font-size: 1.15rem; color: var(--muted); }
+.md code { padding: 0.05em 0.35em; border-radius: 5px; background: var(--code); font: 0.8em ui-monospace, Menlo, monospace; }
+.md pre { padding: 0.7rem 0.9rem; border-radius: 8px; background: var(--code); overflow-x: auto; }
+.md pre code { padding: 0; background: none; }
+.md blockquote { padding-left: 0.9rem; border-left: 3px solid var(--accent); color: var(--muted); font-style: italic; }
+.md .tasks { list-style: none; padding-left: 0; display: grid; gap: 0.25rem; }
+.md .tasks .choice { display: flex; gap: 0.7rem; align-items: flex-start; }
+.md .tasks input { width: 1.15rem; height: 1.15rem; margin-top: 0.35em; accent-color: var(--accent); box-shadow: none; }
+.md .tasks .done span { color: var(--muted); text-decoration: line-through; }
+
+/* Writing: the text fills the page, in the reading serif. */
+.editor { display: grid; gap: 1rem; }
+.editor textarea {
+  min-height: 60vh;
+  padding: 1rem 1.1rem;
+  font: 1.1rem/1.6 var(--serif);
+  resize: vertical;
+}
+
+/* ---- tags --------------------------------------------------------------------- */
+
+.tags-page { display: grid; gap: 0.8rem; max-width: 40rem; }
+.tags-page h2, .tags-page h3 { font-family: var(--serif); font-weight: 600; }
+.tags-page h2 { font-size: 1.8rem; }
+.tags-page h3 { font-size: 1.2rem; margin-top: 1rem; }
+.tags-page .back { display: inline; }
+.tag-rows { list-style: none; margin: 0; padding: 0; }
+.tag-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.tag-row .muted { color: var(--muted); font-size: 0.9rem; text-decoration: none; }
+.tag-edit { grid-column: 1 / -1; padding: 0.4rem 0 0.6rem; }
+.tag-edit .form, .tag-new { display: grid; gap: 0.8rem; }
+.swatches { border: 0; padding: 0; margin: 0; }
+
+/* ---- the bar with Undo ----------------------------------------------------------- */
+
+.undo-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.55rem 0.6rem 0.55rem 1rem;
+  border-radius: 10px;
+  background: var(--text);
+  color: var(--surface);
+  box-shadow: var(--raised);
+}
+.undo-bar .btn.quiet { color: var(--surface); text-decoration: underline; }
+
+/* ---- phone: the list or the note ------------------------------------------------- */
+
+@media (max-width: 48rem) {
+  main:has(> .paper) { padding-inline: 0; }
+  .notes-layout { display: block; height: auto; border: 0; border-radius: 0; min-height: 0;
+                  background: none; }
+  .side, .note { overflow: visible; }
+  .notes-layout.show-note > .side, .notes-layout.show-list > .note { display: none; }
+  .side { border: 0; background: none; padding-top: 0.3rem; }
+  .note { padding: 0.5rem 1rem 3rem; background: none; }
+  .back { display: inline; }
+  .md { font-size: 1.15rem; }
+  .editor textarea { min-height: 70vh; }
+  .tags-page { padding: 0 1rem; }
 }

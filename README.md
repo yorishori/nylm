@@ -191,9 +191,13 @@ are one line each (200 bytes), added and ticked off. Notes have no title,
 up to 20000 bytes of text with a little Markdown (`#` headings, `**bold**`,
 `*italic*`, `` `code` ``, lists, `- [ ]` tasks ticked in place, `>`
 quotes, ```` ``` ```` code blocks; never HTML), and up to 20 tags. Tags
-have a name and a colour from the palette; the Tags tab adds, renames and
-deletes them, the Notes tab shows notes by tag and by text, and Stats counts
-it all.
+have a name and a colour from the palette. The app is the list (search,
+tags, the reminders, then the notes, newest first, each its first line as
+a title) and a note beside it on a wide screen, or on its own on a phone:
+read, its tasks ticked in place, Edit, Delete. Ticking a reminder off has
+Undo (it adds it again, as a new one). Edit tags (`#/tags`) renames,
+recolours, deletes and adds tags. The look follows the device: paper by
+day, ink when it is dark.
 
 Each device keeps everything in the browser (IndexedDB) and works on that,
 with or without the server; logging out clears it. One call,
