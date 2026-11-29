@@ -64,6 +64,12 @@ body { font-variant-numeric: tabular-nums; }
   border-bottom: 2px solid transparent;
 }
 .srv .tabs a:hover { color: var(--text); }
+/* More tabs than fit: the hidden side fades out (server.js marks it). */
+.srv .tabs.more-right { mask-image: linear-gradient(to right, #000 calc(100% - 3.5rem), transparent); }
+.srv .tabs.more-left { mask-image: linear-gradient(to left, #000 calc(100% - 3.5rem), transparent); }
+.srv .tabs.more-left.more-right {
+  mask-image: linear-gradient(to right, transparent, #000 3.5rem, #000 calc(100% - 3.5rem), transparent);
+}
 .srv .tabs a[aria-current="page"] {
   background: none;
   box-shadow: none;

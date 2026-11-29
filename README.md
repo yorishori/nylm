@@ -553,7 +553,8 @@ what needs root goes through a root action.
 
 The app has five tabs. Overview: what needs attention, worst first (a
 service stopped or failed, a container unhealthy or exited, a reboot
-needed, a disk or memory nearly full, a hot sensor, a backup that never
+needed (a unit of `NYLM_UNITS` that is not installed shows on Services
+only), a disk or memory nearly full, a hot sensor, a backup that never
 ran, failed or is over 30 days old, an update that failed, a VPN peer
 that never connected, a source that could not be read), each with what
 fixes it (Log, Restart…, Reboot…, Back up now…); then the machine in

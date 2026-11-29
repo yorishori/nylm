@@ -24,7 +24,26 @@ const OLD_TABS = { system: "overview", containers: "services", updates: "mainten
 function shell(active, ...content) {
   const page = appPage("Server", TABS, active, ...content);
   page.classList.add("srv");
+  scrollHints(page.querySelector(".tabs"));
   return page;
+}
+
+/* A tab bar wider than the screen fades where more tabs hide (classes
+ * more-left, more-right), and shows the current tab. */
+function scrollHints(tabs) {
+  const mark = () => {
+    tabs.classList.toggle("more-left", tabs.scrollLeft > 2);
+    tabs.classList.toggle("more-right", tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 2);
+  };
+  tabs.addEventListener("scroll", mark, { passive: true });
+  new ResizeObserver(mark).observe(tabs);
+  requestAnimationFrame(() => {
+    const current = tabs.querySelector("[aria-current]");
+    if (current && tabs.scrollWidth > tabs.clientWidth) {
+      tabs.scrollLeft = current.offsetLeft + current.offsetWidth / 2 - tabs.clientWidth / 2;
+    }
+    mark();
+  });
 }
 
 /* ---- parts ---------------------------------------------------------------- */
@@ -445,7 +464,8 @@ function problems(s) {
     }
   }
   if (!units.error) {
-    for (const u of watched(units.units)) {
+    /* A unit that is not installed shows on Services only. */
+    for (const u of watched(units.units).filter((x) => x.load !== "not-found")) {
       const [kind, word, when] = unitState(u);
       if (kind === "bad" || kind === "warn") {
         add(kind, word, v(u.unit), dots(u.description !== u.unit ? u.description : null, when),
