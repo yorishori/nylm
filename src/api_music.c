@@ -38,6 +38,7 @@
 
 #define ID_MAX       9007199254740991LL /* 2^53 - 1: exact in a JSON number */
 #define MAX_TRACKS   2000  /* tracks in one album page, one refresh */
+#define SAVE_FREE_TRACKS 100 /* an album's Save without the password: more is massive */
 #define MAX_EDITS    2000  /* track changes in one request */
 #define MAX_LIST     5000  /* rows in a list of values or pending changes */
 #define MAX_HISTORY  300   /* written changes listed */
@@ -445,11 +446,12 @@ fail:
 #define ALBUMS_SQL                                                                     \
     "SELECT t.id, t.album, t.albumartist, " PLANNED("album") ", " PLANNED("albumartist") \
     ", " PLANNED("date") ", " PLANNED("compilation") ", " PLANNED_LIST("genre") ", "   \
-    PLANNED_LIST("composer") ", " MUSIC_TAG_COLUMNS                                    \
+    PLANNED_LIST("composer") ", t.added, " MUSIC_TAG_COLUMNS                           \
     " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
     " t.album, t.id"
-#define ALBUMS_TAGS_COL (3 + (int)NALBUM_FIELDS)
+#define ALBUMS_ADDED_COL (3 + (int)NALBUM_FIELDS)
+#define ALBUMS_TAGS_COL (4 + (int)NALBUM_FIELDS)
 
 /* What an album row says about its tracks, gathered track by track. */
 struct album_sum {
@@ -458,6 +460,7 @@ struct album_sum {
     uint64_t hash[NALBUM_FIELDS], artist, pictures;
     unsigned mixed, changed, empty, missing, invalid;
     int several_artists, all_compilation, no_art, mixed_art;
+    long long added;              /* the newest track's first scan */
     char cover[ART_HASH_LEN + 1]; /* "" if no track has a picture */
     int cover_front;              /* cover is a "Front Cover" */
 };
@@ -501,6 +504,7 @@ static int album_end(const struct album_sum *a)
             return -1;
     }
     return cJSON_AddNumberToObject(row, "tracks", a->tracks) != NULL &&
+                   cJSON_AddNumberToObject(row, "added", (double)a->added) != NULL &&
                    add_field_names(row, "mixed", a->mixed) != NULL &&
                    add_field_names(row, "changed", a->changed) != NULL &&
                    add_field_names(row, "empty", a->empty) != NULL &&
@@ -535,8 +539,9 @@ static int new_album(sqlite3_stmt *st, const char **album, const char **artist, 
  * value for, the tags a track has an invalid value in),
  * whether the tracks have several artists without being a compilation,
  * and whether a track has no picture; cover (the hash of the planned
- * front cover, else of the first picture; null if none) and whether the
- * tracks' pictures differ (mixed_art).
+ * front cover, else of the first picture; null if none), whether the
+ * tracks' pictures differ (mixed_art), and added (when its newest track
+ * was first scanned).
  */
 void music_albums(struct request *req, struct response *res)
 {
@@ -604,6 +609,8 @@ void music_albums(struct request *req, struct response *res)
         a.mixed_art |= a.tracks > 0 && pictures != a.pictures;
         a.pictures = a.tracks == 0 ? pictures : a.pictures;
         find_cover(&a, &t);
+        long long added = sqlite3_column_int64(st, ALBUMS_ADDED_COL);
+        a.added = added > a.added ? added : a.added;
         a.changed |= changed;
         a.missing |= missing;
         a.invalid |= invalid;
@@ -3080,6 +3087,63 @@ void music_musicbrainz_start(struct request *req, struct response *res)
                  ids ? "{\"what\":\"ids\"}" : "{\"what\":\"genres\"}");
 }
 
+/*
+ * POST /api/music/save {track, password?}: writes the pending changes of
+ * the album of track (the files' album and album artist) and no others:
+ * lists its tracks in write_scope, then starts nylm-music-write.service.
+ * More than SAVE_FREE_TRACKS tracks is a massive write: it needs the
+ * password. -> 202
+ */
+void music_save_start(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    long long track;
+    if (body == NULL || !library_ready(res))
+        return;
+    const char *err = get_id(body, "track", &track);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    if (track_exists(res, track) != 1 || !dap_idle(res))
+        return;
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    long long n = single_number("SELECT count(DISTINCT c.track_id) FROM changes c"
+                                " JOIN tracks t ON t.id = c.track_id"
+                                " WHERE c.state = 'pending' AND" SAME_ALBUM, track);
+    if (n <= 0) {
+        music_unlock(lock);
+        json_error(res, n == 0 ? 409 : 500,
+                   n == 0 ? "this album has no changes to save" : "internal error");
+        return;
+    }
+    if (n > SAVE_FREE_TRACKS && !audit_password_ok(body, res)) {
+        music_unlock(lock);
+        return;
+    }
+    if (!navidrome_answers(res, "written")) {
+        music_unlock(lock);
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db,
+        "INSERT INTO write_scope (track_id) SELECT DISTINCT c.track_id FROM changes c"
+        " JOIN tracks t ON t.id = c.track_id WHERE c.state = 'pending' AND" SAME_ALBUM);
+    int rc = st != NULL ? db_exec(music_db, "BEGIN IMMEDIATE") : -1;
+    if (rc == 0)
+        rc = db_exec(music_db, "DELETE FROM write_scope");
+    if (rc == 0 && sqlite3_bind_int64(st, 1, track) != SQLITE_OK)
+        rc = -1;
+    if (rc == 0)
+        rc = run_once(st);
+    else
+        sqlite3_finalize(st);
+    char detail[96];
+    snprintf(detail, sizeof detail, "{\"album_of_track\":%lld,\"tracks\":%lld}", track, n);
+    start_action(req, res, lock, rc, "music-save", "nylm-music-write.service", detail);
+}
+
 /* POST /api/music/write {password}: starts nylm-music-write.service. -> 202 */
 void music_write_start(struct request *req, struct response *res)
 {
@@ -3099,5 +3163,9 @@ void music_write_start(struct request *req, struct response *res)
         music_unlock(lock);
         return;
     }
-    start_action(req, res, lock, 0, "music-write", "nylm-music-write.service", "{}");
+    /* Everything pending: no scope left from a Save that did not run. */
+    int rc = db_exec(music_db, "BEGIN IMMEDIATE");
+    if (rc == 0)
+        rc = db_exec(music_db, "DELETE FROM write_scope");
+    start_action(req, res, lock, rc, "music-write", "nylm-music-write.service", "{}");
 }

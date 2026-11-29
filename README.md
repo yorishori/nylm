@@ -250,6 +250,10 @@ only starts its unit:
   removes the stored pictures no track has.
 - `nylm music-write` (`nylm-music-write.service`): writes the pending
   changes, track by track, then reads each track back into the cache.
+  An album's Save (`POST /api/music/save {track}`) lists its tracks in
+  `write_scope` and the write does only theirs; without the password for
+  up to 100 tracks, with it for more (a massive write). Writing
+  everything (`POST /api/music/write`, the password) clears the list.
 - `nylm music-move` (`nylm-music-move.service`): moves each track to where
   the naming rule puts it (below), never over an existing file, and puts
   its new path in the cache; each move is recorded (`moves` table). The

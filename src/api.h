@@ -60,6 +60,7 @@ void music_musicbrainz_start(struct request *req, struct response *res);
 void music_cover(struct request *req, struct response *res);
 void music_discard(struct request *req, struct response *res);
 void music_scan_start(struct request *req, struct response *res);
+void music_save_start(struct request *req, struct response *res);
 void music_write_start(struct request *req, struct response *res);
 void music_moves(struct request *req, struct response *res);
 void music_move_start(struct request *req, struct response *res);

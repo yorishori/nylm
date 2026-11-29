@@ -204,10 +204,12 @@ static void test_schema(void)
             CHECK_STR(name, tags_name[col - 5]);
         if (col == 5 + TAG_SINGLE_FIELDS)
             CHECK_STR(name, "strays");
+        if (col == 6 + TAG_SINGLE_FIELDS)
+            CHECK_STR(name, "added");
         col++;
     }
     sqlite3_finalize(st);
-    CHECK(col == 6 + TAG_SINGLE_FIELDS);
+    CHECK(col == 7 + TAG_SINGLE_FIELDS);
 
     st = db_prepare(db, "INSERT INTO changes (batch, field, value) VALUES (1, ?, '')");
     for (int i = 0; st != NULL && i < TAG_FIELDS; i++) {

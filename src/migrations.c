@@ -488,6 +488,16 @@ const char *const music_migrations[] = {
     "    total     INTEGER NOT NULL DEFAULT 0,"
     "    note      TEXT    NOT NULL DEFAULT ''"
     ") STRICT;",
+
+    /* 14: when each track was first seen (the Library's inbox puts new
+     * albums first; tracks from before count from their last scan), and
+     * which tracks a write is for: none listed, every pending change (the
+     * write of everything); else only theirs (an album's Save). */
+    "ALTER TABLE tracks ADD COLUMN added INTEGER NOT NULL DEFAULT 0;"
+    "UPDATE tracks SET added = scanned;"
+    "CREATE TABLE write_scope ("
+    "    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE"
+    ") STRICT;",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

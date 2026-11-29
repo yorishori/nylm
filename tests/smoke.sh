@@ -861,7 +861,7 @@ expect_body '"text":"on A"' "reset sends the rows"
 for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?track=1" \
              "GET /api/music/values?field=artist" "GET /api/music/changes" "GET /api/music/charts" \
              "POST /api/music/queue" "POST /api/music/discard" "POST /api/music/scan" \
-             "POST /api/music/write" "GET /api/music/art?hash=$(printf '%064d' 0)&size=full" \
+             "POST /api/music/write" "POST /api/music/save" "GET /api/music/art?hash=$(printf '%064d' 0)&size=full" \
              "POST /api/music/cover" "GET /api/music/moves" "POST /api/music/move" \
              "GET /api/music/qobuz" "POST /api/music/qobuz/start" "GET /api/music/duplicates" \
              "POST /api/music/merge" "GET /api/music/names?field=genre" "POST /api/music/rename" \
@@ -893,7 +893,11 @@ expect_body "\"configured\":true,\"available\":true,\"root\":\"$M\",\"busy\":nul
 expect_body '"state":"done","files":4,"parsed":0,"removed":0,"failed":1,"others":[{"ext":"jpg","count":2},{"ext":"[blank]","count":1}]},"running":null' "last whole scan"
 
 expect 200 "albums"            -b "$JAR" "$B/api/music/albums"
-expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"tracks":3,"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row"
+expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"tracks":3,"added":' "album row"
+expect_body '"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row's problems"
+ADDED=$(grep -o '"added":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
+[ "$((ADDED - $(date +%s)))" -le 0 ] && [ "$(($(date +%s) - ADDED))" -lt 600 ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: added is when the scan first saw the tracks: $ADDED"; }
 A=$(grep -o '"track":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
 expect 200 "album"             -b "$JAR" "$B/api/music/album?track=$A"
 # JSON of 1 KiB or more goes as gzip to a client that takes it.
@@ -1107,7 +1111,8 @@ post "queue album fields"      200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"
 expect_body '"batch":1,"queued":9,"dropped":0' "one change per tag and track, one batch"
 same_file "queueing leaves the file alone" "$TMP/before.mp3" "$M/Artist/Album/01.mp3"
 expect 200 "album row planned" -b "$JAR" "$B/api/music/albums?track=$T1"
-expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"tracks":3,"mixed":[],"changed":["date","genre","composer"]' "row shows the planned values"
+expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"tracks":3,"added":' "row shows the planned values"
+expect_body '"mixed":[],"changed":["date","genre","composer"]' "row shows what changes"
 post "queue the same again"    200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"}}"
 expect_body '"queued":0,"dropped":0' "the same pending value is not queued again"
 post "queue track fields"      200 $Q "{\"edits\":[{\"track\":$T1,\"field\":\"title\",\"value\":\"New Title\"},{\"track\":$T1,\"field\":\"tracknumber\",\"value\":\"1/3\"},{\"track\":$T2,\"field\":\"tracknumber\",\"value\":\"2/3\"},{\"track\":$T3,\"field\":\"tracknumber\",\"value\":\"3/3\"},{\"track\":$T3,\"field\":\"title\",\"value\":\"Song Three\"},{\"track\":$T1,\"field\":\"isrc\",\"value\":\"\"}]}"
@@ -1227,6 +1232,41 @@ post "scan bad track"          400 $S "{$PW,\"track\":\"x\"}"
 post "scan missing track"      404 $S "{$PW,\"track\":999}"
 query "0" "refused scans queue nothing" "SELECT count(*) FROM scans WHERE state = 'queued'"
 
+# Save: the pending changes of one album, without the password up to 100
+# tracks. The root action is not installed here (500), but the album's
+# tracks are listed for the write, and the write service writes only them.
+SV=/api/music/save
+post "save no track"           400 $SV '{}'
+post "save bad track"          400 $SV '{"track":"x"}'
+post "save missing track"      404 $SV '{"track":999}'
+expect 415 "save needs json"   -b "$JAR" -d "{\"track\":$T1}" "$B$SV"
+# Another album (a track the files do not have: the write never reaches it).
+sqlite3 "$MDB" "INSERT INTO tracks (path, size, ext, scanned, title, album, albumartist)
+                VALUES ('$M/Other/1.mp3', 1, 'mp3', 1, 'O', 'Other', 'Other Artist')"
+TO=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE album = 'Other'")
+post "save, nothing pending"   409 $SV "{\"track\":$TO}"
+expect_body "this album has no changes to save" "save says there is nothing"
+post "save, no action here"    500 $SV "{\"track\":$T1}"
+query "3" "save lists the album's tracks" "SELECT count(*) FROM write_scope"
+query "music-save|{\"album_of_track\":$T1,\"tracks\":3}|failed: the action did not start the service" \
+    "save is recorded" "SELECT action, detail, result FROM audit ORDER BY id DESC LIMIT 1"
+post "write all, no action here" 500 $W "{$PW}"
+query "0" "writing everything lists no tracks" "SELECT count(*) FROM write_scope"
+post "save again"              500 $SV "{\"track\":$T1}"
+# An album of 101 tracks with a change each is a massive write: the password.
+sqlite3 "$MDB" "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 101)
+  INSERT INTO tracks (path, size, ext, scanned, title, album, albumartist)
+  SELECT '$M/Big/' || i || '.mp3', 1, 'mp3', 1, 'T' || i, 'Big', 'Big Artist' FROM n;
+  INSERT INTO changes (batch, track_id, field, value)
+  SELECT 98, id, 'date', '2001' FROM tracks WHERE album = 'Big'"
+BIG=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE album = 'Big' LIMIT 1")
+post "save massive, no password" 400 $SV "{\"track\":$BIG}"
+post "save massive, wrong password" 403 $SV "{\"track\":$BIG,\"password\":\"nope\"}"
+query "3" "a refused save leaves the scope" "SELECT count(*) FROM write_scope"
+sqlite3 "$MDB" "DELETE FROM changes WHERE batch = 98; DELETE FROM tracks WHERE album = 'Big'"
+# A change on another album, which the scoped write leaves pending.
+sqlite3 "$MDB" "INSERT INTO changes (batch, track_id, field, value) VALUES (97, $TO, 'date', '2002')"
+
 # While a service holds the library lock, the server writes nothing.
 flock "$LOCK" sleep 12 &
 LOCKER=$!
@@ -1259,6 +1299,10 @@ sleep 0.2
 service 0 "music-write"        music-write
 logged "3 tracks written; 0 changes done, 14 with warnings, 0 failed" "write counts"
 wait "$LOCKER"
+query "1|0" "the scoped write left the other album, and emptied the scope" \
+    "SELECT (SELECT count(*) FROM changes WHERE state = 'pending' AND track_id = $TO),
+            (SELECT count(*) FROM write_scope)"
+sqlite3 "$MDB" "DELETE FROM changes WHERE batch = 97; DELETE FROM tracks WHERE album = 'Other'"
 if tail -c 128 "$M/Artist/Album/01.mp3" | head -c 3 | grep -q TAG; then
     PASSED=$((PASSED + 1)); else FAILED=$((FAILED + 1)); echo "FAIL: TagLib's ID3v1 tag removed"; fi
 expect 200 "album after write" -b "$JAR" "$B/api/music/album?track=$T1"

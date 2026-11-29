@@ -278,9 +278,9 @@ static int scan_prepare(struct scan *s)
         "  albumartist, tracknumber, discnumber, date, compilation, isrc, asin, bpm,"
         "  copyright, encodedby, mood, media, label, catalognumber, barcode, titlesort,"
         "  albumsort, artistsort, albumartistsort, composersort, musicbrainz_trackid,"
-        "  musicbrainz_albumid, navidrome_id, strays)"
+        "  musicbrainz_albumid, navidrome_id, strays, added)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-        "  ?, ?, ?, ?, ?)"
+        "  ?, ?, ?, ?, ?, unixepoch())"
         " ON CONFLICT (path) DO UPDATE SET size = excluded.size, ext = excluded.ext,"
         "  scanned = excluded.scanned, title = excluded.title,"
         "  album = excluded.album, artist = excluded.artist,"
@@ -1312,7 +1312,10 @@ int music_write(void)
     while (rc == 0) {
         arena_reset();
         sqlite3_stmt *st = db_prepare(music_db,
-            "SELECT track_id FROM changes WHERE state = 'pending' ORDER BY batch, id LIMIT 1");
+            "SELECT track_id FROM changes WHERE state = 'pending'"
+            "  AND (NOT EXISTS (SELECT 1 FROM write_scope)"
+            "       OR track_id IN (SELECT track_id FROM write_scope))"
+            " ORDER BY batch, id LIMIT 1");
         int step = st != NULL ? sqlite3_step(st) : SQLITE_ERROR;
         long long track_id = step == SQLITE_ROW ? sqlite3_column_int64(st, 0) : 0;
         if (step != SQLITE_ROW && step != SQLITE_DONE)
@@ -1323,6 +1326,9 @@ int music_write(void)
         rc = step == SQLITE_ROW ? write_track(&s, track_id, &n) : -1;
     }
     scan_finalize(&s);
+    /* The scope was this write's: the next one starts from none. */
+    if (rc == 0)
+        rc = db_exec(music_db, "DELETE FROM write_scope");
     if (rc == 0)
         printf("music: %ld tracks written; %ld changes done, %ld with warnings, %ld failed\n",
                n.tracks, n.done, n.warnings, n.failed);
