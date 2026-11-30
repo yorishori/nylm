@@ -63,6 +63,8 @@ void music_scan_start(struct request *req, struct response *res);
 void music_save_start(struct request *req, struct response *res);
 void music_proposals(struct request *req, struct response *res);
 void music_proposal_decide(struct request *req, struct response *res);
+void music_history(struct request *req, struct response *res);
+void music_undo(struct request *req, struct response *res);
 void music_write_start(struct request *req, struct response *res);
 void music_moves(struct request *req, struct response *res);
 void music_move_start(struct request *req, struct response *res);

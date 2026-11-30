@@ -515,6 +515,13 @@ const char *const music_migrations[] = {
     "    decided INTEGER"
     ") STRICT;"
     "CREATE UNIQUE INDEX proposals_open ON proposals (track_id, field) WHERE state = 'open';",
+    /* 16: what a write replaced, for Undo: old (the value in the file
+     * before the write, as value is kept; NULL before this), and run (the
+     * write that took the change: one number per run of the write
+     * service). */
+    "ALTER TABLE changes ADD COLUMN old TEXT;"
+    "ALTER TABLE changes ADD COLUMN run INTEGER;"
+    "CREATE INDEX changes_by_run ON changes (run);",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

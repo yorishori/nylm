@@ -162,6 +162,22 @@
 .every-tag > summary { cursor: pointer; font-weight: 650; margin-bottom: 0.75rem; }
 .every-tag .legend { margin-bottom: 0.5rem; }
 
+/* Saved before: each save of the album, with Undo, then its changes. */
+.runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
+.run > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; }
+.run > header .btn { margin-left: auto; padding: 0.25rem 0.8rem; }
+.run-changes {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0 0 0 0.75rem;
+  border-left: 2px solid var(--line);
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.9rem;
+}
+.run-changes li { display: flex; flex-wrap: wrap; gap: 0 0.25rem; }
+.was { overflow-wrap: anywhere; }
+
 @media (max-width: 56rem) {
   .album-body { grid-template-columns: 1fr; }
 }

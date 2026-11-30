@@ -1565,6 +1565,29 @@ function saveBar(id, tracks, o) {
     password);
 }
 
+/*
+ * The album's saves, the latest first: when, how many changes, Undo, and
+ * each change (track, tag, what it replaced, what it wrote). Folded.
+ */
+function savedBefore(history) {
+  if (!history.length) return null;
+  const runs = groupBy(history, (c) => c.run ?? `t${c.finished}`);
+  return el("details", { class: "every-tag saved-before" },
+    el("summary", {}, "Saved before ", el("span", { class: "count" }, runs.length)),
+    el("ul", { class: "runs" }, runs.map(([, changes]) => {
+      const failed = changes.filter((c) => c.state === "failed").length;
+      return el("li", { class: "run" },
+        el("header", {},
+          el("strong", {}, showTime(Math.min(...changes.map((c) => c.finished || Infinity)))),
+          el("span", { class: "muted" }, plural(changes.length, "change", "changes") +
+                                         (failed ? `, ${failed} failed` : "")),
+          undoable(changes) ? undoButton(changes[0].run, changes[0].track) : null),
+        el("ul", { class: "run-changes" }, changes.map((c) => el("li", {},
+          el("span", { class: "muted" }, `${c.title ?? relative(c.path)} · `),
+          historyItem(c).querySelector(".was")))));
+    })));
+}
+
 /* The album's cover, large; a box saying there is none. */
 function bigCover(row) {
   if (!row.cover) return el("div", { class: "big-cover none" }, "No cover");
@@ -1576,11 +1599,12 @@ function bigCover(row) {
 }
 
 async function albumPage(id) {
-  const [o, list, [row], proposals] = await Promise.all([
+  const [o, list, [row], proposals, history] = await Promise.all([
     api("GET", "/api/music"),
     api("GET", `/api/music/album?track=${id}`),
     api("GET", `/api/music/albums?track=${id}`),
-    api("GET", `/api/music/proposals?track=${id}`)]);
+    api("GET", `/api/music/proposals?track=${id}`),
+    api("GET", `/api/music/history?track=${id}`)]);
   musicRoot = o.root || "";
   const tracks = [...list].sort(trackOrder);
   const readOnly = Boolean(o.busy);
@@ -1627,6 +1651,7 @@ async function albumPage(id) {
       trackList(tracks, readOnly, saveEdits)),
     picturesSection(id, tracks, readOnly),
     straysSection(id, tracks, readOnly),
+    savedBefore(history),
     everyTag(id, tracks, readOnly, redraw, saveEdits),
     readOnly || !o.available ? null
       : el("div", { class: "actions" },
@@ -2666,21 +2691,71 @@ async function fixesPage() {
 
 const STATE_TEXT = { done: "Done", warning: "Done, with a warning", failed: "Failed" };
 
-/* One written (or failed) change, in its track's group. Rose failed,
- * peach warning. */
+/* A written value for people: a cover as thumbnails (many: the stored
+ * value is a JSON list of hashes, else one hash), "(none)" for nothing,
+ * else the value. */
+function writtenValue(field, stored, many) {
+  if (field === COVER_FIELD) {
+    let hashes = [stored];
+    if (many) {
+      try {
+        hashes = JSON.parse(stored);
+      } catch (err) {
+        hashes = [];
+      }
+    }
+    return thumbList(hashes, "Cover");
+  }
+  const v = fromStored(field, stored);
+  return v === "" || (Array.isArray(v) && !v.length) ? "(none)" : showValue(field, v);
+}
+
+/* One written (or failed) change, in its track's group: the value it
+ * replaced (old, when known), the new one. Red failed, amber warning. */
 function historyItem(c) {
   const tone = c.state === "failed" ? "late" : c.state === "warning" ? "today" : "";
-  const cover = c.field === COVER_FIELD;
-  const value = cover ? c.value : fromStored(c.field, c.value);
   const d = new Date(c.finished * 1000);
+  const known = c.old != null && c.state !== "failed" && c.field !== STRAYS_FIELD;
   return el("li", { class: "stack history" },
     el("header", {},
       el("span", { class: tone ? `due ${tone}` : "muted" }, STATE_TEXT[c.state] || c.state),
       el("span", { class: "muted" }, c.finished ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}` : "—")),
-    el("p", {},
+    el("p", { class: "was" },
       el("span", { class: "muted" }, `${fieldLabel(c.field)}: `),
-      cover ? thumbList([value], "Cover") : value === "" ? "(removed)" : showValue(c.field, value)),
+      known ? el("span", { class: "old" }, writtenValue(c.field, c.old, true)) : null,
+      known ? el("span", { class: "muted" }, " → ") : null,
+      c.field === STRAYS_FIELD ? "removed" : writtenValue(c.field, c.value, false)),
     c.note ? el("p", { class: "note" }, c.note) : null);
+}
+
+/* Whether Undo can bring back anything of these written changes: a tag
+ * (not a cover or the stray tags) written with the value it replaced. */
+function undoable(changes) {
+  return changes.some((c) => c.run != null && c.old != null && c.state !== "failed" &&
+                             c.field !== COVER_FIELD && c.field !== STRAYS_FIELD);
+}
+
+/* Undo of write run for the album of track: the replaced values are
+ * queued (nothing is written), then the album opens to save them. */
+function undoButton(run, track) {
+  const button = el("button", { class: "btn", type: "button" }, "Undo…");
+  button.addEventListener("click", async () => {
+    if (!sure("Put back the values this save replaced? They are kept as unsaved changes; " +
+              "nothing is written until you save them.")) return;
+    button.disabled = true;
+    try {
+      const r = await api("POST", "/api/music/undo", { run, track });
+      setStatus((r.queued ? `Undo: ${plural(r.queued, "change", "changes")} to save`
+                          : "Nothing to put back") +
+                (r.skipped ? ` (${r.skipped} left: changed since, or already unsaved)` : ""));
+      valueCache.clear();
+      go(`#/album/${track}`);
+    } catch (err) {
+      handleError(err);
+      button.disabled = false;
+    }
+  });
+  return button;
 }
 
 /* list grouped by key(item) in the order the keys first come: [[key,
@@ -2708,14 +2783,18 @@ function historyGroup(label, changes, content) {
   ], content);
 }
 
-/* The written changes by day, then album, then track; each opens and
- * closes. A track a scan removed is in "No longer in the library". */
+/* The written changes by write (by day before nylm numbered them), then
+ * album (with Undo), then track; each opens and closes. A track a scan
+ * removed is in "No longer in the library". */
 function historyList(history) {
   const day = (c) => {
+    if (c.run != null) return `run ${c.run}`;
     if (!c.finished) return "—";
     const d = new Date(c.finished * 1000);
     return showDate(isoDate(d.getFullYear(), d.getMonth() + 1, d.getDate()));
   };
+  const when = (key, changes) => (changes[0].run != null
+    ? `Saved ${showTime(Math.min(...changes.map((c) => c.finished || Infinity)))}` : key);
   const album = (c) => (c.track == null ? "" : JSON.stringify([c.album, c.albumartist]));
   const tracks = (list) => el("ul", { class: "fold-list" },
     groupBy(list, (c) => c.track).map(([track, changes]) => historyGroup(
@@ -2727,9 +2806,14 @@ function historyList(history) {
     groupBy(list, album).map(([key, changes]) => historyGroup(
       key === "" ? "No longer in the library"
                  : `${changes[0].album ?? "No album name"} · ${changes[0].albumartist ?? "No album artist"}`,
-      changes, () => tracks(changes))));
+      changes, () => el("div", { class: "stack" },
+        key !== "" && undoable(changes)
+          ? el("div", { class: "actions" }, undoButton(changes[0].run, changes[0].track))
+          : null,
+        tracks(changes)))));
   return el("ul", { class: "fold-list" },
-    groupBy(history, day).map(([d, changes]) => historyGroup(d, changes, () => albums(changes))));
+    groupBy(history, day).map(([d, changes]) =>
+      historyGroup(when(d, changes), changes, () => albums(changes))));
 }
 
 const RULES = [

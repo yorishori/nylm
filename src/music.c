@@ -169,6 +169,26 @@ const char *music_values_json(const struct tag_values *v)
     return list != NULL ? cJSON_PrintUnformatted(list) : NULL;
 }
 
+const char *music_field_text(const struct tags *t, const char *name)
+{
+    if (strcmp(name, MUSIC_STRAYS_FIELD) == 0)
+        return "";
+    if (strcmp(name, MUSIC_COVER_FIELD) == 0) {
+        const char *hashes[TAGS_MAX_PICTURES];
+        struct tag_values v = { 0, hashes };
+        for (size_t i = 0; i < t->npictures && i < TAGS_MAX_PICTURES; i++)
+            hashes[v.n++] = t->pictures[i].hash;
+        return music_values_json(&v);
+    }
+    int f = tags_field_of(name);
+    if (f < 0)
+        return NULL;
+    const struct tag_values *v = &t->value[f];
+    if (tags_is_multi((enum tag_field)f))
+        return music_values_json(v);
+    return v->n > 0 ? v->v[0] : "";
+}
+
 /* A JSON array of {hash, type, description} (MUSIC_TAG_COLUMNS) into out's
  * pictures, in the arena. 0, or -1 if it is not one or out of memory. */
 static int pictures_parse(const char *json, struct tags *out)
@@ -1051,6 +1071,7 @@ int music_scan(const char *arg)
 
 struct write_counts {
     long tracks, done, warnings, failed;
+    long long run; /* this write's number (changes.run) */
 };
 
 /* Records the result of the track's running changes. 0 or -1 (logged). */
@@ -1087,32 +1108,48 @@ static int load_track(long long track_id, const char **path, struct tags *now)
 }
 
 /*
- * Applies the track's pending changes to want and marks them running.
- * *changed: their fields' bits; *rows: how many. 0, or -1 on a database
- * error; a change whose value can not be read leaves *bad set.
+ * Applies the track's pending changes to want (the file's tags) and marks
+ * them running in run, each with the value it replaces (old). *changed:
+ * their fields' bits; *rows: how many. 0, or -1 on a database error; a
+ * change whose value can not be read leaves *bad set.
  */
-static int apply_pending(long long track_id, struct tags *want, unsigned *changed, long *rows,
-                         int *bad)
+static int apply_pending(long long track_id, long long run, struct tags *want,
+                         unsigned *changed, long *rows, int *bad)
 {
     *changed = 0;
     *rows = 0;
     *bad = 0;
-    if (run_with_id("UPDATE changes SET state = 'running', started = unixepoch()"
-                    " WHERE state = 'pending' AND track_id = ?", track_id) != 0)
-        return -1;
     sqlite3_stmt *st = db_prepare(music_db,
-        "SELECT field, value FROM changes WHERE state = 'running' AND track_id = ?");
+        "UPDATE changes SET state = 'running', started = unixepoch(), run = ?2"
+        " WHERE state = 'pending' AND track_id = ?1");
+    int rc = st != NULL && sqlite3_bind_int64(st, 1, track_id) == SQLITE_OK &&
+                     sqlite3_bind_int64(st, 2, run) == SQLITE_OK
+                 ? step_once(st)
+                 : -1;
+    sqlite3_finalize(st);
+    sqlite3_stmt *old = rc == 0 ? db_prepare(music_db, "UPDATE changes SET old = ? WHERE id = ?")
+                                : NULL;
+    st = old != NULL ? db_prepare(music_db,
+        "SELECT field, value, id FROM changes WHERE state = 'running' AND track_id = ?") : NULL;
     if (st == NULL || sqlite3_bind_int64(st, 1, track_id) != SQLITE_OK) {
         sqlite3_finalize(st);
+        sqlite3_finalize(old);
         return -1;
     }
-    int rc;
     while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         (*rows)++;
         const char *name = (const char *)sqlite3_column_text(st, 0);
         int f = tags_field_of(name);
         const char *value = arena_strndup((const char *)sqlite3_column_text(st, 1),
                                           (size_t)sqlite3_column_bytes(st, 1));
+        /* What the file has: the changes of one track are distinct fields. */
+        const char *was = name != NULL ? music_field_text(want, name) : NULL;
+        if (was == NULL || sqlite3_bind_text(old, 1, was, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+            sqlite3_bind_int64(old, 2, sqlite3_column_int64(st, 2)) != SQLITE_OK ||
+            step_once(old) != 0) {
+            rc = SQLITE_ERROR;
+            break;
+        }
         if (strcmp(name, MUSIC_COVER_FIELD) == 0) {
             if (value == NULL || music_set_cover(want, value) != 0)
                 *bad = 1;
@@ -1137,6 +1174,7 @@ static int apply_pending(long long track_id, struct tags *want, unsigned *change
     if (rc != SQLITE_DONE)
         db_log_error(music_db, "write: changes");
     sqlite3_finalize(st);
+    sqlite3_finalize(old);
     return rc == SQLITE_DONE ? 0 : -1;
 }
 
@@ -1231,7 +1269,7 @@ static int write_track(struct scan *s, long long track_id, struct write_counts *
     if (load_track(track_id, &path, &now) != 0)
         return -1;
     want = now;
-    if (apply_pending(track_id, &want, &changed, &rows, &bad) != 0)
+    if (apply_pending(track_id, n->run, &want, &changed, &rows, &bad) != 0)
         return -1;
 
     char note[TAGS_MAX_NOTE] = "", warning[TAGS_MAX_NOTE] = "";
@@ -1303,6 +1341,15 @@ int music_write(void)
             " finished = unixepoch(), note = 'the track is no longer in the library'"
             " WHERE state = 'pending' AND track_id IS NULL");
     n.failed += rc == 0 ? sqlite3_changes(music_db) : 0;
+    sqlite3_stmt *next = rc == 0 ? db_prepare(music_db,
+        "SELECT coalesce(max(run), 0) + 1 FROM changes") : NULL;
+    if (next != NULL && sqlite3_step(next) == SQLITE_ROW)
+        n.run = sqlite3_column_int64(next, 0);
+    else
+        rc = -1;
+    if (rc != 0)
+        db_log_error(music_db, "write: run number");
+    sqlite3_finalize(next);
 
     struct scan s;
     memset(&s, 0, sizeof s);

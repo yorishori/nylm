@@ -166,6 +166,15 @@ int music_dap_lock(int service);
  * 0, or -1 if hash is not one or out of memory. */
 int music_set_cover(struct tags *t, const char *hash);
 
+/*
+ * Track t's value of the change field name, as the changes table keeps it
+ * (in the arena): a genre or composer list as a JSON array, another tag's
+ * value ("" if absent), the pictures as a JSON array of their hashes
+ * (MUSIC_COVER_FIELD), "" for MUSIC_STRAYS_FIELD. NULL if name is none of
+ * these, or out of memory.
+ */
+const char *music_field_text(const struct tags *t, const char *name);
+
 /* Reads MUSIC_TAG_COLUMNS from column col of st's row into out (strings in
  * the arena). 0, or -1 when out of memory, or a JSON array or the stray
  * tags are invalid. */

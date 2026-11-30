@@ -878,7 +878,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/dap/name" "GET /api/music/dap/items?uuid=0A1B-C2D3" \
              "POST /api/music/dap/items/add" "POST /api/music/dap/items/remove" \
              "POST /api/music/dap/sync" "GET /api/music/proposals" \
-             "POST /api/music/proposals/decide"; do
+             "POST /api/music/proposals/decide" "GET /api/music/history?track=1" \
+             "POST /api/music/undo"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
@@ -1321,6 +1322,48 @@ expect_body '"album":"Some Album","albumartist":"Some Artist","title":"New Title
 expect_body '"state":"warning","note":"disc number set to 1/1"' "history notes the warning"
 query "14|14|0" "written changes are finished, with times" \
     "SELECT count(*), sum(done), sum(started IS NULL OR finished IS NULL) FROM changes"
+
+# Undo: each written change keeps its write (run) and the value it
+# replaced; Undo queues those values back for the album, like any edit.
+query "1|14" "every written change has its write and the value it replaced" \
+    "SELECT count(DISTINCT run), sum(old IS NOT NULL) FROM changes WHERE done = 1"
+RUN=$(sqlite3 "$MDB" "SELECT max(run) FROM changes")
+OLD_TITLE=$(sqlite3 "$MDB" "SELECT old FROM changes WHERE track_id = $T1 AND field = 'title'")
+HIS=/api/music/history
+UN=/api/music/undo
+expect 200 "album history"         -b "$JAR" "$B$HIS?track=$T1"
+expect_body "\"run\":$RUN,\"track\":$T1,\"title\":\"New Title\"" "album history: the write and track"
+expect_body "\"field\":\"title\",\"value\":\"New Title\",\"old\":\"$OLD_TITLE\"" "album history: what was replaced"
+expect 400 "history no track"      -b "$JAR" "$B$HIS"
+expect 400 "history track 0"       -b "$JAR" "$B$HIS?track=0"
+expect 400 "history track text"    -b "$JAR" "$B$HIS?track=x"
+expect 404 "history unknown track" -b "$JAR" "$B$HIS?track=999999"
+post "undo no run"         400 $UN "{\"track\":$T1}"
+post "undo run 0"          400 $UN "{\"run\":0,\"track\":$T1}"
+post "undo run text"       400 $UN "{\"run\":\"1\",\"track\":$T1}"
+post "undo no track"       400 $UN "{\"run\":$RUN}"
+post "undo track 0"        400 $UN "{\"run\":$RUN,\"track\":0}"
+post "undo unknown track"  404 $UN "{\"run\":$RUN,\"track\":999999}"
+post "undo unknown run"    404 $UN "{\"run\":999999,\"track\":$T1}"
+expect_body "nothing of that write to undo" "undo unknown run message"
+expect 415 "undo needs json" -b "$JAR" -d "{\"run\":$RUN,\"track\":$T1}" "$B$UN"
+post "a newer title waits" 200 $Q "{\"edits\":[{\"track\":$T1,\"field\":\"title\",\"value\":\"Newer\"}]}"
+post "undo"                200 $UN "{\"run\":$RUN,\"track\":$T1}"
+UNDONE=$(sqlite3 "$MDB" "SELECT count(*) FROM changes WHERE state = 'pending' AND value IS NOT 'Newer'")
+expect_body "{\"queued\":$UNDONE,\"skipped\":1}" "undo queues the replaced values; a pending tag is left"
+query "Newer" "the pending title is kept" \
+    "SELECT value FROM changes WHERE state = 'pending' AND track_id = $T1 AND field = 'title'"
+query "1" "undo queued the replaced values" \
+    "SELECT count(*) > 0 FROM changes c WHERE c.state = 'pending' AND c.value = (SELECT d.old
+     FROM changes d WHERE d.run = $RUN AND d.track_id = c.track_id AND d.field = c.field)"
+post "discard the undo"    200 /api/music/discard '{"all":true}'
+sqlite3 "$MDB" "UPDATE tracks SET title = 'Changed since' WHERE id = $T1"
+post "undo, a tag changed since" 200 $UN "{\"run\":$RUN,\"track\":$T1}"
+expect_body '"skipped":1}' "a tag changed since is left"
+query "0" "nothing queued for the changed tag" \
+    "SELECT count(*) FROM changes WHERE state = 'pending' AND track_id = $T1 AND field = 'title'"
+sqlite3 "$MDB" "UPDATE tracks SET title = 'New Title' WHERE id = $T1"
+post "discard the second undo" 200 /api/music/discard '{"all":true}'
 post "write, nothing pending"  409 $W "{$PW}"
 expect_body "no pending changes" "nothing to write message"
 

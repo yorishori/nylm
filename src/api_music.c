@@ -928,8 +928,9 @@ static int add_blocked(cJSON *blocked, const cJSON *pending)
  * files' album and album artist), track and change; now is the file's
  * value), how many there are, the tags that keep the write service from
  * writing a listed track, each with its change (add_blocked()), and the
- * latest written ones (done, warning, failed) with their notes and the
- * track's album, album artist and title now. track and path are null when
+ * latest written ones (done, warning, failed) with their notes, the
+ * track's album, album artist and title now, the write that took each
+ * (run) and the value it replaced (old; null before nylm kept it). track and path are null when
  * a scan removed the track. Genre and composer values are JSON arrays.
  */
 void music_changes(struct request *req, struct response *res)
@@ -946,12 +947,12 @@ void music_changes(struct request *req, struct response *res)
         " t.album COLLATE NOCASE, t.albumartist, t.album, t.path, c.id");
     sqlite3_stmt *b = history == NULL ? NULL : db_prepare(music_db,
         "SELECT c.id, c.batch, c.track_id AS track, t.path, t.album, t.albumartist, t.title,"
-        " c.field, c.value, c.started, c.finished, c.state, c.note FROM changes c"
+        " c.field, c.value, c.started, c.finished, c.state, c.note, c.run, c.old FROM changes c"
         " LEFT JOIN tracks t ON t.id = c.track_id"
         " WHERE c.done = 1 ORDER BY c.finished DESC, c.id DESC LIMIT 300");
     int ok = a != NULL && b != NULL && count >= 0 &&
              cJSON_AddNumberToObject(obj, "count", (double)count) != NULL &&
-             add_rows(pending, a, 9, MAX_LIST) == 0 && add_rows(history, b, 13, MAX_HISTORY) == 0;
+             add_rows(pending, a, 9, MAX_LIST) == 0 && add_rows(history, b, 15, MAX_HISTORY) == 0;
     sqlite3_finalize(a);
     sqlite3_finalize(b);
     cJSON *blocked = ok ? cJSON_AddArrayToObject(obj, "blocked") : NULL;
@@ -3305,6 +3306,178 @@ void music_proposal_decide(struct request *req, struct response *res)
     cJSON *out = cJSON_CreateObject();
     if (out == NULL || cJSON_AddNumberToObject(out, "decided", decided) == NULL ||
         cJSON_AddNumberToObject(out, "queued", queued) == NULL) {
+        cJSON_Delete(out);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
+/* ---- undo ------------------------------------------------------------------ */
+
+/*
+ * GET /api/music/history?track=N: the written changes (done, warning,
+ * failed) of the tracks of the album of N, the latest first (at most
+ * MAX_HISTORY): id, run, track, title, path, field, value, old, finished,
+ * state, note.
+ */
+void music_history(struct request *req, struct response *res)
+{
+    long long track = 0;
+    if (query_id(req, res, "track", &track) != 0 || track_exists(res, track) != 1)
+        return;
+    cJSON *list = cJSON_CreateArray();
+    sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
+        "SELECT c.id, c.run, c.track_id AS track, t.title, t.path, c.field, c.value, c.old,"
+        " c.finished, c.state, c.note FROM changes c JOIN tracks t ON t.id = c.track_id"
+        " WHERE c.done = 1 AND" SAME_ALBUM " ORDER BY c.finished DESC, c.id DESC") : NULL;
+    if (st == NULL || sqlite3_bind_int64(st, 1, track) != SQLITE_OK ||
+        add_rows(list, st, 11, MAX_HISTORY) != 0) {
+        sqlite3_finalize(st);
+        cJSON_Delete(list);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_finalize(st);
+    json_reply(res, 200, list);
+}
+
+/*
+ * One written change for Undo (track, field, value it wrote, old it
+ * replaced): queued back to old in batch, unless the file's value is no
+ * longer the one written (changed since) or a change of the tag is
+ * pending: then *skipped grows. track: MUSIC_TAG_COLUMNS of a track by id;
+ * pending: whether a change of track ?1 and field ?2 is pending. 0 or -1.
+ */
+static int undo_one(long long id, const char *field, const char *value, const char *old,
+                    long long batch, sqlite3_stmt *track, sqlite3_stmt *pending, int *queued,
+                    int *skipped)
+{
+    size_t mark = arena_mark();
+    int f = tags_field_of(field);
+    struct edit e = { .track = id, .field = (enum tag_field)f };
+    struct tag_values written = { 0, NULL };
+    struct tags now;
+    int multi = f >= 0 && tags_is_multi((enum tag_field)f);
+    int rc = f >= 0 && sqlite3_bind_int64(track, 1, id) == SQLITE_OK &&
+                     sqlite3_step(track) == SQLITE_ROW && music_track_tags(track, 0, &now) == 0
+                 ? 0
+                 : -1;
+    /* The written value as the file would read it, to compare. */
+    if (rc == 0 && multi)
+        rc = music_values_parse(value, &written) == 0 &&
+                     music_values_parse(old, &e.value) == 0 ? 0 : -1;
+    else if (rc == 0) {
+        written.n = value[0] != '\0' ? 1u : 0u;
+        written.v = &value;
+        e.value.n = old[0] != '\0' ? 1u : 0u;
+        e.value.v = &old;
+    }
+    e.stored = old;
+    int same = rc == 0 && tags_equal(&now.value[f], &written);
+    sqlite3_reset(track);
+    int waiting = 0;
+    if (rc == 0 && same) {
+        rc = sqlite3_bind_int64(pending, 1, id) == SQLITE_OK &&
+                     sqlite3_bind_text(pending, 2, field, -1, SQLITE_STATIC) == SQLITE_OK &&
+                     sqlite3_step(pending) == SQLITE_ROW
+                 ? 0
+                 : -1;
+        waiting = rc == 0 && sqlite3_column_int(pending, 0) > 0;
+        sqlite3_reset(pending);
+    }
+    if (rc == 0 && same && !waiting) {
+        int dropped = 0;
+        rc = queue_one(&e, batch, track, queued, &dropped);
+    } else if (rc == 0) {
+        (*skipped)++;
+    }
+    arena_rewind(mark);
+    if (rc != 0)
+        fprintf(stderr, "music: undo: track %lld %s: can not be read or queued\n", id, field);
+    return rc;
+}
+
+/*
+ * POST /api/music/undo {run, track}: the changes write run made to the
+ * album of track (done or warning, with the value they replaced; not a
+ * cover or the stray tags' removal) are queued back to that value, as one
+ * batch like any edit, nothing is written. A tag changed since, or with a
+ * pending change, is left alone (skipped). -> {queued, skipped}; 404 when
+ * the album has nothing of that write to undo.
+ */
+void music_undo(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL)
+        return;
+    long long run = 0, track = 0;
+    const char *err = get_id(body, "run", &run);
+    if (err == NULL)
+        err = get_id(body, "track", &track);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    if (track_exists(res, track) != 1)
+        return;
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    int queued = 0, skipped = 0, found = 0;
+    long long batch = -1;
+    sqlite3_stmt *list = db_prepare(music_db,
+        "SELECT c.track_id, c.field, c.value, c.old FROM changes c"
+        " JOIN tracks t ON t.id = c.track_id"
+        " WHERE c.run = ?2 AND c.state IN ('done', 'warning') AND c.old IS NOT NULL"
+        " AND c.field NOT IN ('" MUSIC_COVER_FIELD "', '" MUSIC_STRAYS_FIELD "') AND"
+        SAME_ALBUM " ORDER BY c.id");
+    sqlite3_stmt *one = db_prepare(music_db,
+        "SELECT " MUSIC_TAG_COLUMNS " FROM tracks t WHERE t.id = ?");
+    sqlite3_stmt *pending = db_prepare(music_db,
+        "SELECT count(*) FROM changes WHERE state = 'pending' AND track_id = ?1 AND field = ?2");
+    int rc = list != NULL && one != NULL && pending != NULL &&
+                     sqlite3_bind_int64(list, 1, track) == SQLITE_OK &&
+                     sqlite3_bind_int64(list, 2, run) == SQLITE_OK
+                 ? db_exec(music_db, "BEGIN IMMEDIATE")
+                 : -1;
+    if (rc == 0 &&
+        (batch = single_number("SELECT coalesce(max(batch), 0) + 1 FROM changes", 0)) < 0)
+        rc = -1;
+    int step = SQLITE_DONE;
+    while (rc == 0 && (step = sqlite3_step(list)) == SQLITE_ROW) {
+        found++;
+        const char *field = (const char *)sqlite3_column_text(list, 1);
+        const char *value = (const char *)sqlite3_column_text(list, 2);
+        const char *old = (const char *)sqlite3_column_text(list, 3);
+        rc = field != NULL && value != NULL && old != NULL
+                 ? undo_one(sqlite3_column_int64(list, 0), field, value, old, batch, one, pending,
+                            &queued, &skipped)
+                 : -1;
+    }
+    if (rc == 0 && step != SQLITE_DONE) {
+        db_log_error(music_db, "undo: changes");
+        rc = -1;
+    }
+    sqlite3_finalize(list);
+    sqlite3_finalize(one);
+    sqlite3_finalize(pending);
+    if (rc == 0 && found > 0)
+        rc = db_exec(music_db, "COMMIT");
+    if ((rc != 0 || found == 0) && sqlite3_get_autocommit(music_db) == 0)
+        db_exec(music_db, "ROLLBACK");
+    music_unlock(lock);
+    if (rc != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (found == 0) {
+        json_error(res, 404, "this album has nothing of that write to undo");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "queued", queued) == NULL ||
+        cJSON_AddNumberToObject(out, "skipped", skipped) == NULL) {
         cJSON_Delete(out);
         json_error(res, 500, "internal error");
         return;
