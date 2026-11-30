@@ -834,7 +834,7 @@ function navButton(label, href, extra) {
 function appPage(title, tabs, active, ...content) {
   return el("section", { class: "page" },
     el("header", { class: "app-head" },
-      el("h1", {}, title),
+      el("h1", { class: "visually-hidden" }, title), /* the bar names the app */
       el("nav", { class: "tabs", "aria-label": `${title} sections` },
         tabs.map(([key, label]) =>
           el("a", { href: appHref(`#/${key}`), "data-tab": key,
@@ -878,7 +878,8 @@ function showApp(a) {
   currentApp = a.id;
   for (const [id, link] of appSheets) link.disabled = id !== a.id;
   document.title = a.id ? `${a.name} · nylm` : "nylm";
-  for (const link of appNav.querySelectorAll("a")) {
+  appName.textContent = a.id ? a.name : "";
+  for (const link of appMenu.querySelectorAll("a")) {
     link.toggleAttribute("aria-current", link.dataset.app === a.id);
   }
 }
@@ -914,7 +915,8 @@ async function refresh() {
 /* The app bar's parts that need a login. */
 function showBar(loggedIn) {
   logoutButton.hidden = !loggedIn;
-  appNav.hidden = !loggedIn;
+  brand.disabled = !loggedIn;
+  if (!loggedIn) appName.textContent = "";
   jobsBox.hidden = !loggedIn;
   if (loggedIn && jobsTimer === null) pollJobs();
 }
@@ -1035,9 +1037,34 @@ function toggleJobs() {
 
 /* ---- start ------------------------------------------------------------------ */
 
-const appNav = el("nav", { class: "apps", "aria-label": "Apps", hidden: true },
-  APP_LIST.filter((a) => a.id).map((a) =>
-    el("a", { href: `#/${a.id}`, "data-app": a.id }, a.name)));
+/* The app picker: the brand opens a menu of Home and the apps; next to it
+ * the bar names the app showing (nothing on Home). */
+const brand = document.querySelector(".brand");
+const appName = el("span", { class: "app-name" });
+const appMenu = el("ul", { id: "app-menu", class: "popover app-menu", role: "menu", hidden: true },
+  APP_LIST.map((a) => el("li", { role: "none" },
+    el("a", { role: "menuitem", href: a.id ? `#/${a.id}` : "#/", "data-app": a.id }, a.name))));
+const appPicker = el("div", { class: "app-picker" });
+
+function closeAppMenu(refocus) {
+  if (appMenu.hidden) return;
+  appMenu.hidden = true;
+  brand.setAttribute("aria-expanded", "false");
+  popoverClosed(appPicker);
+  if (refocus) brand.focus();
+}
+
+function toggleAppMenu() {
+  if (!appMenu.hidden) {
+    closeAppMenu(false);
+    return;
+  }
+  appMenu.hidden = false;
+  brand.setAttribute("aria-expanded", "true");
+  popoverOpened(appPicker, appMenu, closeAppMenu);
+  const current = appMenu.querySelector("a[aria-current]") || appMenu.querySelector("a");
+  current.focus();
+}
 const jobsButton = el("button", { class: "btn jobs", type: "button", "aria-expanded": "false",
                                   "aria-controls": "jobs-panel", onclick: toggleJobs }, "Jobs");
 const jobsPanel = el("div", { id: "jobs-panel", class: "jobs-panel raised", hidden: true });
@@ -1050,7 +1077,20 @@ async function startShell() {
     navigator.serviceWorker.register("/sw.js")
       .catch((err) => setStatus("Offline use is off: " + err.message, true));
   }
-  document.querySelector(".brand").after(appNav);
+  brand.replaceWith(appPicker);
+  appPicker.append(brand, appMenu);
+  appPicker.after(appName);
+  brand.addEventListener("click", toggleAppMenu);
+  appMenu.addEventListener("click", (e) => {
+    if (e.target.closest("a")) closeAppMenu(false);
+  });
+  appMenu.addEventListener("keydown", (e) => {
+    const links = [...appMenu.querySelectorAll("a")];
+    const at = links.indexOf(document.activeElement);
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    links[(at + (e.key === "ArrowDown" ? 1 : links.length - 1)) % links.length].focus();
+  });
   logoutButton.before(jobsBox);
   logoutButton.addEventListener("click", async () => {
     /* What this device keeps goes with the session. */

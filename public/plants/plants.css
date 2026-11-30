@@ -39,7 +39,6 @@ html { font-size: 16px; }
 
 .bar .btn { background: none; box-shadow: none; color: var(--muted); padding: 0.3rem 0.5rem; }
 .bar .btn:hover { color: var(--text); }
-.apps a[aria-current] { border-bottom-color: var(--green); }
 .jobs-panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 1rem; }
 
 .greenhouse h1, .greenhouse h2, .greenhouse h3 { font-family: var(--serif); }
