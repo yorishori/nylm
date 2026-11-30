@@ -1,0 +1,7 @@
+# nylm: a USB drive with a FAT or exFAT file system was plugged in. Starts
+# nylm-dap-plug@UUID.service, which syncs it only if it is a DAP set to
+# sync when plugged in (see the README). Only a UUID like ABCD-1234 is
+# passed on.
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat", \
+  ENV{ID_FS_UUID}=="[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]", \
+  TAG+="systemd", ENV{SYSTEMD_WANTS}+="nylm-dap-plug@$env{ID_FS_UUID}.service"

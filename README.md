@@ -563,6 +563,17 @@ and unmounts it, so it can be unplugged. Both are recorded in the audit
 table. A DAP can be given a name (`daps`, by its UUID). The actions use
 `blkid`, `findmnt`, `mountpoint`, `mount` and `umount` (util-linux).
 
+Sync when plugged in (`POST /api/music/dap/auto {uuid, auto}`, a named
+DAP only, `daps.auto`): udev (`/etc/udev/rules.d/90-nylm-dap.rules`,
+from `deploy/`) starts `nylm-dap-plug@UUID.service` when a USB drive with
+a FAT or exFAT file system and a `XXXX-XXXX` UUID is plugged in. As user
+`nylm`, `nylm dap-plug UUID` does nothing unless that DAP is set to sync;
+then it mounts it (`dap-mount`), waits for the library to be idle (at
+most 30 min), queues a sync and starts `nylm-dap-sync.service`
+(`job-start`), waits for it and unmounts it (`dap-umount`), without the
+password; each is in the audit table (client `udev`, `dap-autosync`).
+Any drive with that UUID gets the selection. The Sync button stays.
+
 What goes on a DAP (`dap_items`, by its UUID): albums (by album and album
 artist), tracks and Navidrome playlists, added on the DAP tab from the
 library's albums or Navidrome's starred albums and songs and playlists

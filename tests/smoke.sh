@@ -875,7 +875,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/navidrome/login" "GET /api/music/navidrome/starred" \
              "GET /api/music/navidrome/playlists" "GET /api/music/navidrome/playlist?id=x" \
              "GET /api/music/dap" "POST /api/music/dap/mount" "POST /api/music/dap/unmount" \
-             "POST /api/music/dap/name" "GET /api/music/dap/items?uuid=0A1B-C2D3" \
+             "POST /api/music/dap/name" "POST /api/music/dap/auto" \
+             "GET /api/music/dap/items?uuid=0A1B-C2D3" \
              "POST /api/music/dap/items/add" "POST /api/music/dap/items/remove" \
              "POST /api/music/dap/sync" "GET /api/music/proposals" \
              "POST /api/music/proposals/decide" "GET /api/music/history?track=1" \
@@ -2342,6 +2343,40 @@ post "name 64 bytes"           200 $DN "{\"uuid\":\"0A1B-C2D3\",\"name\":\"$(pri
 post "name"                    200 $DN '{"uuid":"0A1B-C2D3","name":"FiiO M11 Plus"}'
 post "name again"              200 $DN '{"uuid":"0A1B-C2D3","name":"Car player"}'
 query "0A1B-C2D3|Car player" "the latest name is kept" "SELECT uuid, name FROM daps"
+# Synced when plugged in: a named DAP only; nylm dap-plug does the rest.
+DAU=/api/music/dap/auto
+post "auto no uuid"            400 $DAU '{"auto":true}'
+post "auto bad uuid"           400 $DAU '{"uuid":"0a1b-c2d3","auto":true}'
+post "auto missing"            400 $DAU '{"uuid":"0A1B-C2D3"}'
+post "auto text"               400 $DAU '{"uuid":"0A1B-C2D3","auto":"yes"}'
+expect 415 "auto needs json"   -b "$JAR" -d '{"uuid":"0A1B-C2D3","auto":true}' "$B$DAU"
+post "auto, not named"         404 $DAU '{"uuid":"1234-ABCD","auto":true}'
+expect_body "name the DAP first" "auto message"
+post "auto on"                 200 $DAU '{"uuid":"0A1B-C2D3","auto":true}'
+query "1" "set to sync when plugged in" "SELECT auto FROM daps WHERE uuid = '0A1B-C2D3'"
+# plug WANT DESCRIPTION [args]: `nylm dap-plug args` exits with WANT.
+plug() {
+    want=$1 desc=$2
+    shift 2
+    if "$BIN" dap-plug "$@" >"$TMP/service.log" 2>&1; then got=0; else got=$?; fi
+    if [ "$got" = "$want" ]; then PASSED=$((PASSED + 1)); else
+        FAILED=$((FAILED + 1)); echo "FAIL: $desc: exit $got: $(cat "$TMP/service.log")"; fi
+}
+plug 2 "dap-plug without a uuid"
+plug 2 "dap-plug with two"          0A1B-C2D3 1234-ABCD
+plug 1 "dap-plug, not a uuid"       "0A1B-C2D3; reboot"
+logged "not a FAT or exFAT file system UUID" "dap-plug refuses it"
+plug 0 "dap-plug, a drive nylm does not sync" 1234-ABCD
+logged "1234-ABCD is not a DAP set to sync when plugged in" "dap-plug leaves it alone"
+query "0" "nothing recorded for it" "SELECT count(*) FROM audit WHERE action = 'dap-autosync'"
+# Set to sync, but the mount fails (no root actions here): recorded, nothing queued.
+plug 1 "dap-plug, the mount fails"  0A1B-C2D3
+logged "could not mount it" "dap-plug says why"
+query "udev|dap-autosync|{\"uuid\":\"0A1B-C2D3\"}|failed: could not mount it (see the log)" \
+    "the autosync is audited" "SELECT client, action, detail, result FROM audit WHERE action = 'dap-autosync'"
+query "0" "no sync queued" "SELECT count(*) FROM dap_syncs"
+post "auto off"                200 $DAU '{"uuid":"0A1B-C2D3","auto":false}'
+query "0" "no longer synced when plugged in" "SELECT auto FROM daps WHERE uuid = '0A1B-C2D3'"
 
 # What goes on a DAP: albums (by one of their tracks), tracks, playlists.
 DI=/api/music/dap/items

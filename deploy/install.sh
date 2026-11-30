@@ -90,6 +90,9 @@ install -m 644 -o root -g root deploy/lib.sh /usr/local/lib/nylm/lib.sh
 for f in deploy/*.service deploy/*.timer; do
     install -m 644 "$f" /etc/systemd/system/
 done
+# A DAP set to sync when plugged in (nylm-dap-plug@.service).
+install -m 644 -o root -g root deploy/90-nylm-dap.rules /etc/udev/rules.d/90-nylm-dap.rules
+udevadm control --reload || echo "warning: udev did not reload its rules: a DAP syncs when plugged in after a reboot"
 
 step "sudo rule"
 tmp=$(mktemp)

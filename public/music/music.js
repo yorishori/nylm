@@ -322,9 +322,22 @@ function driveItem(d, dap) {
                                onclick: () => dapAction(mount, "/api/music/dap/mount",
                                                         { uuid: d.uuid }, `Mounted ${driveName(d)}`) },
                    "Mount");
+  /* Synced when plugged in: only a DAP with a name. */
+  const auto = d.name ? el("button", { class: "btn", type: "button" },
+                           d.auto ? "Stop syncing when plugged in" : "Sync when plugged in")
+                      : null;
+  if (auto) {
+    auto.addEventListener("click", () => dapAction(auto, "/api/music/dap/auto",
+      { uuid: d.uuid, auto: !d.auto },
+      d.auto ? `${driveName(d)} syncs only from here now`
+             : `${driveName(d)} syncs by itself when it is plugged in`));
+  }
   return el("li", { class: "card stack" },
     el("strong", {}, driveName(d)),
     el("p", { class: "muted" }, driveFacts(d)),
+    d.auto ? el("p", { class: "chip-line" }, el("span", { class: "chip ok" }, "Syncs when plugged in"),
+                " It mounts, syncs and unmounts by itself; wait for the sync in the list below.")
+           : null,
     here ? el("p", {}, `Mounted at ${dap.mount}.`)
          : d.mounted ? el("p", { class: "warn" }, `Mounted at ${d.mounted} by something else: ` +
                                                   "unmount it there to use it here.")
@@ -332,7 +345,9 @@ function driveItem(d, dap) {
     el("div", { class: "actions" },
       canMount ? mount : null,
       el("button", { class: "btn", type: "button", onclick: () => naming.open() },
-         d.name ? "Rename…" : "Name…")),
+         d.name ? "Rename…" : "Name…"),
+      auto),
+    d.name ? null : el("p", { class: "muted small" }, "Name it to have it sync when plugged in."),
     naming);
 }
 

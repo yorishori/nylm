@@ -86,6 +86,7 @@ static const struct route routes[] = {
     { "POST",   "/api/music/dap/mount",       music_dap_mount,     0 },
     { "POST",   "/api/music/dap/unmount",     music_dap_unmount,   0 },
     { "POST",   "/api/music/dap/name",        music_dap_name,      0 },
+    { "POST",   "/api/music/dap/auto",        music_dap_auto,      0 },
     { "GET",    "/api/music/dap/items",       music_dap_items,     0 },
     { "POST",   "/api/music/dap/items/add",   music_dap_item_add,  0 },
     { "POST",   "/api/music/dap/items/remove", music_dap_item_remove, 0 },

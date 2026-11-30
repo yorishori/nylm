@@ -110,6 +110,17 @@ int dap_apply(int dir, const struct dap_plan *plan, int fat, struct dap_progress
 int dap_sync(void);
 
 /*
+ * `nylm dap-plug UUID` (nylm-dap-plug@UUID.service, started by udev when a
+ * FAT or exFAT USB drive is plugged in): nothing unless uuid is a DAP named
+ * in nylm and set to sync when plugged in (daps.auto). Then: mounts it
+ * (root action dap-mount), waits for the library to be idle, queues a sync
+ * and starts nylm-dap-sync.service (root action job-start), waits for it,
+ * and unmounts it (dap-umount); recorded in the audit table (client
+ * "udev"). 0, or 1 if it failed.
+ */
+int dap_plug(const char *uuid);
+
+/*
  * The plan for the DAP uuid from its selection (dap_items; plan's arrays
  * room for DAP_MAX_FILES files and max_texts playlists): each album's and
  * track's file, each playlist's songs and its M3U8, the recipes' files

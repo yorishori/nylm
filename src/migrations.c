@@ -549,6 +549,8 @@ const char *const music_migrations[] = {
     "ALTER TABLE dap_items_new RENAME TO dap_items;"
     "CREATE UNIQUE INDEX dap_items_once ON dap_items (uuid, kind, coalesce(album, ''),"
     "    coalesce(albumartist, ''), coalesce(track_id, 0), coalesce(playlist, ''));",
+    /* 18: a DAP synced when it is plugged in (nylm-dap-plug@.service). */
+    "ALTER TABLE daps ADD COLUMN auto INTEGER NOT NULL DEFAULT 0 CHECK (auto IN (0, 1));",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

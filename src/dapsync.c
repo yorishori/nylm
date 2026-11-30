@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "action.h"
 #include "arena.h"
 #include "conn.h"
 #include "dap.h"
@@ -1108,4 +1109,166 @@ int dap_sync(void)
     music_unlock(library);
     music_unlock(lock);
     return rc == 0 ? 0 : 1;
+}
+
+/* ---- plugged in -------------------------------------------------------------- */
+
+#define PLUG_IDLE_WAIT  (30 * 60)      /* seconds to wait for the library to be idle */
+#define PLUG_START_WAIT 120            /* seconds for a queued sync to start */
+#define PLUG_SYNC_WAIT  (12 * 60 * 60) /* seconds a sync may take */
+#define PLUG_POLL       5              /* seconds between looks */
+
+/* A number from sql (?1 bound to text); -1 if it gives none or fails
+ * (logged). */
+static long long number_of(const char *sql, const char *text)
+{
+    sqlite3_stmt *st = db_prepare(music_db, sql);
+    long long v = -1;
+    int rc = st != NULL && sqlite3_bind_text(st, 1, text, -1, SQLITE_STATIC) == SQLITE_OK
+                 ? sqlite3_step(st)
+                 : SQLITE_ERROR;
+    if (rc == SQLITE_ROW)
+        v = sqlite3_column_int64(st, 0);
+    else if (rc != SQLITE_DONE)
+        db_log_error(music_db, "dap: plugged in");
+    sqlite3_finalize(st);
+    return v;
+}
+
+/* The state of sync id into out (8 bytes or more). 0, or -1 (logged). */
+static int sync_state(long long id, char *out, size_t size)
+{
+    sqlite3_stmt *st = db_prepare(music_db, "SELECT state FROM dap_syncs WHERE id = ?");
+    int ok = st != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_ROW;
+    if (ok)
+        snprintf(out, size, "%s", (const char *)sqlite3_column_text(st, 0));
+    else
+        db_log_error(music_db, "dap: a sync's state");
+    sqlite3_finalize(st);
+    return ok ? 0 : -1;
+}
+
+/* Records an autosync in the audit table (client "udev"): its row id, or
+ * -1 (logged). With id > 0, sets that row's result instead. */
+static long long plug_audit(long long id, const char *uuid, const char *result)
+{
+    sqlite3_stmt *st = db_prepare(music_db, id > 0
+        ? "UPDATE audit SET result = ?2 WHERE id = ?3"
+        : "INSERT INTO audit (client, action, detail, result)"
+          " VALUES ('udev', 'dap-autosync', json_object('uuid', ?1), ?2)");
+    int ok = st != NULL &&
+             (id > 0 ? sqlite3_bind_int64(st, 3, id) : sqlite3_bind_text(st, 1, uuid, -1,
+                                                                        SQLITE_STATIC)) ==
+                 SQLITE_OK &&
+             sqlite3_bind_text(st, 2, result, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_DONE;
+    if (!ok)
+        db_log_error(music_db, "dap: audit");
+    sqlite3_finalize(st);
+    if (strncmp(result, "ok", 2) != 0 && strcmp(result, "started") != 0)
+        fprintf(stderr, "dap: autosync of %s: %s\n", uuid, result);
+    return ok ? (id > 0 ? id : (long long)sqlite3_last_insert_rowid(music_db)) : -1;
+}
+
+/*
+ * Queues a sync of uuid (mounted now) and starts nylm-dap-sync.service
+ * (root action job-start), once the library is idle; waits for it. The
+ * result for the audit table (static text or in buf).
+ */
+static const char *plug_sync(const char *uuid, char *buf, size_t size)
+{
+    const struct timespec poll = { PLUG_POLL, 0 };
+    int error = 0, waited = 0;
+    while (music_busy(&error) != NULL && !error && waited < PLUG_IDLE_WAIT) {
+        nanosleep(&poll, NULL);
+        waited += PLUG_POLL;
+    }
+    if (error)
+        return "failed: can not tell whether the library is busy";
+    if (waited >= PLUG_IDLE_WAIT)
+        return "failed: the library stayed busy (a scan, write or move)";
+    /* Held while the sync is queued and started, as the server does. */
+    int lock = music_dap_lock(0);
+    if (lock < 0)
+        return lock == MUSIC_BUSY ? "failed: a DAP sync is running" : "failed: the DAP lock";
+    sqlite3_stmt *st = db_exec(music_db,
+        "UPDATE dap_syncs SET state = 'failed', finished = unixepoch(),"
+        " note = 'it did not start; a newer sync took its place' WHERE state = 'queued'") == 0
+        ? db_prepare(music_db, "INSERT INTO dap_syncs (uuid) VALUES (?)") : NULL;
+    int ok = st != NULL && sqlite3_bind_text(st, 1, uuid, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_DONE;
+    if (!ok)
+        db_log_error(music_db, "dap: queue a sync");
+    sqlite3_finalize(st);
+    long long id = ok ? (long long)sqlite3_last_insert_rowid(music_db) : -1;
+    ok = ok && action_run("job-start", "nylm-dap-sync.service") == 0;
+    music_unlock(lock);
+    if (!ok) {
+        if (id > 0)
+            db_exec(music_db, "UPDATE dap_syncs SET state = 'failed', finished = unixepoch(),"
+                              " note = 'the service did not start' WHERE state = 'queued'");
+        return "failed: the sync did not start (see the log)";
+    }
+    char state[16] = "";
+    for (waited = 0; waited < PLUG_SYNC_WAIT; waited += PLUG_POLL) {
+        nanosleep(&poll, NULL);
+        if (sync_state(id, state, sizeof state) != 0)
+            return "failed: the sync's state can not be read";
+        if (strcmp(state, "queued") != 0 && strcmp(state, "running") != 0)
+            break;
+        if (strcmp(state, "queued") == 0 && waited >= PLUG_START_WAIT) {
+            db_exec(music_db, "UPDATE dap_syncs SET state = 'failed', finished = unixepoch(),"
+                              " note = 'it did not start' WHERE state = 'queued'");
+            return "failed: the sync did not start";
+        }
+    }
+    if (waited >= PLUG_SYNC_WAIT)
+        return "failed: the sync took too long; unmounted anyway";
+    sqlite3_stmt *how = db_prepare(music_db, "SELECT note FROM dap_syncs WHERE id = ?");
+    if (how != NULL && sqlite3_bind_int64(how, 1, id) == SQLITE_OK &&
+        sqlite3_step(how) == SQLITE_ROW) {
+        const char *note = (const char *)sqlite3_column_text(how, 0);
+        snprintf(buf, size, "%s: sync %lld %s%s%s",
+                 strcmp(state, "failed") == 0 ? "failed" : "ok", id, state,
+                 note != NULL && note[0] != '\0' ? ": " : "", note != NULL ? note : "");
+    } else {
+        snprintf(buf, size, "failed: sync %lld can not be read", id);
+    }
+    sqlite3_finalize(how);
+    return buf;
+}
+
+int dap_plug(const char *uuid)
+{
+    if (!dap_uuid_valid(uuid)) {
+        fprintf(stderr, "dap: not a FAT or exFAT file system UUID (XXXX-XXXX)\n");
+        return 1;
+    }
+    if (music_root() == NULL) {
+        fprintf(stderr, "dap: NYLM_MUSIC is not set\n");
+        return 1;
+    }
+    long long on = number_of("SELECT auto FROM daps WHERE uuid = ?1", uuid);
+    if (on != 1) {
+        printf("dap: %s is not a DAP set to sync when plugged in\n", uuid);
+        return 0;
+    }
+    long long audit = plug_audit(0, uuid, "started");
+    if (audit < 0)
+        return 1; /* nothing happens without its record */
+    printf("dap: %s plugged in: mounting it and syncing\n", uuid);
+    fflush(stdout);
+    char buf[MAX_NOTE + 64];
+    const char *result;
+    if (action_run("dap-mount", uuid) != 0) {
+        result = "failed: could not mount it (see the log)";
+    } else {
+        result = plug_sync(uuid, buf, sizeof buf);
+        if (action_run("dap-umount", NULL) != 0)
+            result = "failed: synced, but could not unmount it: unmount it in nylm";
+    }
+    plug_audit(audit, uuid, result);
+    printf("dap: %s: %s\n", uuid, result);
+    return strncmp(result, "ok", 2) == 0 ? 0 : 1;
 }

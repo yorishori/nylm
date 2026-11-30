@@ -88,7 +88,9 @@ static cJSON *add_text(cJSON *obj, const char *key, const char *s)
 }
 
 /* A drive as JSON: dev, uuid, fstype, label, vendor, model, size, mounted
- * (where, or null), name (given in nylm, or null). NULL on error. */
+ * (where, or null), name (given in nylm, or null), auto (synced when
+ * plugged in). name: "SELECT name, auto FROM daps WHERE uuid = ?". NULL on
+ * error. */
 static cJSON *drive_json(const struct dap_drive *d, sqlite3_stmt *name)
 {
     cJSON *obj = cJSON_CreateObject();
@@ -105,7 +107,9 @@ static cJSON *drive_json(const struct dap_drive *d, sqlite3_stmt *name)
              cJSON_AddNumberToObject(obj, "size", (double)d->size) != NULL &&
              add_text(obj, "mounted", d->mounted) != NULL &&
              (given != NULL ? cJSON_AddStringToObject(obj, "name", given)
-                            : cJSON_AddNullToObject(obj, "name")) != NULL;
+                            : cJSON_AddNullToObject(obj, "name")) != NULL &&
+             cJSON_AddBoolToObject(obj, "auto",
+                                   rc == SQLITE_ROW && sqlite3_column_int(name, 1) == 1) != NULL;
     if (rc != SQLITE_ROW && rc != SQLITE_DONE)
         db_log_error(music_db, "dap: name");
     sqlite3_reset(name);
@@ -127,7 +131,7 @@ void music_dap(struct request *req, struct response *res)
     struct state s;
     if (look(&s, res) != 0)
         return;
-    sqlite3_stmt *name = db_prepare(music_db, "SELECT name FROM daps WHERE uuid = ?");
+    sqlite3_stmt *name = db_prepare(music_db, "SELECT name, auto FROM daps WHERE uuid = ?");
     cJSON *obj = cJSON_CreateObject();
     cJSON *list = obj != NULL && name != NULL ? cJSON_AddArrayToObject(obj, "drives") : NULL;
     int ok = list != NULL && cJSON_AddStringToObject(obj, "mount", DAP_MOUNT) != NULL &&
@@ -280,6 +284,41 @@ void music_dap_name(struct request *req, struct response *res)
     sqlite3_finalize(st);
     if (!ok) {
         json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, cJSON_CreateObject());
+}
+
+/*
+ * POST /api/music/dap/auto {uuid, auto}: whether the DAP uuid (named in
+ * nylm: 404 if not) is synced when it is plugged in (nylm-dap-plug@.service,
+ * started by udev), without the password. -> 200
+ */
+void music_dap_auto(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    const char *uuid = body != NULL ? read_uuid(body, res) : NULL;
+    int on = 0;
+    if (uuid == NULL)
+        return;
+    const char *err = json_get_bool(body, "auto", &on);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db, "UPDATE daps SET auto = ? WHERE uuid = ?");
+    int ok = st != NULL && sqlite3_bind_int(st, 1, on) == SQLITE_OK &&
+             sqlite3_bind_text(st, 2, uuid, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_DONE;
+    if (st != NULL && !ok)
+        db_log_error(music_db, "dap: sync when plugged in");
+    sqlite3_finalize(st);
+    if (!ok) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (sqlite3_changes(music_db) == 0) {
+        json_error(res, 404, "name the DAP first");
         return;
     }
     json_reply(res, 200, cJSON_CreateObject());
