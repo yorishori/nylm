@@ -57,12 +57,16 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    `public/<app>/<app>.js` (and `<app>.css`), listed in `APP_LIST` in
    `common.js`, that exports `route(parts)` (and `start()` if it needs one);
    it is imported when first opened and its paths are `#/<app>/...`
-   (`navButton()`, `go()` and `appPage()` add the app). Home is
-   `public/home.js`. `public/<app>/index.html` only redirects old links.
-   Anything more than one app needs (helpers, session, router, dropdown,
-   calendar, colour picker) lives in `public/common.js`, and look shared by
-   all apps in `public/style.css`. Use the common dropdown and calendar, never native
-   `<select>` or date inputs. Data goes in with `textContent` /
+   (`navButton()`, `go()` and `appPage()` add the app; a link to another
+   app is a plain `#/<app>/...` link). Home is `public/home.js`.
+   `public/<app>/index.html` only redirects old links. Anything more than
+   one app needs (helpers, session, router, dropdown, calendar, colour
+   picker, `steppedList`, `watchRunning`) lives in `public/common.js`.
+   The look shared by all apps is in `public/style.css`; each app's own
+   look is in its `<app>.css`, which may import a look shared by some apps
+   (`public/catalogue.css`, the dark look of Library and Music). Every page
+   works on a phone and on a desk: test both widths. Use the common
+   dropdown and calendar, never native `<select>` or date inputs. Data goes in with `textContent` /
    `createTextNode` (the `el()` helper) and NEVER with `innerHTML`,
    `outerHTML`, `insertAdjacentHTML`, `document.write` or `eval`.
 3. NEVER add inline `<script>`, inline `style=""` attributes or `on*=""`
@@ -78,7 +82,14 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    connection. Schema changes are a new entry appended to that app's list.
    NEVER edit, reorder or delete an existing entry.
    New tables are `STRICT`.
-7. The server is single-threaded on purpose: one request at a time.
+7. Background work is a systemd unit (a job): started through the root
+   action `job-start` (its units are listed in `deploy/lib.sh` and
+   `src/jobs.c`), by a timer (`deploy/*.timer`), or by udev
+   (`deploy/90-nylm-dap.rules`); its state comes from systemd. The server
+   never opens a music file: it keeps the cache, the queue of changes and
+   the uploads, and the services work on the files. Editing tags never
+   moves a file; moving is its own job.
+8. The server is single-threaded on purpose: one request at a time.
    (approved 2026-11-26) Between requests, open connections wait in the one
    `poll()` loop of `src/server.c` with the listening sockets. NEVER add
    threads, forks for request handling, or async I/O without the user's
@@ -139,9 +150,15 @@ nylm runs as the unprivileged user `nylm`. Root work happens only like this:
    as in the script.
 4. NEVER add `nylm` to the `docker` group or any other privileged group, and
    NEVER widen `/etc/sudoers.d/nylm`.
-5. Dangerous actions (reboot, update, restore, delete) MUST require the
-   password again in the same request and MUST be written to an audit log
-   (who, what, when, result).
+5. Dangerous actions (reboot, update, restore, delete, and massive
+   writes) MUST require the password again in the same request and MUST
+   be written to an audit log (who, what, when, result). Approved
+   (2026-11-29/30) without the password, still audited: saving one album
+   of at most 100 tracks to its files (more needs it); the scan an upload
+   starts; the nightly scan and MusicBrainz lookups (timers); syncing a
+   DAP the user set to sync when plugged in (udev, `nylm-dap-plug@`).
+   Anything a service finds (MusicBrainz) is only proposed: the user
+   accepts or dismisses it.
 6. Read-only status that needs no root (`/proc`, `df`, ...) MUST NOT use an
    action.
 
