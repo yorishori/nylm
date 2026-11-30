@@ -255,6 +255,14 @@ only starts its unit:
   `write_scope` and the write does only theirs; without the password for
   up to 100 tracks, with it for more (a massive write). Writing
   everything (`POST /api/music/write`, the password) clears the list.
+  Each change keeps the value it replaced (`changes.old`, as the file
+  had it) and the write that took it (`changes.run`, one number a run).
+  The album page's Saved before and Info's history list them, a write
+  then an album, with Undo (`POST /api/music/undo {run, track}`): the
+  replaced values of that write for the album of `track` are queued, as
+  one batch like any edit, to save again; a tag changed since or with a
+  pending change is left (`skipped`), and covers and stray tags are not
+  undone. `GET /api/music/history?track=N`: the album's written changes.
 - `nylm music-move` (`nylm-music-move.service`): moves each track to where
   the naming rule puts it (below), never over an existing file, and puts
   its new path in the cache; each move is recorded (`moves` table). The
