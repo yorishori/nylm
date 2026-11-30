@@ -1815,7 +1815,7 @@ for args in "" x IDS "ids genres"; do  # unquoted below: each word an argument
 done
 sqlite3 "$MDB" "DELETE FROM musicbrainz_lookups; DELETE FROM musicbrainz_searches"
 
-# Fixes, 10 albums at a time, queued like any edit. Albums of the cache
+# Fixes, over every album at once (a dry run first), queued like any edit. Albums of the cache
 # only (no files): "Fix 00" .. "Fix 13" by Fixer, a track each.
 post "discard before the fixes" 200 /api/music/discard '{"all":true}'
 for i in $(seq -w 0 13); do
@@ -1839,29 +1839,34 @@ post "split delimiter empty"   400 $SP '{"delimiter":""}'
 post "split delimiter two"     400 $SP '{"delimiter":",,"}'
 post "split delimiter other"   400 $SP '{"delimiter":"/"}'
 expect 415 "split needs json"  -b "$JAR" -d '{"delimiter":","}' "$B$SP"
+post "split dry text"          400 $SP '{"delimiter":",","dry":"yes"}'
+post "split dry number"        400 $SP '{"delimiter":",","dry":1}'
 query "0" "refused splits queue nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
+post "split genres, dry run"   200 $SP '{"delimiter":",","dry":true}'
+expect_body '"left_alone":[{"track":'"$(FIXID 00)"',"album":"Fix 00","albumartist":"Fixer"},{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":"Fixer"},{"track":'"$(FIXID 12)"',"album":"Fix 12","albumartist":"Fixer"}],"changes":[{"track":'"$(FIXID 02)"',"album":"Fix 02","albumartist":"Fixer","tracks":1,"value":"[\"rock\"]"},' "dry run: what it would change, and the albums the rules refuse"
+expect_body '"batch":-1,"albums":10,"queued":10,"dropped":0,"skipped":3}' "dry run: every album, counted"
+query "0" "the dry run queues nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "split genres"            200 $SP '{"delimiter":","}'
-expect_body '"left_alone":[{"track":'"$(FIXID 00)"',"album":"Fix 00","albumartist":"Fixer"},{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":"Fixer"}],"batch":' "albums the rules refuse are named"
-expect_body '"albums":10,"queued":10,"dropped":0,"skipped":2,"more":true}' "10 albums at a time, more left"
+expect_body '"albums":10,"queued":10,"dropped":0,"skipped":3}' "every album at once"
 query '["rock"]' "a part given twice is kept once" \
     "SELECT value FROM changes WHERE track_id = $(FIXID 02) AND state = 'pending'"
-query "0" "the 11th album waits" \
-    "SELECT count(*) FROM changes WHERE track_id = $(FIXID 12) AND state = 'pending'"
-post "split the rest"          200 $SP '{"delimiter":","}'
-expect_body '"albums":0,"queued":0,"dropped":0,"skipped":3,"more":false}' "the next albums"
+query '["rock"]' "the 10th album too" \
+    "SELECT value FROM changes WHERE track_id = $(FIXID 11) AND state = 'pending'"
 query '0' "a value with another delimiter breaks the rules: left alone" \
     "SELECT count(*) FROM changes WHERE track_id = $(FIXID 12) AND state = 'pending'"
+post "split again"             200 $SP '{"delimiter":","}'
+expect_body '"changes":[],"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":3}' "nothing left to split"
 post "split at ;"              200 $SP '{"delimiter":";"}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":1,"more":false}' "split at ;"
+expect_body '"albums":1,"queued":1,"dropped":0,"skipped":1}' "split at ;"
 query '["pop","soul"]' "split at ;" \
     "SELECT value FROM changes WHERE track_id = $(FIXID 13) AND state = 'pending'"
 sqlite3 "$MDB" "DELETE FROM track_values WHERE track_id = $(FIXID 01) AND position = 2"
 post "split, valid now"        200 $SP '{"delimiter":","}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":2,"more":false}' "fixed album split"
+expect_body '"albums":1,"queued":1,"dropped":0,"skipped":2}' "fixed album split"
 query '["rock","pop rock","jazz"]' "split, trimmed, lowercase; the other value as it is" \
     "SELECT value FROM changes WHERE track_id = $(FIXID 01) AND state = 'pending'"
 post "split, nothing left"     200 $SP '{"delimiter":","}'
-expect_body '"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":2,"more":false}' "planned values are split already"
+expect_body '"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":2}' "planned values are split already"
 # Composers from the album artist (sorted first now): a compilation is not
 # changed, an album without an album artist is left alone.
 sqlite3 "$MDB" "UPDATE tracks SET albumartist = 'AAA Fixer' WHERE album GLOB 'Fix [0-9][0-9]';
@@ -1873,16 +1878,22 @@ FCQ() { echo "SELECT coalesce(max(value), '-') FROM changes WHERE track_id = $(F
 expect 415 "composers need json" -b "$JAR" -d '{}' "$B$FC"
 post "composers not an object" 400 $FC '[]'
 expect_body "body must be a JSON object" "composers body message"
+post "composers dry text"      400 $FC '{"dry":"no"}'
+post "composers, dry run"      200 $FC '{"dry":true}'
+expect_body '"album":"Fix 13","albumartist":"AAA Fixer","tracks":1,"value":"[\"AAA Fixer\"]"}' "dry run: every album, the last one too"
+query "-" "the dry run queues nothing" "$(FCQ 02)"
 post "composers"               200 $FC '{}'
 expect_body '"left_alone":[{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":null}' "an album without album artist is left alone"
-expect_body '"albums":10,"queued":10,"dropped":0,"skipped":1,"more":true}' "10 albums, more left"
+expect_body '"dropped":0,"skipped":1}' "every album at once, one left alone"
+query "12" "every Fix album but the compilation and the one left alone" \
+    "SELECT count(*) FROM changes c JOIN tracks t ON t.id = c.track_id WHERE c.state = 'pending'
+     AND c.field = 'composer' AND t.album GLOB 'Fix [0-9][0-9]'"
 query '["AAA Fixer"]' "the album artist as composer" "$(FCQ 02)"
-query '["AAA Fixer"]' "the 10th album" "$(FCQ 11)"
+query '["AAA Fixer"]' "the last album" "$(FCQ 13)"
 query "-" "a compilation is not changed" "$(FCQ 00)"
-query "-" "the 11th album waits" "$(FCQ 12)"
 post "composers again"         200 $FC '{}'
 expect_body '"left_alone":[{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":null}' "left alone again"
-query '["AAA Fixer"]' "the next album" "$(FCQ 12)"
+expect_body '"albums":0,"queued":0' "nothing left to set"
 query "1" "a planned composer is not changed again" \
     "SELECT count(*) FROM changes WHERE track_id = $(FIXID 02) AND field = 'composer'"
 post "discard the fixes"       200 /api/music/discard '{"all":true}'

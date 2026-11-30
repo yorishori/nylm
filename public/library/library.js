@@ -1959,6 +1959,34 @@ function steppedTable(head, rows) {
           el("div", { class: "actions" }, more)];
 }
 
+/* "a/b/c.flac" -> ["a/b", "c.flac"] */
+function splitPath(path) {
+  const i = path.lastIndexOf("/");
+  return i < 0 ? ["", path] : [path.slice(0, i), path.slice(i + 1)];
+}
+
+/*
+ * The plan's moves by folder: each folder (from, and where its files go)
+ * a group that opens on its files, old name -> new name.
+ */
+function moveGroups(moves) {
+  const groups = groupBy(moves, (m) =>
+    JSON.stringify([splitPath(relative(m.from))[0], splitPath(relative(m.to))[0]]));
+  return el("ul", { class: "fold-list" }, groups.map(([key, list]) => {
+    const [from, to] = JSON.parse(key);
+    return foldGroup([
+      el("span", { class: "fold-label path" }, from || "(the music folder)"),
+      from === to ? null : el("span", { class: "edited-text path" }, ` → ${to}`), " ",
+      el("span", { class: "count" }, String(list.length)),
+    ], () => el("div", { class: "grid-wrap" }, el("table", { class: "grid" },
+      el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Now"),
+                                   el("th", { scope: "col" }, "Becomes"))),
+      el("tbody", {}, list.map((m) => el("tr", {},
+        el("td", { class: "path" }, splitPath(relative(m.from))[1]),
+        el("td", { class: "path edited-text" }, splitPath(relative(m.to))[1])))))));
+  }));
+}
+
 /* One thing the move service did. Rose: not moved; peach: stayed. */
 function moveItem(m) {
   const tone = m.state === "failed" ? "late" : m.state === "kept" ? "today" : "";
@@ -1997,9 +2025,12 @@ async function filesPage() {
     navidromeWarning(o),
     !o.available ? el("p", { class: "warn" }, "The music folder is not available (is the " +
                                               "drive mounted?): nothing can be moved now.") : null,
-    mv.pending ? el("p", { class: "warn" },
-                    `${plural(mv.pending, "change is", "changes are")} pending: write or ` +
-                    "discard them first, the names come from the files' tags.") : null,
+    mv.pending ? el("div", { class: "stack" },
+                    el("p", { class: "warn" },
+                       `${plural(mv.pending, "change is", "changes are")} not saved yet: save ` +
+                       "or discard them first, as the names come from the files' tags."),
+                    el("div", { class: "actions" }, navButton("Unsaved", "#/changes")))
+               : null,
     el("p", {}, mv.count ? `${plural(mv.count, "track moves", "tracks move")}.`
                          : "Every track that can be named is where it belongs.",
        mv.problem_count ? ` ${plural(mv.problem_count, "track can not", "tracks can not")} ` +
@@ -2011,22 +2042,24 @@ async function filesPage() {
   watchBusy(o, panel, text);
   const listed = (n, list) => (list.length < n ? ` (the first ${list.length})` : "");
   return shell("files", o, panel,
-    mv.moves.length
-      ? el("section", { class: "section" },
-          el("header", {}, el("h2", {}, "To move ", el("span", { class: "count" }, mv.count),
-                              listed(mv.count, mv.moves))),
-          steppedTable(["From", "To"], mv.moves.map((m) => el("tr", {},
-            el("td", { class: "path" }, relative(m.from)),
-            el("td", { class: "path edited-text" }, relative(m.to))))))
-      : null,
     mv.problems.length
       ? el("section", { class: "section" },
           el("header", {}, el("h2", {}, "Can not move ",
                               el("span", { class: "count" }, mv.problem_count),
-                              listed(mv.problem_count, mv.problems))),
-          steppedTable(["File", "Why"], mv.problems.map((p) => el("tr", {},
+                              listed(mv.problem_count, mv.problems)),
+             el("p", { class: "muted small" }, "These stay where they are: fix the tag, or the " +
+                                               "file in the way, and they move next time.")),
+          steppedTable(["File", "Why", ""], mv.problems.map((p) => el("tr", {},
             el("td", { class: "path" }, relative(p.path)),
-            el("td", { class: "differs-text" }, p.problem)))))
+            el("td", { class: "differs-text" }, p.problem),
+            el("td", {}, navButton("Open album", `#/album/${p.track}`, "mini"))))))
+      : null,
+    mv.moves.length
+      ? el("section", { class: "section" },
+          el("header", {}, el("h2", {}, "To move ", el("span", { class: "count" }, mv.count),
+                              listed(mv.count, mv.moves)),
+             el("p", { class: "muted small" }, "By folder; open one to see its files.")),
+          moveGroups(mv.moves))
       : null,
     el("section", { class: "section" },
       el("header", {}, el("h2", {}, "Moved ", el("span", { class: "count" }, mv.history.length))),
@@ -2390,16 +2423,20 @@ async function duplicatesPage() {
                       : el("p", { class: "empty" }, "None found."),
     ].filter(Boolean));
   };
-  const picker = dropdown({
-    label: "Duplicates to show",
-    options: lists.map((l) => ({ value: l.key,
-                                 label: `${l.label} (${l.groups.length}${l.more ? "+" : ""})` })),
-    value: duplicateList,
-    onchange: (v) => {
-      duplicateList = v;
+  /* Each list as a chip with its count; the empty ones dimmed. */
+  const chips = lists.map((l) => {
+    const chip = el("button", {
+      type: "button", class: l.groups.length ? "dupe-chip" : "dupe-chip none",
+      "aria-pressed": String(l.key === duplicateList),
+    }, `${l.label} `, el("span", { class: "count" }, `${l.groups.length}${l.more ? "+" : ""}`));
+    chip.addEventListener("click", () => {
+      duplicateList = l.key;
+      chips.forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
       show();
-    },
+    });
+    return chip;
   });
+  const found = lists.reduce((n, l) => n + l.groups.length, 0);
   show();
   return shell("duplicates", o,
     el("section", { class: "card stack" },
@@ -2414,68 +2451,99 @@ async function duplicatesPage() {
                                   "like any edit."),
       o.busy ? el("p", { class: "warn" }, `${busyText(o)} Names can be merged when it is done.`)
              : null,
-      field("Show", picker)),
+      el("p", { class: found ? "" : "all-done" },
+         found ? `${plural(found, "group", "groups")} of possible duplicates.`
+               : "No duplicates found in the library."),
+      el("div", { class: "dupe-chips", role: "group", "aria-label": "Duplicates to show" }, chips)),
     body);
 }
 
 /* ---- fixes --------------------------------------------------------------- */
 
-const FIX_ALBUMS = 10; /* albums one fix changes at once (the server's limit) */
+const MB_ALBUMS = 10;  /* albums one MusicBrainz run looks up (the service's) */
 const MB_GENRES = 5;   /* genres taken from MusicBrainz's votes, at most */
 const DELIMITERS = [[",", "Comma ,"], [";", "Semicolon ;"], [":", "Colon :"]];
 let splitDelimiter = ",";
-const fixResults = {}; /* the last result of each fix, shown while the app is open */
+/* Each fix's last preview or result, {dry, r}, shown while the app is open. */
+const fixResults = {};
 
-/* What a fix did: the albums it changed, and those it left alone (why). */
-function fixResult(r, why) {
-  const done = r.albums ? `Queued changes in ${plural(r.albums, "album", "albums")}: write them ` +
-                          "from the albums or Unsaved." : "No album to change.";
-  return el("div", { class: "stack" },
-    el("p", {}, r.more ? `${done} More albums need it: run it again.` : done),
-    r.skipped ? el("p", { class: "differs-text small" },
-                   `${plural(r.skipped, "album was", "albums were")} left alone: ${why}`) : null,
-    r.left_alone.length
-      ? el("ul", { class: "list" }, r.left_alone.map((a) => el("li", { class: "dupe" },
-          el("div", { class: "dupe-text" },
-            el("strong", {}, a.album ?? "No album name"),
-            el("p", { class: "muted" }, a.albumartist ?? "No album artist")),
-          el("div", { class: "actions" }, navButton("Open album", `#/album/${a.track}`)))))
+/* One album a fix changes: its names, how many tracks, the new value. */
+function fixChange(c) {
+  const v = fromStored("genre", c.value); /* both fixes set lists */
+  return el("li", { class: "dupe" },
+    el("div", { class: "dupe-text" },
+      el("strong", {}, c.album ?? "No album name"),
+      el("p", { class: "muted" }, c.albumartist ?? "No album artist"),
+      el("p", { class: "small" }, `${plural(c.tracks, "track", "tracks")} → `,
+         el("span", { class: "edited-text" }, Array.isArray(v) ? v.join("; ") : String(v)))),
+    el("div", { class: "actions" }, navButton("Open album", `#/album/${c.track}`)));
+}
+
+/* A fix's last preview (dry) or result: what it changes, Queue after a
+ * preview, the albums it leaves alone (why). */
+function fixResult(last, why, queue) {
+  const { dry, r } = last;
+  const what = `${plural(r.queued, "track", "tracks")} in ${plural(r.albums, "album", "albums")}`;
+  return el("div", { class: "stack fix-result" },
+    el("p", {}, !r.albums ? "No album needs it."
+              : dry ? `It would change ${what}. Nothing is queued yet.`
+                    : `Queued: ${what}. Save them from the albums, or all at once from Unsaved.`),
+    el("div", { class: "actions" },
+      dry && r.albums ? queue : null,
+      !dry && r.albums ? navButton("Unsaved", "#/changes") : null),
+    r.changes.length
+      ? el("ul", { class: "fold-list" }, foldGroup(
+          `${dry ? "What it would change" : "What it changed"} (${r.albums})`,
+          () => el("div", { class: "stack" },
+            steppedList("list", r.changes, fixChange),
+            r.albums > r.changes.length
+              ? el("p", { class: "muted small" }, `Only the first ${r.changes.length} are listed.`)
+              : null)))
       : null,
-    r.skipped > r.left_alone.length
-      ? el("p", { class: "muted small" }, `Only the first ${r.left_alone.length} are listed.`)
+    r.skipped ? el("p", { class: "differs-text small" },
+                   `${plural(r.skipped, "album is", "albums are")} left alone: ${why}`) : null,
+    r.left_alone.length
+      ? el("ul", { class: "fold-list" }, foldGroup(`Left alone (${r.skipped})`,
+          () => el("ul", { class: "list" }, r.left_alone.map((a) => el("li", { class: "dupe" },
+            el("div", { class: "dupe-text" },
+              el("strong", {}, a.album ?? "No album name"),
+              el("p", { class: "muted" }, a.albumartist ?? "No album artist")),
+            el("div", { class: "actions" }, navButton("Open album", `#/album/${a.track}`)))))))
       : null);
 }
 
-/* Runs a fix: POST path with body(), after asking question. */
-function fixButton(key, label, question, path, body, busy) {
-  const button = el("button", {
-    class: "btn go", type: "button", disabled: busy,
-    onclick: async () => {
-      if (!sure(`${question} The changes are queued; nothing is written until you write them.`)) {
-        return;
-      }
-      button.disabled = true;
-      try {
-        fixResults[key] = await api("POST", path, body());
-        valueCache.clear();
-        refresh();
-      } catch (err) {
-        handleError(err);
-        button.disabled = false;
-      }
-    },
-  }, label);
-  return button;
-}
-
-/* A fix: what it does, its controls and button, and its last result. */
-function fixSection(key, title, about, controls, button, why) {
+/*
+ * A fix over every album that needs it: what it does, its controls,
+ * Preview (a dry run: what it would change), then Queue (the changes are
+ * queued like any edit; nothing is written), and its last result.
+ */
+function fixSection(key, title, about, controls, path, body, busy, why) {
+  const run = async (dry, button) => {
+    button.disabled = true;
+    try {
+      fixResults[key] = { dry, r: await api("POST", path, { ...body(), dry }) };
+      if (!dry) valueCache.clear();
+      refresh();
+    } catch (err) {
+      handleError(err);
+      button.disabled = false;
+    }
+  };
+  const preview = el("button", { class: "btn go", type: "button", disabled: busy },
+                     "Preview");
+  preview.addEventListener("click", () => run(true, preview));
+  const last = fixResults[key];
+  const queue = last && last.dry && last.r.albums
+    ? el("button", { class: "btn go", type: "button", disabled: busy },
+         `Queue for ${plural(last.r.albums, "album", "albums")}`)
+    : null;
+  if (queue) queue.addEventListener("click", () => run(false, queue));
   return el("section", { class: "card stack" },
     el("h2", {}, title),
     el("p", {}, about),
     controls,
-    el("div", { class: "actions" }, button),
-    fixResults[key] ? fixResult(fixResults[key], why) : null);
+    last && last.dry ? null : el("div", { class: "actions" }, preview),
+    last ? fixResult(last, why, queue) : null);
 }
 
 const LOOKUP_STATE = { queued: "Genres proposed", none: "No genres", not_found: "Not on MusicBrainz",
@@ -2509,24 +2577,16 @@ function musicbrainzSection(mb, what, title, about, button, list, item, watch) {
   const status = el("p", {}, mb.running ? "The MusicBrainz service is running…" : "");
   if (mb.running && watch) watchRunning("/api/music/musicbrainz", status,
                                         "MusicBrainz finished: see what it proposes in the Inbox");
-  const password = el("input", { type: "password", name: "password", required: true,
-                                 autocomplete: "current-password" });
-  const start = form({ class: "raised" }, async () => {
-    try {
-      await api("POST", "/api/music/musicbrainz/start", { password: password.value, what });
-    } finally {
-      password.value = "";
-    }
-    setStatus("The MusicBrainz service is running");
-    refresh();
-  },
-    field("Password", password, "Starting the MusicBrainz service needs your password again."),
-    el("div", { class: "actions" }, el("button", { class: "btn go", type: "submit" }, button)));
+  const start = passwordForm("/api/music/musicbrainz/start", { what },
+    `Looks up the next ${plural(MB_ALBUMS, "album", "albums")} on musicbrainz.org now.`,
+    button, "The MusicBrainz service is running");
   return el("section", { class: "card stack" },
     el("h2", {}, title),
     el("p", {}, about),
     status,
-    mb.running ? null : start,
+    mb.running ? null : el("div", { class: "actions" },
+      el("button", { class: "btn", type: "button", onclick: () => start.open() }, `${button}…`)),
+    start,
     list.length
       ? el("ul", { class: "fold-list" },
           foldGroup(`Looked up (${list.length})`,
@@ -2638,50 +2698,50 @@ async function fixesPage() {
     value: splitDelimiter,
     onchange: (v) => {
       splitDelimiter = v;
+      if (fixResults.split) {
+        delete fixResults.split; /* its preview was for the other delimiter */
+        refresh();
+      }
     },
   });
   return shell("fixes", o,
     el("section", { class: "card stack" },
       el("h2", {}, "Fixes"),
-      el("p", {}, `Each fix changes at most ${FIX_ALBUMS} albums at a time (the clean-up of ` +
-                  "stray tags: every album), in the order of the " +
-                  "albums list, by the tags with the pending changes. The changes are queued " +
-                  "like any edit: look at them in Unsaved, then write or discard them."),
+      el("p", {}, "Each fix goes over every album that needs it, by the tags with the unsaved " +
+                  "changes. Preview shows what it would change; Queue keeps the changes like " +
+                  "any edit, to save from the albums, or all at once from Unsaved (with your " +
+                  "password)."),
       busy ? el("p", { class: "warn" }, `${busyText(o)} Fixes can run when it is done.`) : null),
     fixSection("split", "Split genres",
       "A genre that holds the delimiter becomes several genres: each part without spaces at " +
       "its ends, in lowercase (\"Rock, Pop Rock\" becomes rock and pop rock). Genres without " +
       "it stay as they are. An album whose genres would then break the rules is left alone.",
       field("Delimiter", picker),
-      fixButton("split", `Split genres in ${FIX_ALBUMS} albums`,
-                `Split the genres in the next ${FIX_ALBUMS} albums?`,
-                "/api/music/fix/split-genres", () => ({ delimiter: splitDelimiter }), busy),
+      "/api/music/fix/split-genres", () => ({ delimiter: splitDelimiter }), busy,
       "a genre would break the rules (fix it in the album)."),
     fixSection("composers", "Composer from the album artist",
       "Each track without a composer gets its album artist as the composer. Compilations " +
       "are not changed; an album without an album artist is left alone.",
       null,
-      fixButton("composers", `Set composers in ${FIX_ALBUMS} albums`,
-                `Make the album artist the composer in the next ${FIX_ALBUMS} albums?`,
-                "/api/music/fix/composers", () => ({}), busy),
+      "/api/music/fix/composers", () => ({}), busy,
       "a track has no album artist, or it breaks the rules (fix it in the album)."),
     musicbrainzSection(mb, "ids", "Album ids from MusicBrainz",
-      `Searches MusicBrainz for the next ${FIX_ALBUMS} albums without a valid MusicBrainz album ` +
+      `Searches MusicBrainz for the next ${MB_ALBUMS} albums without a valid MusicBrainz album ` +
       "id (the newest first), by album and album artist. Only a release with exactly these " +
       "names is taken (case, punctuation and a leading \"The\" aside; an Official one " +
       "first); its id is proposed in the Inbox, to accept or dismiss. Each album is searched " +
       "once by its names; a failed search is tried again next time. It also runs every night.",
-      `Find ids for ${FIX_ALBUMS} albums`, mb.searches,
+      `Find ids for ${MB_ALBUMS} albums`, mb.searches,
       (l) => mbItem(l, SEARCH_STATE, l.mbid ? el("p", {}, l.mbid) : null), true),
     musicbrainzSection(mb, "genres", "Genres from MusicBrainz",
-      `Looks up the next ${FIX_ALBUMS} albums without a genre whose tracks share one ` +
+      `Looks up the next ${MB_ALBUMS} albums without a genre whose tracks share one ` +
       "MusicBrainz album id (an accepted one counts): the genres MusicBrainz's users voted for the " +
       `release group (else the release), the ${MB_GENRES} with the most votes that fit the ` +
       "rules, and up to 3 languages of the lyrics (\"spanish\", \"instrumental\"; else the " +
       "release's language; none when the votes already say instrumental), proposed in the " +
       "Inbox for the tracks without a genre. Each album is looked up once; a failed lookup " +
       "is tried again next time. It also runs every night.",
-      `Look up genres for ${FIX_ALBUMS} albums`, mb.lookups,
+      `Look up genres for ${MB_ALBUMS} albums`, mb.lookups,
       (l) => mbItem(l, LOOKUP_STATE, l.genres.length ? el("p", {}, l.genres.join("; ")) : null),
       false),
     straysFix(busy));

@@ -336,11 +336,12 @@ punctuation, symbols and spaces, `&` read as "and", a leading "The "
 dropped. A track or album has Copy path (or folder) and Open album; nylm
 never removes a file. A spelling has Use this one (`POST
 /api/music/merge`), which queues, as one batch, the change of the other
-spellings to it on every track. Fixes: changes for at most 10 albums at
-a time (`POST /api/music/fix/...`), in the order of the albums list, by the
-planned tags, queued as one batch like any edit; an album a fix would
-leave breaking the rules is left alone and named (the first 50) with
-Open album. Split genres (`fix/split-genres`, delimiter `,`, `;` or `:`):
+spellings to it on every track. Fixes: changes for every album that needs
+them (`POST /api/music/fix/...`), by the planned tags, queued as one
+batch like any edit; `"dry": true` works them out and queues nothing
+(Preview, then Queue). The reply lists the albums it changes (the first
+500, each with its tracks and new value) and those it leaves alone,
+breaking the rules (the first 50), with Open album. Split genres (`fix/split-genres`, delimiter `,`, `;` or `:`):
 a genre holding the delimiter becomes several, each part trimmed, spaces
 made one, lowercase; other genres stay as they are. Composer from the
 album artist (`fix/composers`): each track without a composer gets its
@@ -353,9 +354,11 @@ shows an album's stray tags) queues, as one batch, a change (field
 `strays`) that removes all the stray tags of each such track, only for
 albums with no pending change and no missing or invalid tag. Album ids
 and genres from MusicBrainz (below). Files: the naming
-rule, the tracks
-that move (from, to) and those that can not (why), Move files, and what
-the moves did (`GET /api/music/moves`). Qobuz: connect, download albums,
+rule, the tracks that can not move (why, Open album), those that move by
+folder (each opening on its files, now and becoming), Move files (a job
+of its own, only with no unsaved change; editing never moves a file),
+and what the moves did (`GET /api/music/moves`). Duplicates shows a chip
+per list with its count. Qobuz: connect, download albums,
 and what came of each download. Info: library
 counts, albums by genre (a donut of the 12 largest, the rest as "other",
 and every genre in a table) and by year (`GET /api/music/charts`, from the

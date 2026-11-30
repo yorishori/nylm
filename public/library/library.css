@@ -31,6 +31,24 @@
 }
 .tool:hover { border-color: var(--muted); }
 
+/* Duplicates: a chip per list, with its count; an empty one dimmed. */
+.dupe-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.dupe-chip {
+  padding: 0.25rem 0.75rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  cursor: pointer;
+}
+.dupe-chip.none { color: var(--muted); }
+.dupe-chip[aria-pressed="true"] { background: var(--text); color: var(--surface); box-shadow: none; }
+.dupe-chip .count { opacity: 0.7; }
+.fix-result { border-top: 1px solid var(--line); padding-top: 0.75rem; }
+
 /* ---- inbox ------------------------------------------------------------------ */
 
 .scan-line { margin-bottom: 1rem; color: var(--muted); font-size: 0.9rem; }

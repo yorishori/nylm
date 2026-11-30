@@ -2131,8 +2131,8 @@ void music_discard(struct request *req, struct response *res)
 
 /* ---- fixes: a few albums at a time --------------------------------------- */
 
-#define FIX_ALBUMS  10 /* albums one fix changes at once */
-#define FIX_SKIPPED 50 /* albums left alone named in the reply, at most */
+#define FIX_LISTED  500 /* albums a fix changes listed in the reply, at most */
+#define FIX_SKIPPED 50  /* albums left alone named in the reply, at most */
 
 /*
  * What a fix makes of one track's planned tags t: 1 and e filled (the
@@ -2211,18 +2211,20 @@ static long long fix_album(const struct fix_track *t, long long n, fix_fn fn, co
 }
 
 /*
- * Runs a fix: find (SQL; ?1 bound to bind unless NULL) gives the tracks
- * that may need it (id, album, albumartist) in album order; fn makes
- * each one's edit. Queues, as one batch, the edits of the first
- * FIX_ALBUMS albums it changes; an album fn says to leave alone, or whose
- * edits would break the rules, is skipped and named (the first
- * FIX_SKIPPED). Replies
- *   200 {batch, albums, queued, dropped, skipped, left_alone: [{track,
- *        album, albumartist}], more}
- * more: the albums after those that were not looked at.
+ * Runs a fix over every album: find (SQL; ?1 bound to bind unless NULL)
+ * gives the tracks that may need it (id, album, albumartist) in album
+ * order; fn makes each one's edit. Queues the edits as one batch, like
+ * any edit (dry: works them out the same, then queues nothing); an album
+ * fn says to leave alone, or whose edits would break the rules, is
+ * skipped and named (the first FIX_SKIPPED). Replies
+ *   200 {left_alone: [{track, album, albumartist}], changes: [{track,
+ *        album, albumartist, tracks, value}], batch, albums, queued,
+ *        dropped, skipped}
+ * changes: the albums it changes (the first FIX_LISTED), each with how
+ * many tracks and the first track's new value; batch -1 when dry.
  */
 static void run_fix(struct response *res, const char *what, const char *find_sql,
-                    const char *bind, fix_fn fn, const void *ctx)
+                    const char *bind, fix_fn fn, const void *ctx, int dry)
 {
     int lock = lock_for_write(res);
     if (lock < 0)
@@ -2230,12 +2232,15 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
     struct fix_track *tracks = NULL;
     struct edit *edits = NULL;
     long long n = -1, batch = -1, *skipped = NULL;
-    int albums = 0, queued = 0, dropped = 0, nskipped = 0, more = 0;
+    int albums = 0, queued = 0, dropped = 0, nskipped = 0;
+    /* Made before the albums' scratch memory, which is rewound after each. */
+    cJSON *out = cJSON_CreateObject();
+    cJSON *changes = out != NULL ? cJSON_CreateArray() : NULL;
     sqlite3_stmt *find = db_prepare(music_db, find_sql);
     sqlite3_stmt *track = find != NULL ? db_prepare(music_db,
         "SELECT " MUSIC_TAG_COLUMNS " FROM tracks t WHERE t.id = ?") : NULL;
     sqlite3_stmt *pending = track != NULL ? db_prepare(music_db, PENDING_SQL) : NULL;
-    int rc = pending != NULL ? db_exec(music_db, "BEGIN IMMEDIATE") : -1;
+    int rc = pending != NULL && changes != NULL ? db_exec(music_db, "BEGIN IMMEDIATE") : -1;
     long long count = rc == 0 ? single_number("SELECT count(*) FROM tracks", 0) : -1;
     if (count < 0 || (tracks = arena_alloc((size_t)(count + 1) * sizeof *tracks)) == NULL ||
         (edits = arena_alloc((size_t)(count + 1) * sizeof *edits)) == NULL ||
@@ -2248,10 +2253,6 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
                           same_text(tracks[end].albumartist, tracks[i].albumartist);
              end++)
             ;
-        if (albums == FIX_ALBUMS) {
-            more = 1;
-            break;
-        }
         size_t mark = arena_mark();
         long long k = fix_album(&tracks[i], end - i, fn, ctx, track, pending, edits);
         if (k == FIX_LEAVE) {
@@ -2265,10 +2266,28 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
                                           0)) < 0) {
             rc = -1;
         }
-        int before = queued + dropped;
+        int before = queued;
         for (long long e = 0; rc == 0 && k > 0 && e < k; e++)
             rc = queue_one(&edits[e], batch, track, &queued, &dropped);
-        albums += queued + dropped > before;
+        if (rc == 0 && queued > before) {
+            /* Listed: its memory is kept (the reply is in the arena). */
+            if (albums++ < FIX_LISTED) {
+                cJSON *item = cJSON_CreateObject();
+                cJSON *value = cJSON_CreateString(edits[0].stored);
+                if (item == NULL || value == NULL || !cJSON_AddItemToArray(changes, item) ||
+                    cJSON_AddNumberToObject(item, "track", (double)tracks[i].id) == NULL ||
+                    (tracks[i].album != NULL
+                         ? cJSON_AddStringToObject(item, "album", tracks[i].album)
+                         : cJSON_AddNullToObject(item, "album")) == NULL ||
+                    (tracks[i].albumartist != NULL
+                         ? cJSON_AddStringToObject(item, "albumartist", tracks[i].albumartist)
+                         : cJSON_AddNullToObject(item, "albumartist")) == NULL ||
+                    cJSON_AddNumberToObject(item, "tracks", queued - before) == NULL ||
+                    !cJSON_AddItemToObject(item, "value", value))
+                    rc = -1;
+                continue;
+            }
+        }
         arena_rewind(mark);
     }
     if (rc != 0)
@@ -2276,13 +2295,12 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
     sqlite3_finalize(find);
     sqlite3_finalize(track);
     sqlite3_finalize(pending);
-    if (rc == 0)
+    if (rc == 0 && !dry)
         rc = db_exec(music_db, "COMMIT");
-    if (rc != 0 && sqlite3_get_autocommit(music_db) == 0)
+    if ((rc != 0 || dry) && sqlite3_get_autocommit(music_db) == 0)
         db_exec(music_db, "ROLLBACK");
     music_unlock(lock);
 
-    cJSON *out = cJSON_CreateObject();
     cJSON *list = out != NULL ? cJSON_AddArrayToObject(out, "left_alone") : NULL;
     for (int i = 0; list != NULL && i < nskipped && i < FIX_SKIPPED; i++) {
         const struct fix_track *t = &tracks[skipped[i]];
@@ -2295,12 +2313,12 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
                                     : cJSON_AddNullToObject(item, "albumartist")) == NULL)
             list = NULL;
     }
-    if (rc != 0 || list == NULL || cJSON_AddNumberToObject(out, "batch", (double)batch) == NULL ||
+    if (rc != 0 || list == NULL || !cJSON_AddItemToObject(out, "changes", changes) ||
+        cJSON_AddNumberToObject(out, "batch", dry ? -1.0 : (double)batch) == NULL ||
         cJSON_AddNumberToObject(out, "albums", albums) == NULL ||
         cJSON_AddNumberToObject(out, "queued", queued) == NULL ||
         cJSON_AddNumberToObject(out, "dropped", dropped) == NULL ||
-        cJSON_AddNumberToObject(out, "skipped", nskipped) == NULL ||
-        cJSON_AddBoolToObject(out, "more", more) == NULL) {
+        cJSON_AddNumberToObject(out, "skipped", nskipped) == NULL) {
         json_error(res, 500, "internal error");
         return;
     }
@@ -2324,11 +2342,24 @@ static int split_fix(const struct tags *t, const void *ctx, struct edit *e)
     return e->stored != NULL ? 1 : -1;
 }
 
+/* Reads the optional "dry" of a fix's body into *dry (absent: 0). 1, or 0
+ * after replying 400. */
+static int fix_dry(const cJSON *body, struct response *res, int *dry)
+{
+    *dry = 0;
+    const char *err = cJSON_GetObjectItemCaseSensitive(body, "dry") != NULL
+                          ? json_get_bool(body, "dry", dry)
+                          : NULL;
+    if (err != NULL)
+        json_error(res, 400, err);
+    return err == NULL;
+}
+
 /*
- * POST /api/music/fix/split-genres {"delimiter": "," | ";" | ":"}: in the
- * next FIX_ALBUMS albums with a planned genre that holds the delimiter,
- * splits each such genre into several (tags_split_genres()). An album
- * whose genres would then break the rules is left alone. -> run_fix()
+ * POST /api/music/fix/split-genres {"delimiter": "," | ";" | ":", dry?}:
+ * in every album with a planned genre that holds the delimiter, splits
+ * each such genre into several (tags_split_genres()). An album whose
+ * genres would then break the rules is left alone. -> run_fix()
  */
 void music_fix_split(struct request *req, struct response *res)
 {
@@ -2340,11 +2371,14 @@ void music_fix_split(struct request *req, struct response *res)
         json_error(res, 400, "'delimiter' must be one of , ; :");
         return;
     }
+    int dry;
+    if (!fix_dry(body, res, &dry))
+        return;
     run_fix(res, "splitting genres",
             PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE EXISTS"
             " (SELECT 1 FROM pv WHERE pv.track_id = t.id AND pv.field = 'genre'"
             "  AND instr(pv.value, ?1) > 0)" FIX_ORDER,
-            d, split_fix, d);
+            d, split_fix, d, dry);
 }
 
 /* The album artist as the only composer, unless the track is a
@@ -2365,19 +2399,21 @@ static int composer_fix(const struct tags *t, const void *ctx, struct edit *e)
 }
 
 /*
- * POST /api/music/fix/composers {}: in the next FIX_ALBUMS albums with a
- * track without a planned composer, makes the album artist each such
- * track's composer; compilations are not changed, an album without an
- * album artist is left alone. -> run_fix()
+ * POST /api/music/fix/composers {dry?}: in every album with a track without
+ * a planned composer, makes the album artist each such track's composer;
+ * compilations are not changed, an album without an album artist is left
+ * alone. -> run_fix()
  */
 void music_fix_composers(struct request *req, struct response *res)
 {
-    if (json_body(req, res) == NULL)
+    cJSON *body = json_body(req, res);
+    int dry;
+    if (body == NULL || !fix_dry(body, res, &dry))
         return;
     run_fix(res, "composers from album artists",
             PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE NOT EXISTS"
             " (SELECT 1 FROM pv WHERE pv.track_id = t.id AND pv.field = 'composer')" FIX_ORDER,
-            NULL, composer_fix, NULL);
+            NULL, composer_fix, NULL, dry);
 }
 
 /* ---- fixes: stray tags --------------------------------------------------- */
