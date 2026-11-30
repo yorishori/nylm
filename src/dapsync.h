@@ -109,4 +109,16 @@ int dap_apply(int dir, const struct dap_plan *plan, int fat, struct dap_progress
  */
 int dap_sync(void);
 
+/*
+ * The plan for the DAP uuid from its selection (dap_items; plan's arrays
+ * room for DAP_MAX_FILES files and max_texts playlists): each album's and
+ * track's file, each playlist's songs and its M3U8, the recipes' files
+ * (Navidrome's starred albums and songs; count random albums, others each
+ * time; the count newest albums), the pictures of their folders, each
+ * file once. *missing: selected files the library does not have. 0, or
+ * -1 with why in err.
+ */
+int dap_build_plan(const char *uuid, struct dap_plan *plan, size_t max_texts,
+                   long long *missing, char *err, size_t errlen);
+
 #endif

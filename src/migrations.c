@@ -522,6 +522,33 @@ const char *const music_migrations[] = {
     "ALTER TABLE changes ADD COLUMN old TEXT;"
     "ALTER TABLE changes ADD COLUMN run INTEGER;"
     "CREATE INDEX changes_by_run ON changes (run);",
+    /* 17: recipes on a DAP, worked out at each sync: Navidrome's starred
+     * albums and songs, count random albums (others each sync), the count
+     * newest albums. One of each kind a DAP. */
+    "CREATE TABLE dap_items_new ("
+    "    id          INTEGER PRIMARY KEY,"
+    "    uuid        TEXT    NOT NULL CHECK (length(uuid) = 9),"
+    "    kind        TEXT    NOT NULL CHECK (kind IN ('album', 'track', 'playlist',"
+    "                         'starred', 'random', 'newest')),"
+    "    album       TEXT,"
+    "    albumartist TEXT,"
+    "    track_id    INTEGER,"
+    "    playlist    TEXT,"
+    "    name        TEXT,"
+    "    count       INTEGER CHECK (count BETWEEN 1 AND 200),"
+    "    added       INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    CHECK ((kind = 'track') = (track_id IS NOT NULL)),"
+    "    CHECK ((kind = 'playlist') = (playlist IS NOT NULL AND name IS NOT NULL)),"
+    "    CHECK (kind = 'album' OR (album IS NULL AND albumartist IS NULL)),"
+    "    CHECK ((kind IN ('random', 'newest')) = (count IS NOT NULL))"
+    ") STRICT;"
+    "INSERT INTO dap_items_new (id, uuid, kind, album, albumartist, track_id, playlist, name,"
+    "    added)"
+    "  SELECT id, uuid, kind, album, albumartist, track_id, playlist, name, added FROM dap_items;"
+    "DROP TABLE dap_items;"
+    "ALTER TABLE dap_items_new RENAME TO dap_items;"
+    "CREATE UNIQUE INDEX dap_items_once ON dap_items (uuid, kind, coalesce(album, ''),"
+    "    coalesce(albumartist, ''), coalesce(track_id, 0), coalesce(playlist, ''));",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

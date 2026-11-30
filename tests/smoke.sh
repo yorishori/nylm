@@ -2359,7 +2359,7 @@ expect 400 "items bad uuid"    -b "$JAR" "$B$DI?uuid=0a1b-c2d3"
 expect 415 "add needs json"    -b "$JAR" -d "{\"uuid\":\"$DU\",\"track\":$DT}" "$B$DA"
 post "add no uuid"             400 $DA "{\"track\":$DT}"
 post "add nothing"             400 $DA "{\"uuid\":\"$DU\"}"
-expect_body "give one of 'album' (a track of it), 'track' or 'playlist'" "add message"
+expect_body "give one of 'album' (a track of it), 'track', 'playlist' or 'recipe'" "add message"
 post "add two things"          400 $DA "{\"uuid\":\"$DU\",\"track\":$DT,\"album\":$DT}"
 post "add album text"          400 $DA "{\"uuid\":\"$DU\",\"album\":\"Some Album\"}"
 expect_body "'album' must be the id of one of its tracks" "album message"
@@ -2381,7 +2381,7 @@ query "album|track" "what goes on the DAP" \
 expect 200 "items"             -b "$JAR" "$B$DI?uuid=$DU"
 expect_body "\"kind\":\"album\"," "the album is listed"
 expect_body "\"kind\":\"track\"," "the track is listed"
-expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|}}" "the album's tracks and size"
+expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"count\":null}" "the album's tracks and size"
 expect_body "\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|}}" "a track in a selected album counts once"
 DR=/api/music/dap/items/remove
 DID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'track'")
@@ -2390,6 +2390,29 @@ post "remove bad id"           400 $DR '{"id":"x"}'
 post "remove missing"          404 $DR '{"id":999999}'
 post "remove"                  200 $DR "{\"id\":$DID}"
 query "1" "removed" "SELECT count(*) FROM dap_items WHERE uuid = '$DU'"
+# Recipes, worked out at each sync: one of each kind a DAP.
+post "recipe other"            400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"all\"}"
+expect_body "'recipe' must be \\\"starred\\\", \\\"random\\\" or \\\"newest\\\"" "recipe message"
+post "recipe number"           400 $DA "{\"uuid\":\"$DU\",\"recipe\":1}"
+post "recipe and a track"      400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":3,\"track\":$DT}"
+post "random no count"         400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\"}"
+expect_body "'count' must be a whole number of albums from 1 to 200" "count message"
+post "random count 0"          400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":0}"
+post "random count 201"        400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":201}"
+post "random count text"       400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":\"5\"}"
+post "starred with a count"    400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\",\"count\":5}"
+post "starred, no navidrome"   503 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\"}"
+post "random 200"              200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":200}"
+expect_body '{"added":true}' "a recipe added"
+post "random again"            200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":7}"
+expect_body '{"added":false}' "a recipe once: its count changes"
+post "newest"                  200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"newest\",\"count\":1}"
+expect 200 "items with recipes" -b "$JAR" "$B$DI?uuid=$DU"
+expect_body '"kind":"random","album":null,"albumartist":null,"title":null,"artist":null,"playlist":null,"name":null,"track":null,"tracks":0,"size":0,"count":7}' "a recipe listed with its count"
+expect_body '"kind":"newest",' "the other recipe"
+DRID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'newest'")
+post "remove a recipe"         200 $DR "{\"id\":$DRID}"
+sqlite3 "$MDB" "DELETE FROM dap_items WHERE uuid = '$DU' AND kind = 'random'"
 
 # A sync: the password again, a DAP mounted, nothing else running.
 DS=/api/music/dap/sync

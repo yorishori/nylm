@@ -317,7 +317,8 @@ static int two_numbers(const char *sql, const char *uuid, long long *a, long lon
 
 /*
  * GET /api/music/dap/items?uuid=U: what goes on the DAP U, in the order it
- * was added: id, kind ("album", "track", "playlist"), album, albumartist
+ * was added: id, kind ("album", "track", "playlist", or a recipe:
+ * "starred", "random", "newest"; count: a recipe's albums), album, albumartist
  * (an album's, a track's), title and artist (a track's), playlist and name
  * (a playlist's id and name), track (one of the album's tracks, or the
  * track; null if the library no longer has it), tracks and size (the
@@ -340,7 +341,7 @@ void music_dap_items(struct request *req, struct response *res)
         "    ELSE 0 END AS tracks,"
         "  CASE i.kind WHEN 'track' THEN coalesce(t.size, 0) WHEN 'album' THEN (SELECT"
         "    coalesce(sum(a.size), 0) FROM tracks a WHERE a.album IS i.album"
-        "    AND a.albumartist IS i.albumartist) ELSE 0 END AS size"
+        "    AND a.albumartist IS i.albumartist) ELSE 0 END AS size, i.count"
         " FROM dap_items i LEFT JOIN tracks t ON i.kind = 'track' AND t.id = i.track_id"
         " WHERE i.uuid = ? GROUP BY i.id ORDER BY i.id");
     cJSON *obj = cJSON_CreateObject();
@@ -349,7 +350,7 @@ void music_dap_items(struct request *req, struct response *res)
                  ? SQLITE_ROW
                  : SQLITE_ERROR;
     while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
-        cJSON *row = json_row(st, 11);
+        cJSON *row = json_row(st, 12);
         if (row == NULL || !cJSON_AddItemToArray(list, row))
             rc = SQLITE_NOMEM;
     }
@@ -371,12 +372,81 @@ void music_dap_items(struct request *req, struct response *res)
     json_reply(res, 200, obj);
 }
 
+#define RECIPE_MAX 200 /* albums a random or newest recipe takes, at most */
+
+/*
+ * The recipe part of POST /api/music/dap/items/add: {uuid, recipe:
+ * "starred" | "random" | "newest", count (random and newest: 1 to
+ * RECIPE_MAX albums)}. A DAP has one of each: adding it again sets its
+ * count. Worked out at each sync. -> 200 {added: false when it was there}
+ */
+static void add_recipe(cJSON *body, const char *uuid, struct response *res)
+{
+    const char *recipe = NULL;
+    if (json_get_string(body, "recipe", 1, 16, &recipe) != NULL ||
+        (strcmp(recipe, "starred") != 0 && strcmp(recipe, "random") != 0 &&
+         strcmp(recipe, "newest") != 0)) {
+        json_error(res, 400, "'recipe' must be \"starred\", \"random\" or \"newest\"");
+        return;
+    }
+    int counted = recipe[0] != 's';
+    long count = 0;
+    if (counted ? json_get_int(body, "count", 1, RECIPE_MAX, &count) != NULL
+                : cJSON_GetObjectItemCaseSensitive(body, "count") != NULL) {
+        json_error(res, 400, counted ? "'count' must be a whole number of albums from 1 to 200"
+                                     : "the starred recipe takes no 'count'");
+        return;
+    }
+    if (!counted && navidrome_url() == NULL) {
+        json_error(res, 503, "Navidrome is not set up: set NYLM_NAVIDROME in /etc/nylm.conf");
+        return;
+    }
+    long long items = 0, found = 0;
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT (SELECT count(*) FROM dap_items WHERE uuid = ?1),"
+        " (SELECT count(*) FROM dap_items WHERE uuid = ?1 AND kind = ?2)");
+    int ok = st != NULL && sqlite3_bind_text(st, 1, uuid, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_bind_text(st, 2, recipe, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_ROW;
+    if (ok) {
+        items = sqlite3_column_int64(st, 0);
+        found = sqlite3_column_int64(st, 1);
+    } else {
+        db_log_error(music_db, "dap: count the recipes");
+    }
+    sqlite3_finalize(st);
+    if (!ok) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (!found && items >= MAX_ITEMS) {
+        json_error(res, 409, "a DAP has at most 2000 albums, tracks and playlists: remove some");
+        return;
+    }
+    st = db_prepare(music_db, found
+        ? "UPDATE dap_items SET count = ?3 WHERE uuid = ?1 AND kind = ?2"
+        : "INSERT INTO dap_items (uuid, kind, count) VALUES (?1, ?2, ?3)");
+    ok = st != NULL && sqlite3_bind_text(st, 1, uuid, -1, SQLITE_STATIC) == SQLITE_OK &&
+         sqlite3_bind_text(st, 2, recipe, -1, SQLITE_STATIC) == SQLITE_OK &&
+         (counted ? sqlite3_bind_int64(st, 3, count) : sqlite3_bind_null(st, 3)) == SQLITE_OK &&
+         sqlite3_step(st) == SQLITE_DONE;
+    if (st != NULL && !ok)
+        db_log_error(music_db, "dap: add a recipe");
+    sqlite3_finalize(st);
+    cJSON *out = ok ? cJSON_CreateObject() : NULL;
+    if (out == NULL || cJSON_AddBoolToObject(out, "added", !found) == NULL) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
 /*
  * POST /api/music/dap/items/add {uuid, album: TRACK} (the album of that
  * track, by its album and album artist in the files) | {uuid, track:
- * TRACK} | {uuid, playlist: ID, name} (a Navidrome playlist): adds it to
- * what goes on the DAP uuid (at most 2000). -> 200 {added: false when it
- * was there already}
+ * TRACK} | {uuid, playlist: ID, name} (a Navidrome playlist) | a recipe
+ * (add_recipe()): adds it to what goes on the DAP uuid (at most 2000).
+ * -> 200 {added: false when it was there already}
  */
 void music_dap_item_add(struct request *req, struct response *res)
 {
@@ -384,11 +454,23 @@ void music_dap_item_add(struct request *req, struct response *res)
     const char *uuid = body != NULL ? read_uuid(body, res) : NULL;
     if (uuid == NULL)
         return;
+    if (cJSON_GetObjectItemCaseSensitive(body, "recipe") != NULL) {
+        if (cJSON_GetObjectItemCaseSensitive(body, "album") != NULL ||
+            cJSON_GetObjectItemCaseSensitive(body, "track") != NULL ||
+            cJSON_GetObjectItemCaseSensitive(body, "playlist") != NULL) {
+            json_error(res, 400, "give one of 'album' (a track of it), 'track', 'playlist' or "
+                                 "'recipe'");
+            return;
+        }
+        add_recipe(body, uuid, res);
+        return;
+    }
     int is_album = cJSON_GetObjectItemCaseSensitive(body, "album") != NULL;
     int is_track = cJSON_GetObjectItemCaseSensitive(body, "track") != NULL;
     int is_playlist = cJSON_GetObjectItemCaseSensitive(body, "playlist") != NULL;
     if (is_album + is_track + is_playlist != 1) {
-        json_error(res, 400, "give one of 'album' (a track of it), 'track' or 'playlist'");
+        json_error(res, 400, "give one of 'album' (a track of it), 'track', 'playlist' or "
+                             "'recipe'");
         return;
     }
     long id = 0;
@@ -462,7 +544,7 @@ void music_dap_item_add(struct request *req, struct response *res)
 }
 
 /* POST /api/music/dap/items/remove {id}: takes it off what goes on its
- * DAP (the next sync deletes its files there). -> 200 */
+ * DAP (the next sync deletes its files there; a recipe too). -> 200 */
 void music_dap_item_remove(struct request *req, struct response *res)
 {
     cJSON *body = json_body(req, res);

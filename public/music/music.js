@@ -388,10 +388,13 @@ function selectedItem(it) {
       handleError(err);
     }
   } }, "Remove");
-  const kind = { album: "Album", track: "Track", playlist: "Playlist" }[it.kind];
-  const gone = it.kind !== "playlist" && it.track == null;
-  const title = it.kind === "playlist" ? it.name : it.kind === "album" ? it.album : it.title;
-  const facts = it.kind === "playlist" ? "From Navidrome: its songs that the library has"
+  const recipe = RECIPES[it.kind];
+  const kind = recipe ? "Recipe" : { album: "Album", track: "Track", playlist: "Playlist" }[it.kind];
+  const gone = !recipe && it.kind !== "playlist" && it.track == null;
+  const title = recipe ? recipe.title(it.count)
+              : it.kind === "playlist" ? it.name : it.kind === "album" ? it.album : it.title;
+  const facts = recipe ? recipe.about
+    : it.kind === "playlist" ? "From Navidrome: its songs that the library has"
     : [it.kind === "track" ? it.artist : it.albumartist,
        it.kind === "album" && !gone ? plural(it.tracks, "track", "tracks") : null,
        !gone ? showSize(it.size) : null].filter(Boolean).join(" · ");
@@ -401,14 +404,67 @@ function selectedItem(it) {
     facts ? el("p", { class: "muted" }, facts) : null,
     gone ? el("p", { class: "differs-text" }, "No longer in the library: nothing of it is copied") : null,
     el("div", { class: "actions" },
-      !gone && it.kind !== "playlist" ? navButton("Open album", `#/album/${it.track}`) : null,
+      !gone && !recipe && it.kind !== "playlist"
+        ? navButton("Open album", `#/library/album/${it.track}`) : null,
       remove));
+}
+
+/* The recipes: worked out from the library (and Navidrome) at each sync. */
+const RECIPES = {
+  starred: { title: () => "Starred in Navidrome",
+             about: "The albums and songs starred in Navidrome when it syncs" },
+  random: { title: (n) => `${plural(n, "random album", "random albums")}`,
+            about: "Others each sync: something to discover" },
+  newest: { title: (n) => `The ${plural(n, "newest album", "newest albums")}`,
+            about: "By when nylm first saw them" },
+};
+const RECIPE_DEFAULT = 10; /* albums a new random or newest recipe takes */
+
+/*
+ * The recipes of the DAP uuid: each on or off, random and newest with how
+ * many albums (setting it again changes it). items: what is on the DAP.
+ */
+function recipeSection(uuid, items, navidrome) {
+  const row = (kind, counted) => {
+    const on = items.find((it) => it.kind === kind);
+    const r = RECIPES[kind];
+    const count = counted ? el("input", { type: "number", min: "1", max: "200", step: "1",
+                                          inputmode: "numeric", value: on ? on.count : RECIPE_DEFAULT,
+                                          "aria-label": `${r.title(2)}: how many` })
+                          : null;
+    const set = el("button", { class: "btn go", type: "button" },
+                   on ? (counted ? "Change" : "On") : "Add");
+    set.disabled = Boolean(on) && !counted;
+    set.addEventListener("click", () => {
+      const n = counted ? Number(count.value) : 0;
+      if (counted && !(Number.isInteger(n) && n >= 1 && n <= 200)) {
+        setStatus("A whole number of albums from 1 to 200.", true);
+        return;
+      }
+      addItem(set, uuid, counted ? { recipe: kind, count: n } : { recipe: kind },
+              counted ? r.title(n) : r.title());
+    });
+    return el("li", { class: "recipe" },
+      el("div", { class: "recipe-text" },
+        el("strong", {}, counted ? r.title(2).replace(/^(The )?2 /, "$1") : r.title()),
+        el("span", { class: "muted small" }, r.about)),
+      el("div", { class: "actions" }, count, set));
+  };
+  return el("section", { class: "section" },
+    el("header", {}, el("h2", {}, "Recipes"),
+      el("p", { class: "muted small" }, "Worked out at each sync, so the DAP follows the " +
+                                        "library. Remove one from the list above.")),
+    el("ul", { class: "recipes" },
+      navidrome ? row("starred", false) : null,
+      row("random", true),
+      row("newest", true)));
 }
 
 /* What can be added: library albums by search, and with Navidrome its
  * starred albums and songs and its playlists. */
 async function addSection(uuid, items, navidrome) {
-  const have = new Set(items.map((it) => it.kind === "album" ? `a${it.album}\u0000${it.albumartist}`
+  const have = new Set(items.filter((it) => !RECIPES[it.kind]).map((it) => it.kind === "album"
+                                     ? `a${it.album}\u0000${it.albumartist}`
                                      : it.kind === "track" ? `t${it.track}` : `p${it.playlist}`));
   const [albums, nd] = await Promise.all([
     api("GET", "/api/music/albums"),
@@ -557,7 +613,7 @@ async function dapPage() {
                 (playlistsOn ? `, and the songs of ${plural(playlistsOn, "playlist", "playlists")}` : "") +
                 (m.free != null ? `; the DAP has ${showSize(m.free)} free.` : ".")),
     sel.items.length ? el("ul", { class: "list cols" }, sel.items.map(selectedItem))
-                     : el("p", { class: "empty" }, "Nothing yet: add albums, songs or playlists below. " +
+                     : el("p", { class: "empty" }, "Nothing yet: add recipes, albums, songs or playlists below. " +
                                                    "A sync with nothing chosen empties the Music folder."),
     el("div", { class: "actions" },
       el("button", { class: "btn go", type: "button", disabled: dap.syncing || Boolean(o.busy),
@@ -566,6 +622,7 @@ async function dapPage() {
     sync) : null;
 
   return shell("dap", o, state, selection,
+    m ? recipeSection(m.uuid, sel.items, o.navidrome) : null,
     m ? await addSection(m.uuid, sel.items, o.navidrome) : null,
     syncs,
     el("section", { class: "section" },

@@ -13,3 +13,17 @@
   justify-content: space-between;
   gap: 0.25rem 1rem;
 }
+
+/* The DAP's recipes: one a row, its number and button at the end. */
+.recipes { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.recipe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.recipe-text { display: grid; gap: 0.1rem; }
+.recipe input[type="number"] { width: 5rem; }

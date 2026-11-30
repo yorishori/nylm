@@ -567,7 +567,10 @@ What goes on a DAP (`dap_items`, by its UUID): albums (by album and album
 artist), tracks and Navidrome playlists, added on the DAP tab from the
 library's albums or Navidrome's starred albums and songs and playlists
 (`GET /api/music/dap/items?uuid=`, `POST .../items/add`,
-`.../items/remove`). Sync (`POST /api/music/dap/sync`, the password
+`.../items/remove`), and recipes, worked out at each sync (`{recipe,
+count}`, one of each a DAP): `starred` (Navidrome's starred albums and
+songs then), `random` (count albums, others each sync) and `newest` (the
+count albums nylm saw last), count 1 to 200. Sync (`POST /api/music/dap/sync`, the password
 again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):

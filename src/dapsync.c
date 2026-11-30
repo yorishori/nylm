@@ -744,20 +744,81 @@ static int add_playlist(struct builder *b, sqlite3_stmt *known, const char *id,
 }
 
 /*
+ * Adds what is starred in Navidrome: each starred album (the library's
+ * album with that name and album artist, through album) and each starred
+ * song the library has. 0, or -1 with why in err (Navidrome does not
+ * answer: nothing must change).
+ */
+static int add_starred(struct builder *b, sqlite3_stmt *album, sqlite3_stmt *known, char *err,
+                       size_t errlen)
+{
+    char why[512];
+    cJSON *r = navidrome_call("getStarred2", "", NULL, NULL, NULL, why, sizeof why);
+    if (r == NULL) {
+        snprintf(err, errlen, "starred: %s", why);
+        return -1;
+    }
+    const cJSON *starred = cJSON_GetObjectItemCaseSensitive(r, "starred2");
+    const cJSON *a;
+    cJSON_ArrayForEach(a, cJSON_GetObjectItemCaseSensitive(starred, "album")) {
+        const char *name = text_of(a, "name"), *artist = text_of(a, "artist");
+        size_t files = b->plan->nfiles;
+        int rc = name != NULL && artist != NULL &&
+                         sqlite3_bind_text(album, 1, name, -1, SQLITE_STATIC) == SQLITE_OK &&
+                         sqlite3_bind_text(album, 2, artist, -1, SQLITE_STATIC) == SQLITE_OK
+                     ? add_rows(b, album, err, errlen)
+                     : 0;
+        sqlite3_reset(album);
+        if (rc != 0)
+            return -1;
+        if (b->plan->nfiles == files)
+            b->missing++; /* an album the library does not have */
+    }
+    const cJSON *s;
+    cJSON_ArrayForEach(s, cJSON_GetObjectItemCaseSensitive(starred, "song")) {
+        const char *path = text_of(s, "path");
+        char local[TAGS_MAX_PATH];
+        int rc = path != NULL && navidrome_local_path(navidrome_music(), music_root(), path,
+                                                      local, sizeof local) == 0
+                     ? sqlite3_bind_text(known, 1, local, -1, SQLITE_STATIC)
+                     : SQLITE_MISUSE;
+        rc = rc == SQLITE_OK ? sqlite3_step(known) : rc;
+        sqlite3_reset(known);
+        if (rc != SQLITE_ROW)
+            b->missing++;
+        else if (add_file(b, local, err, errlen) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* The files of count albums, random ones (others each time) or the
+ * newest (by their newest track's first scan). */
+#define RECIPE_ALBUMS(order)                                                          \
+    "SELECT t.path FROM tracks t JOIN (SELECT album, albumartist FROM tracks"         \
+    " GROUP BY album, albumartist ORDER BY " order " LIMIT ?) a"                       \
+    " ON t.album IS a.album AND t.albumartist IS a.albumartist ORDER BY t.path"
+
+/*
  * The plan for the DAP uuid from its selection (dap_items): each album's
- * and track's file, each playlist's songs and its M3U8, the pictures of
- * their folders. 0, or -1 with why in err.
+ * and track's file, each playlist's songs and its M3U8, the recipes'
+ * files (starred, random, newest), the pictures of their folders. 0, or
+ * -1 with why in err.
  */
 static int build_plan(const char *uuid, struct builder *b, char *err, size_t errlen)
 {
     sqlite3_stmt *items = db_prepare(music_db,
-        "SELECT kind, album, albumartist, track_id, playlist, name FROM dap_items"
+        "SELECT kind, album, albumartist, track_id, playlist, name, count FROM dap_items"
         " WHERE uuid = ? ORDER BY id");
     sqlite3_stmt *album = db_prepare(music_db,
         "SELECT path FROM tracks WHERE album IS ? AND albumartist IS ? ORDER BY path");
     sqlite3_stmt *track = db_prepare(music_db, "SELECT path FROM tracks WHERE id = ?");
     sqlite3_stmt *known = db_prepare(music_db, "SELECT 1 FROM tracks WHERE path = ?");
+    sqlite3_stmt *random = db_prepare(music_db, RECIPE_ALBUMS("random()"));
+    sqlite3_stmt *newest = db_prepare(music_db,
+        RECIPE_ALBUMS("max(added) DESC, album, albumartist"));
     int rc = items != NULL && album != NULL && track != NULL && known != NULL &&
+                     random != NULL && newest != NULL &&
                      sqlite3_bind_text(items, 1, uuid, -1, SQLITE_STATIC) == SQLITE_OK
                  ? 0
                  : -1;
@@ -781,9 +842,18 @@ static int build_plan(const char *uuid, struct builder *b, char *err, size_t err
             if (rc == 0 && b->plan->nfiles == files && b->missing == before)
                 b->missing++; /* no longer in the library */
             sqlite3_reset(track);
+        } else if (strcmp(kind, "random") == 0 || strcmp(kind, "newest") == 0) {
+            sqlite3_stmt *st = kind[0] == 'r' ? random : newest;
+            rc = sqlite3_bind_int64(st, 1, sqlite3_column_int64(items, 6)) == SQLITE_OK
+                     ? add_rows(b, st, err, errlen)
+                     : -1;
+            sqlite3_reset(st);
         } else if (navidrome_url() == NULL) {
-            snprintf(err, errlen, "the selection has a playlist, but Navidrome is not set up");
+            snprintf(err, errlen, "the selection has a playlist or starred music, but Navidrome "
+                                  "is not set up");
             rc = -1;
+        } else if (strcmp(kind, "starred") == 0) {
+            rc = add_starred(b, album, known, err, errlen);
         } else {
             rc = add_playlist(b, known, (const char *)sqlite3_column_text(items, 4),
                               (const char *)sqlite3_column_text(items, 5), err, errlen);
@@ -798,7 +868,18 @@ static int build_plan(const char *uuid, struct builder *b, char *err, size_t err
     sqlite3_finalize(album);
     sqlite3_finalize(track);
     sqlite3_finalize(known);
+    sqlite3_finalize(random);
+    sqlite3_finalize(newest);
     return rc == 0 ? add_pictures(b, err, errlen) : -1;
+}
+
+int dap_build_plan(const char *uuid, struct dap_plan *plan, size_t max_texts,
+                   long long *missing, char *err, size_t errlen)
+{
+    struct builder b = { plan, max_texts, 0 };
+    int rc = build_plan(uuid, &b, err, errlen);
+    *missing = b.missing;
+    return rc;
 }
 
 /* ---- the service ------------------------------------------------------------ */
@@ -927,13 +1008,14 @@ static int run_sync(long long id, const char *uuid)
     int dir = open_dap(uuid, &fat, err, sizeof err);
     struct dap_plan plan = { arena_alloc(DAP_MAX_FILES * sizeof *plan.files), 0,
                              arena_alloc(DAP_MAX_FILES * sizeof *plan.texts), 0 };
-    struct builder b = { &plan, DAP_MAX_FILES, 0 };
+    long long missing = 0;
     if (dir >= 0 && (plan.files == NULL || plan.texts == NULL)) {
         snprintf(err, sizeof err, "out of memory");
         close(dir);
         dir = -1;
     }
-    if (dir >= 0 && build_plan(uuid, &b, err, sizeof err) != 0) {
+    if (dir >= 0 &&
+        dap_build_plan(uuid, &plan, DAP_MAX_FILES, &missing, err, sizeof err) != 0) {
         size_t len = strlen(err);
         snprintf(err + len, sizeof err - len, ": nothing on the DAP was changed");
         close(dir);
@@ -948,12 +1030,12 @@ static int run_sync(long long id, const char *uuid)
                                             " WHERE id = ?");
     if (st == NULL ||
         sqlite3_bind_int64(st, 1, (long long)(plan.nfiles + plan.ntexts)) != SQLITE_OK ||
-        sqlite3_bind_int64(st, 2, b.missing) != SQLITE_OK ||
+        sqlite3_bind_int64(st, 2, missing) != SQLITE_OK ||
         sqlite3_bind_int64(st, 3, id) != SQLITE_OK || sqlite3_step(st) != SQLITE_DONE)
         db_log_error(music_db, "dap: plan");
     sqlite3_finalize(st);
     printf("dap: sync %lld: %zu files and %zu playlists for %s; %lld selected files are not "
-           "in the library\n", id, plan.nfiles, plan.ntexts, uuid, b.missing);
+           "in the library\n", id, plan.nfiles, plan.ntexts, uuid, missing);
     fflush(stdout);
 
     struct run r = { id, now_seconds(), "" };
