@@ -1,7 +1,6 @@
 #include "notes.h"
 
 #include <stdio.h>
-#include <string.h>
 
 #include <openssl/rand.h>
 
@@ -27,23 +26,5 @@ int notes_new_id(char out[NOTES_ID_LEN + 1])
         out[2 * i + 1] = hex[bytes[i] & 0xf];
     }
     out[NOTES_ID_LEN] = '\0';
-    return 0;
-}
-
-int notes_suffix_name(const char *name, int n, char out[NOTES_TAG_MAX + 1])
-{
-    if (n < 2 || n > 99)
-        return -1;
-    char suffix[4];
-    int slen = snprintf(suffix, sizeof suffix, " %d", n);
-    size_t keep = strlen(name);
-    if (keep > NOTES_TAG_MAX - (size_t)slen) {
-        keep = NOTES_TAG_MAX - (size_t)slen;
-        /* Never cut a character in two: back off its continuation bytes. */
-        while (keep > 0 && ((unsigned char)name[keep] & 0xc0) == 0x80)
-            keep--;
-    }
-    memcpy(out, name, keep);
-    memcpy(out + keep, suffix, (size_t)slen + 1);
     return 0;
 }

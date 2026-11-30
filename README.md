@@ -53,7 +53,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/router.c`    | route table: method, path, handler, login required       |
 | `src/api_*.c`     | handlers, one file per feature                           |
 | `src/care.c`      | plant care dates: when a care rule is next due           |
-| `src/notes.c`     | the notes app's ids, and names for clashing tags         |
+| `src/notes.c`     | the notes app's ids                                      |
 | `src/music.c`     | music folder, lock, `nylm music-scan` and `music-write`  |
 | `src/move.c`      | the naming rule, `nylm music-move`                       |
 | `src/dupes.c`     | when two names are the same, for the duplicates          |
@@ -196,14 +196,13 @@ Quick reminders and notes (`src/api_notes.c`, `public/notes/`). Reminders
 are one line each (200 bytes), added and ticked off. Notes have no title,
 up to 20000 bytes of text with a little Markdown (`#` headings, `**bold**`,
 `*italic*`, `` `code` ``, lists, `- [ ]` tasks ticked in place, `>`
-quotes, ```` ``` ```` code blocks; never HTML), and up to 20 tags. Tags
-have a name and a colour from the palette. The app is the list (search,
-tags, the reminders, then the notes, newest first, each its first line as
-a title) and a note beside it on a wide screen, or on its own on a phone:
-read, its tasks ticked in place, Edit, Delete. Ticking a reminder off has
-Undo (it adds it again, as a new one). Edit tags (`#/tags`) renames,
-recolours, deletes and adds tags. The look follows the device: paper by
-day, ink when it is dark.
+quotes, ```` ``` ```` code blocks; never HTML). The app is the list
+(search, the reminders, then the notes, newest first, each its first line
+as a title) and a note beside it on a wide screen, or on its own on a
+phone: read, its tasks ticked in place, Edit, Delete. Ticking a reminder
+off has Undo (it adds it again, as a new one). The look follows the
+device: paper by day, ink when it is dark. (Notes had tags until notes
+migration 2 removed them.)
 
 Each device keeps everything in the browser (IndexedDB) and works on that,
 with or without the server; logging out clears it. One call,
@@ -211,8 +210,7 @@ with or without the server; logging out clears it. One call,
 and brings back every row changed since the device's last sync, 100 at a
 time. Ids are made by the device (32 hex characters) and every row has a
 rev, the value of one counter when it last changed. When two devices
-changed the same thing: a removed reminder stays removed; a tag's latest
-change wins, and a name another tag has gets a number ("work 2"); a note
+changed the same thing: a removed reminder stays removed; a note
 edited from an older rev keeps the server's note and comes back as a new
 note next to it (nothing is lost), and removing such a note does nothing.
 A change sent twice changes nothing. Removed rows stay, emptied, so other

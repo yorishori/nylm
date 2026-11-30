@@ -640,6 +640,10 @@ const char *const notes_migrations[] = {
     ") STRICT, WITHOUT ROWID;"
     "CREATE UNIQUE INDEX tags_by_name ON tags (name COLLATE NOCASE) WHERE deleted = 0;"
     "CREATE INDEX tags_by_rev ON tags (rev);",
+    /* 2: no more tags (approved 2026-12-01): their table goes, and the
+     * notes keep their text without them. */
+    "DROP TABLE tags;"
+    "ALTER TABLE notes DROP COLUMN tags;",
 };
 
 const int notes_migration_count = sizeof notes_migrations / sizeof notes_migrations[0];
