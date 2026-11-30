@@ -31,6 +31,44 @@
 }
 .tool:hover { border-color: var(--muted); }
 
+/* A finder (Albums, Names): a search, chips to filter and order. */
+.finder { display: grid; gap: 0.6rem; margin-bottom: 0.75rem; }
+.finder > input[type="search"] { max-width: 36rem; }
+.finder-order { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.pick-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.pick-chip {
+  padding: 0.2rem 0.7rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.88rem;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  cursor: pointer;
+}
+.pick-chip:hover { color: var(--text); }
+.pick-chip[aria-pressed="true"] { background: var(--text); color: var(--surface); box-shadow: none; }
+.pick-chip .count { opacity: 0.7; }
+
+/* Names: a row each, its buttons at the end; its albums open under it. */
+.name-list { list-style: none; margin: 0.4rem 0 0; padding: 0; border-top: 1px solid var(--line); }
+.name-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.4rem 1rem;
+  align-items: center;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.name-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.75rem; min-width: 0; }
+.name-text > strong { overflow-wrap: anywhere; }
+.name-row .actions { gap: 0.35rem; }
+.name-more { grid-column: 1 / -1; padding: 0.25rem 0 0.4rem; }
+@media (max-width: 40rem) {
+  .name-row { grid-template-columns: 1fr; }
+}
+
 /* Duplicates: a chip per list, with its count; an empty one dimmed. */
 .dupe-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .dupe-chip {
@@ -158,6 +196,8 @@
   margin-bottom: 1.5rem;
 }
 .album-body h3 { margin-bottom: 0.5rem; }
+/* A wide table scrolls inside its column, never widens the page. */
+.album-body > * { min-width: 0; }
 .album-body h3 .count { color: var(--muted); font-weight: 500; }
 
 /* The album's tags: label, value, Copy and Paste. */
@@ -202,7 +242,17 @@
 @media (max-width: 40rem) {
   .album-top { grid-template-columns: 6rem 1fr; gap: 0.9rem; }
   .album-title h2 { font-size: 1.25rem; }
-  .fields th { width: 6rem; }
+  /* The album's tags: the label above its value. */
+  .fields, .fields tbody { display: block; }
+  .fields tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.15rem 0.4rem;
+    padding: 0.3rem 0;
+  }
+  .fields th { grid-column: 1 / -1; width: auto; padding: 0; }
+  .fields td, .fields td.copy { padding: 0; width: auto; }
+  .fields td[colspan] { grid-column: 1 / -1; }
   /* The save bar stays in reach at the bottom of the screen. */
   .save-bar:not(.busy) {
     position: sticky;
@@ -217,14 +267,6 @@
 /* ---- filters ------------------------------------------------------------- */
 
 .filters { margin-bottom: 0.5rem; }
-.filter-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
-  gap: 0.5rem;
-}
-.filter-field { display: grid; gap: 0.2rem; align-content: start; }
-.filter-field .switch { font-size: 0.8rem; color: var(--muted); }
-.filter-switches { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
 
 /* ---- the switch ---------------------------------------------------------- */
 
@@ -313,8 +355,6 @@ td.bad .cell, td.bad .cell-input, td.bad .switch .track, .mark.bad {
 }
 .missing-art { color: var(--rose); }
 
-/* The tracks count, which opens the album. */
-.count-btn { min-width: 3rem; justify-content: center; }
 
 /* What the colours mean. */
 .legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
@@ -436,7 +476,7 @@ td.col-cover.edited.differs .thumb { box-shadow: 0 0 0 2px var(--lavender), 0 0 
 .fold-list > .history { border-top: 1px solid var(--edge); padding-top: 0.5rem; }
 /* A name's albums (names tab): a button each, wrapping. */
 .name-albums { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.name-albums .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.name-albums .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; font-size: 0.85rem; }
 .rules { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.3rem; }
 
 @media (max-width: 21rem) {

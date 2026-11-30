@@ -8,7 +8,7 @@
  *   #/album/ID     the album of track ID: its shared tags, its tracks, its
  *                  pictures, Save to files (this album only), every tag of
  *                  every track under "Every tag"
- *   #/albums       every album in an editable table with filters
+ *   #/albums       every album, to find one: search, a filter, an order
  *   #/changes      every unsaved change by album and track: search them,
  *                  discard them, write them all
  *   #/tools        the tools below:
@@ -16,12 +16,12 @@
  *                  its tracks and albums: rename one, remove a genre or
  *                  composer, open its albums
  *   #/duplicates   possible duplicate tracks, albums and names
- *   #/fixes        changes made for a few albums at a time: split genres,
- *                  composers from the album artist, album ids and genres
- *                  from MusicBrainz
+ *   #/fixes        changes for every album that needs them (a preview
+ *                  first): split genres, composers from the album artist;
+ *                  album ids and genres from MusicBrainz
  *   #/files        where the move service puts each file, and starting it
- *   #/info         library counts, genres and years charts, the rules,
- *                  the written changes
+ *   #/history      every save, by save, album and track, with Undo
+ *   #/stats        library counts, genres and years charts, the rules
  *
  * The server never touches the files: it keeps a cache of their tags and a
  * queue of changes. Every edit is queued as soon as it is made; an album's
@@ -221,7 +221,8 @@ const TOOLS = [
   ["duplicates", "Duplicates", "Tracks, albums and names that may be the same."],
   ["fixes", "Fixes", "Changes for many albums at once, and MusicBrainz."],
   ["files", "Files", "Where each file goes, and moving them: a job of its own."],
-  ["info", "Info", "Counts, charts, the rules, and what was written."],
+  ["history", "History", "Every save, what it changed, and Undo."],
+  ["stats", "Stats", "Counts, genres and years, and the rules."],
 ];
 
 function shell(active, overview, ...content) {
@@ -302,7 +303,7 @@ function watchBusy(o, node, text) {
         text.textContent = busyText(now);
         setTimeout(poll, POLL_MS);
       } else {
-        setStatus(o.busy === "write" ? "Writing finished: see the results in Info"
+        setStatus(o.busy === "write" ? "Writing finished: see the results in History"
                   : o.busy === "move" ? "Moving finished: see the results below"
                   : "Scan finished");
         refresh();
@@ -760,108 +761,6 @@ function refocus(container, key) {
 
 /* ---- albums -------------------------------------------------------------- */
 
-/* The albums table's filters; kept while the page is drawn again. */
-const filters = { q: "", album: "", albumartist: "", date: "", composer: "", genre: "",
-                  invalid: false, missing: false, artists: false, noArt: false,
-                  mixedArt: false, mixedGenres: false, invalidGenres: false,
-                  none: { album: false, albumartist: false, date: false, composer: false,
-                          genre: false } };
-/* The fields with a text filter and a "no value" switch. */
-const FILTER_FIELDS = ["album", "albumartist", "date", "composer", "genre"];
-
-/* Composers in the albums table: the first, and how many more. */
-function composerSummary(v) {
-  if (!v || !v.length) return "—";
-  return v.length > 1 ? `${v[0]} +${v.length - 1}` : v[0];
-}
-
-function albumText(a, f) {
-  return showValue(f, a[f]).toLowerCase();
-}
-
-function albumMatches(a) {
-  const q = filters.q.trim().toLowerCase();
-  if (q && !ALBUM_COLUMNS.some((f) => albumText(a, f).includes(q))) return false;
-  for (const f of FILTER_FIELDS) {
-    const v = filters[f].trim().toLowerCase();
-    if (v && !albumText(a, f).includes(v)) return false;
-    if (filters.none[f] && !a.empty.includes(f)) return false;
-  }
-  return !(filters.invalid && !a.invalid.length) && !(filters.missing && !a.missing.length) &&
-         !(filters.artists && !a.several_artists) && !(filters.noArt && !a.no_art) &&
-         !(filters.mixedArt && !a.mixed_art) &&
-         !(filters.mixedGenres && !a.mixed.includes("genre")) &&
-         !(filters.invalidGenres && !a.invalid.includes("genre"));
-}
-
-/* One album as a table row, editable unless readOnly. */
-function albumRow(a, readOnly) {
-  const tr = el("tr", { class: a.changed.length ? "pending" : "" });
-  const save = (f) => async (value) => {
-    await queue({ album: a.track, set: { [f]: value } });
-    const [row] = await api("GET", `/api/music/albums?track=${a.track}`);
-    Object.assign(a, row);
-    const next = albumRow(a, readOnly);
-    tr.replaceWith(next);
-    refocus(next, `${a.track}:${f}`);
-  };
-  const coverMarks = [a.changed.includes(COVER_FIELD) ? "edited" : "",
-                      a.mixed_art ? "differs" : ""].filter(Boolean);
-  tr.append(
-    el("td", { class: ["col-cover", ...coverMarks].join(" ") },
-      a.cover ? thumbImage(a.cover, "", "thumb")
-              : el("span", { class: "thumb no-art", title: "No picture" }, "none")),
-    ...ALBUM_COLUMNS.map((f) => editCell({
-      field: f,
-      value: a[f],
-      mixed: a.mixed.includes(f),
-      marks: [a.changed.includes(f) ? "edited" : "",
-              a.missing.includes(f) || a.invalid.includes(f) ? "bad" : ""].filter(Boolean),
-      key: `${a.track}:${f}`,
-      disabled: readOnly,
-      save: save(f),
-      summary: f === "composer" ? composerSummary : null,
-    })),
-    el("td", { class: "col-tracks" },
-      navButton(String(a.tracks), `#/album/${a.track}`, "count-btn")));
-  tr.lastChild.firstChild.setAttribute("aria-label", `${plural(a.tracks, "track", "tracks")}: open the album`);
-  return tr;
-}
-
-function filterBar(show) {
-  const text = (key, label) => {
-    const input = el("input", { type: "search", value: filters[key], "aria-label": label,
-                                placeholder: label });
-    input.addEventListener("input", () => {
-      filters[key] = input.value;
-      show();
-    });
-    return input;
-  };
-  const toggle = (set, key, label) => switchButton({ label, on: set[key], showLabel: true,
-                                                     onToggle: (on) => {
-                                                       set[key] = on;
-                                                       show();
-                                                       return true;
-                                                     } });
-  const LABELS = { album: "Album", albumartist: "Album artist", date: "Date",
-                   composer: "Composer", genre: "Genre" };
-  return el("div", { class: "filters stack" },
-    text("q", "Search every column"),
-    el("div", { class: "filter-fields" },
-      FILTER_FIELDS.map((f) => el("div", { class: "filter-field" },
-        text(f, LABELS[f]),
-        toggle(filters.none, f, `No ${LABELS[f].toLowerCase()}`)))),
-    el("div", { class: "filter-switches" },
-      toggle(filters, "invalid", "Invalid tags"),
-      toggle(filters, "missing", "Missing tags"),
-      toggle(filters, "invalidGenres", "Invalid genres"),
-      toggle(filters, "mixedGenres", "Genres differ between tracks"),
-      toggle(filters, "artists", "Several artists, not a compilation"),
-      toggle(filters, "noArt", "Tracks without art"),
-      toggle(filters, "mixedArt", "Art differs between tracks")));
-}
-
 function legend() {
   return el("p", { class: "legend hint" },
     el("span", { class: "mark edited" }, "Changed, not written yet"),
@@ -870,49 +769,91 @@ function legend() {
     " Changes are kept as you edit; save them from the album or Unsaved.");
 }
 
+/* The albums list: what it shows; kept while the page is drawn again. */
+const finder = { q: "", only: "all", order: "name" };
+/* The list's filters: [key, label, test(album row, its issues)]. */
+const FINDER_FILTERS = [
+  ["all", "All", () => true],
+  ["work", "Needs work", (a, issues) => issues.some((i) => i.tone === "bad")],
+  ["unsaved", "Not saved", (a) => a.changed.length > 0],
+  ["genre", "No genre", (a) => a.empty.includes("genre")],
+  ["cover", "No cover", (a) => a.no_art],
+  ["new", "New", (a) => isNew(a)],
+];
+const FINDER_ORDERS = [["name", "A–Z"], ["newest", "Newest first"], ["year", "By year"]];
+
+/* The text the search looks in: album, album artist, date, genres,
+ * composers. */
+function albumSearchText(a) {
+  return [a.album, a.albumartist, a.date, ...(a.genre || []), ...(a.composer || [])]
+    .filter(Boolean).join("\n").toLowerCase();
+}
+
+/* A row of chips that pick one of options ([key, label]); onPick(key). */
+function chipRow(label, options, current, onPick, counts) {
+  const chips = options.map(([key, text]) => {
+    const chip = el("button", { type: "button", class: "pick-chip",
+                                "aria-pressed": String(key === current) },
+      text, counts ? el("span", { class: "count" }, ` ${counts[key]}`) : null);
+    chip.addEventListener("click", () => {
+      chips.forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+      onPick(key);
+    });
+    return chip;
+  });
+  return el("div", { class: "pick-chips", role: "group", "aria-label": label }, chips);
+}
+
+/*
+ * Every album, to find one: a search (album, album artist, year, genres,
+ * composers), a filter, an order; each album opens its page, where it is
+ * edited.
+ */
 async function albumsPage() {
   const o = await api("GET", "/api/music");
   if (!o.configured) return notSetUp();
   backTo = "albums";
   const albums = await api("GET", "/api/music/albums");
-  const readOnly = Boolean(o.busy);
-  const body = el("tbody");
-  const count = el("span", { class: "count" });
-  const more = el("button", { class: "btn", type: "button" }, "Show more");
-  let limit = LIST_STEP;
+  firstSeen = albums.reduce((min, a) => Math.min(min, a.added || Infinity), Infinity);
+  const rows = albums.map((a) => ({ a, issues: albumIssues(a), text: albumSearchText(a) }));
+  const counts = Object.fromEntries(FINDER_FILTERS.map(([key, , test]) =>
+    [key, rows.filter((r) => test(r.a, r.issues)).length]));
+  const list = el("div");
+  const found = el("p", { class: "muted small", "aria-live": "polite" });
   const show = () => {
-    const shown = albums.filter(albumMatches);
-    count.textContent = shown.length === albums.length ? albums.length
-                                                       : `${shown.length} of ${albums.length}`;
-    body.replaceChildren(...shown.slice(0, limit).map((a) => albumRow(a, readOnly)));
-    more.hidden = shown.length <= limit;
+    const q = finder.q.trim().toLowerCase();
+    const test = FINDER_FILTERS.find(([key]) => key === finder.only)[2];
+    const shown = rows.filter((r) => test(r.a, r.issues) && (!q || r.text.includes(q)));
+    const by = finder.order;
+    shown.sort((x, y) => (by === "newest" ? (y.a.added || 0) - (x.a.added || 0)
+                         : by === "year" ? String(x.a.date ?? "9999").localeCompare(String(y.a.date ?? "9999"))
+                         : 0) ||
+                         String(x.a.albumartist ?? "").localeCompare(String(y.a.albumartist ?? "")) ||
+                         String(x.a.album ?? "").localeCompare(String(y.a.album ?? "")));
+    inboxOrder = shown.map((r) => r.a.track);
+    found.textContent = `${plural(shown.length, "album", "albums")}`;
+    list.replaceChildren(...(shown.length
+      ? steppedList("inbox-list", shown, ({ a, issues }) => inboxItem(a, issues))
+      : [el("p", { class: "empty" }, "No album matches.")]));
   };
-  more.addEventListener("click", () => {
-    limit += LIST_STEP;
-    show();
-  });
-  const table = el("div", { class: "grid-wrap" },
-    el("table", { class: "grid" },
-      el("thead", {}, el("tr", {},
-        el("th", { scope: "col", class: "col-cover" }, "Cover"),
-        ...ALBUM_COLUMNS.map((f) => el("th", { scope: "col", class: `col-${f}` }, FIELDS[f].label)),
-        el("th", { scope: "col" }, "Tracks"))),
-      body));
-  const filterNode = filterBar(() => {
-    limit = LIST_STEP;
+  const search = el("input", { type: "search", value: finder.q, "aria-label": "Find an album",
+                               placeholder: "Album, artist, year, genre or composer" });
+  search.addEventListener("input", () => {
+    finder.q = search.value;
     show();
   });
   show();
   return shell("albums", o,
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Albums ", count)),
-      albums.length
-        ? [filterNode,
-           readOnly ? el("p", { class: "warn" }, "A scan or write is running: editing is " +
-                                                 "possible again when it is done.") : null,
-           legend(), table, el("div", { class: "actions" }, more)]
-        : el("p", { class: "empty" }, "No albums yet. Scan the library.")));
+    el("div", { class: "finder" },
+      search,
+      chipRow("Show", FINDER_FILTERS.map(([key, label]) => [key, label]), finder.only,
+              (key) => { finder.only = key; show(); }, counts),
+      el("div", { class: "finder-order" }, el("span", { class: "muted small" }, "Order"),
+        chipRow("Order", FINDER_ORDERS, finder.order, (key) => { finder.order = key; show(); }))),
+    found,
+    albums.length ? list : el("p", { class: "empty" }, "No albums yet. Scan the library."));
 }
+
 
 /* ---- inbox --------------------------------------------------------------- */
 
@@ -920,7 +861,8 @@ async function albumsPage() {
 const MAY_DIFFER = ["composer", "genre"];
 /* An album is new for this long after its newest track was first seen. */
 const NEW_SECONDS = 14 * 86400;
-/* The albums the inbox showed, in its order: for Next on the album page. */
+/* The albums the inbox (or the albums list) showed, in its order: for Next
+ * on the album page. */
 let inboxOrder = [];
 /* The list the album page goes back to: "inbox" or "albums". */
 let backTo = "inbox";
@@ -1629,7 +1571,8 @@ async function albumPage(id) {
   return shell(backTo, o,
     el("div", { class: "actions album-nav" },
       navButton(backTo === "inbox" ? "← Inbox" : "← Albums", `#/${backTo}`),
-      next ? navButton("Next in inbox →", `#/album/${next}`) : null),
+      next ? navButton(backTo === "inbox" ? "Next in inbox →" : "Next album →",
+                       `#/album/${next}`) : null),
     el("header", { class: "album-top" },
       bigCover(row),
       el("div", { class: "album-title" },
@@ -1864,7 +1807,7 @@ async function changesPage() {
     `Writes ${plural(ch.count, "change", "changes")} into the files, track by track. Each ` +
     "file is checked first (it must still be as scanned, and every tag the write sets valid; " +
     "the others are left as they are), then written and read back; each result is listed in " +
-    "Info." + (o.navidrome ? " Navidrome must answer first; it scans the library after the " +
+    "History." + (o.navidrome ? " Navidrome must answer first; it scans the library after the " +
                              "write, so that it knows the new tags before a move." : ""),
     "Write changes", "Writing started");
   const text = el("p", {}, busyText(o));
@@ -2073,8 +2016,7 @@ async function filesPage() {
 /* The fields with a list of names. */
 const NAME_FIELDS = [["artist", "Artists"], ["albumartist", "Album artists"],
                      ["composer", "Composers"], ["genre", "Genres"]];
-const NAME_SORTS = [["name", "By name"], ["tracks", "Most tracks first"],
-                    ["albums", "Most albums first"]];
+const NAME_SORTS = [["name", "A–Z"], ["tracks", "Most tracks"], ["albums", "Most albums"]];
 /* What the names tab shows; kept while the page is drawn again. */
 const nameView = { field: "artist", sort: "name", q: "" };
 
@@ -2165,23 +2107,29 @@ function nameAlbums(field, v) {
   return box;
 }
 
-/* One name: opens on Rename (and Remove for genres and composers) and its
- * albums. A name that breaks the rules is marked rose. */
+/* One name as a row: the name (red if it breaks the rules), how many
+ * tracks and albums, Rename (and Remove for genres and composers), and
+ * Albums, which opens its albums under it. */
 function nameItem(field, v, busy) {
   const bad = problem(field, nameValue(field, v.name));
-  return foldGroup([
-    el("span", { class: bad ? "fold-label path differs-text" : "fold-label path" }, v.name), " ",
-    el("span", { class: "muted" }, nameCounts(v)),
-  ], () => {
-    const rename = el("button", { class: "btn go", type: "button", disabled: busy }, "Rename");
-    rename.addEventListener("click", () => renameEditor(rename, field, v));
-    return el("div", { class: "stack" },
-      bad ? el("p", { class: "differs-text small" }, `Breaks the rules: ${FIELDS[field].label} ${bad}`)
-          : null,
-      el("div", { class: "actions" }, rename,
-         FIELDS[field].kind === "list" ? removeButton(field, v, busy) : null),
-      nameAlbums(field, v));
+  const rename = el("button", { class: "btn mini", type: "button", disabled: busy }, "Rename");
+  rename.addEventListener("click", () => renameEditor(rename, field, v));
+  const more = el("div", { class: "name-more", hidden: true });
+  const albums = el("button", { class: "btn mini", type: "button", "aria-expanded": "false" },
+                    "Albums");
+  albums.addEventListener("click", () => {
+    if (!more.firstChild) more.append(nameAlbums(field, v));
+    more.hidden = !more.hidden;
+    albums.setAttribute("aria-expanded", String(!more.hidden));
   });
+  return el("li", { class: "name-row" },
+    el("div", { class: "name-text" },
+      el("strong", { class: bad ? "differs-text" : "" }, v.name),
+      el("span", { class: "muted small" }, nameCounts(v)),
+      bad ? el("span", { class: "differs-text small" }, `${FIELDS[field].label} ${bad}`) : null),
+    el("div", { class: "actions" }, albums, rename,
+       FIELDS[field].kind === "list" ? removeButton(field, v, busy) : null),
+    more);
 }
 
 async function namesPage() {
@@ -2190,8 +2138,8 @@ async function namesPage() {
                                     api("GET", `/api/music/names?field=${which}`)]);
   const busy = Boolean(o.busy);
   const names = d.names.rows;
-  const list = el("ul", { class: "fold-list" });
-  const count = el("span", { class: "count" });
+  const list = el("ul", { class: "name-list" });
+  const count = el("span", { class: "muted small", "aria-live": "polite" });
   const more = el("button", { class: "btn", type: "button" }, "Show more");
   let limit = LIST_STEP;
   const show = () => {
@@ -2199,8 +2147,8 @@ async function namesPage() {
     const shown = names.filter((v) => !q || v.name.toLowerCase().includes(q));
     const by = nameView.sort;
     if (by !== "name") shown.sort((a, b) => b[by] - a[by]); /* stable: by name within */
-    count.textContent = shown.length === names.length ? names.length
-                                                      : `${shown.length} of ${names.length}`;
+    count.textContent = shown.length === names.length ? plural(names.length, "name", "names")
+                                                      : `${shown.length} of ${names.length} names`;
     list.replaceChildren(...shown.slice(0, limit).map((v) => nameItem(which, v, busy)));
     more.hidden = shown.length <= limit;
   };
@@ -2215,47 +2163,23 @@ async function namesPage() {
     limit = LIST_STEP;
     show();
   });
-  const fieldPicker = dropdown({
-    label: "Names of",
-    options: NAME_FIELDS.map(([value, label]) => ({ value, label })),
-    value: which,
-    onchange: (v) => {
-      nameView.field = v;
-      refresh();
-    },
-  });
-  const sortPicker = dropdown({
-    label: "Order",
-    options: NAME_SORTS.map(([value, label]) => ({ value, label })),
-    value: nameView.sort,
-    onchange: (v) => {
-      nameView.sort = v;
-      limit = LIST_STEP;
-      show();
-    },
-  });
   show();
-  const label = NAME_FIELDS.find(([f]) => f === which)[1];
   return shell("names", o,
-    el("section", { class: "card stack" },
-      el("h2", {}, "Names"),
-      el("p", {}, "Every artist, album artist, composer and genre, by the tags with the " +
-                  "pending changes, with how many tracks and albums have it. Open one to " +
-                  "rename it or see its albums."),
-      el("p", { class: "muted" }, "Rename (and Remove, for genres and composers) queues the " +
-                                  "change on every track that has the name, as one batch, like " +
-                                  "any edit; a track whose other values break the rules is left " +
-                                  "alone, and so is one Remove would leave without a composer."),
-      busy ? el("p", { class: "warn" }, `${busyText(o)} Names can be changed when it is done.`)
-           : null,
-      el("div", { class: "filter-fields" },
-        field("Names of", fieldPicker), field("Order", sortPicker), field("Search", search)),
-      d.names.more ? el("p", { class: "warn" }, `Only the first ${names.length} names are listed.`)
-                   : null),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, `${label} `, count)),
-      names.length ? [list, el("div", { class: "actions" }, more)]
-                   : el("p", { class: "empty" }, "None yet. Scan the library.")));
+    el("div", { class: "finder" },
+      chipRow("Names of", NAME_FIELDS, which, (key) => { nameView.field = key; refresh(); }),
+      search,
+      el("div", { class: "finder-order" }, el("span", { class: "muted small" }, "Order"),
+        chipRow("Order", NAME_SORTS, nameView.sort,
+                (key) => { nameView.sort = key; limit = LIST_STEP; show(); }))),
+    el("p", { class: "muted small" }, "Rename or Remove changes every track with the name, " +
+                                      "kept as unsaved changes; a track it would leave " +
+                                      "breaking the rules is left alone."),
+    busy ? el("p", { class: "warn" }, `${busyText(o)} Names can be changed when it is done.`) : null,
+    d.names.more ? el("p", { class: "warn" }, `Only the first ${names.length} names are listed.`)
+                 : null,
+    count,
+    names.length ? [list, el("div", { class: "actions" }, more)]
+                 : el("p", { class: "empty" }, "None yet. Scan the library."));
 }
 
 /* ---- duplicates ---------------------------------------------------------- */
@@ -2461,7 +2385,7 @@ async function duplicatesPage() {
 /* ---- fixes --------------------------------------------------------------- */
 
 const MB_ALBUMS = 10;  /* albums one MusicBrainz run looks up (the service's) */
-const MB_GENRES = 5;   /* genres taken from MusicBrainz's votes, at most */
+const MB_GENRES = 3;   /* genres taken from MusicBrainz's votes, at most */
 const DELIMITERS = [[",", "Comma ,"], [";", "Semicolon ;"], [":", "Colon :"]];
 let splitDelimiter = ",";
 /* Each fix's last preview or result, {dry, r}, shown while the app is open. */
@@ -2991,13 +2915,23 @@ function yearChart(dates) {
         svg("line", { class: "axis", x1: 0, x2: width, y1: H, y2: H }), bars, labels)));
 }
 
-async function infoPage() {
-  const [o, ch, charts] = await Promise.all([api("GET", "/api/music"),
-                                             api("GET", "/api/music/changes"),
-                                             api("GET", "/api/music/charts")]);
+/* Every save, a save then an album then a track, with Undo. */
+async function historyPage() {
+  const [o, ch] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/changes")]);
+  musicRoot = o.root || "";
+  return shell("history", o,
+    el("p", { class: "muted small" }, "The latest changes written to the files, by save. Undo " +
+                                      "puts back what a save replaced, as unsaved changes."),
+    ch.history.length ? historyList(ch.history)
+                      : el("p", { class: "empty" }, "Nothing written yet."));
+}
+
+async function statsPage() {
+  const [o, charts] = await Promise.all([api("GET", "/api/music"),
+                                         api("GET", "/api/music/charts")]);
   musicRoot = o.root || "";
   const s = o.stats;
-  return shell("info", o,
+  return shell("stats", o,
     el("section", { class: "card stack" },
       el("h2", {}, "Library"),
       el("p", { class: "path muted" }, o.root),
@@ -3020,12 +2954,7 @@ async function infoPage() {
     el("section", { class: "card stack" },
       el("h2", {}, "Rules"),
       el("ul", { class: "rules" }, RULES.map((r) => el("li", {}, r))),
-      legend()),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Written changes ", el("span", { class: "count" }, ch.history.length))),
-      ch.history.length
-        ? el("div", { class: "card" }, historyList(ch.history))
-        : el("p", { class: "empty" }, "Nothing written yet.")));
+      legend()));
 }
 
 
@@ -3038,7 +2967,11 @@ export function route(parts) {
   if (section === "album" && Number.isInteger(id) && id > 0) return albumPage(id);
   const pages = { inbox: inboxPage, albums: albumsPage, changes: changesPage, tools: toolsPage,
                   names: namesPage, duplicates: duplicatesPage, fixes: fixesPage,
-                  files: filesPage, info: infoPage };
+                  files: filesPage, history: historyPage, stats: statsPage };
+  if (section === "info") {
+    go("#/stats");
+    return null;
+  }
   if (Object.hasOwn(pages, section) && rawId === undefined) return pages[section]();
   go("#/inbox");
   return null;

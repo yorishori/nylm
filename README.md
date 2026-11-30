@@ -270,7 +270,7 @@ only starts its unit:
   everything (`POST /api/music/write`, the password) clears the list.
   Each change keeps the value it replaced (`changes.old`, as the file
   had it) and the write that took it (`changes.run`, one number a run).
-  The album page's Saved before and Info's history list them, a write
+  The album page's Saved before and History list them, a write
   then an album, with Undo (`POST /api/music/undo {run, track}`): the
   replaced values of that write for the album of `track` are queued, as
   one batch like any edit, to save again; a tag changed since or with a
@@ -286,8 +286,8 @@ exclusively. The server holds it shared for its own writes to `music.db`,
 and refuses to queue or discard anything while a service runs (409).
 
 The tags are edited in the Library app (`public/library/`): Inbox, Albums,
-Unsaved and Tools (Names, Duplicates, Fixes, Files, Info). Music
-(`public/music/`) has Qobuz, Navidrome and DAP. Inbox (`GET
+Unsaved and Tools (Names, Duplicates, Fixes, Files, History, Stats).
+Music (`public/music/`) has Upload, Qobuz, Navidrome and DAP. Inbox (`GET
 /api/music/albums`): the last scan with Scan again, then MusicBrainz's
 suggestions (below) with Accept and Dismiss, then the albums with
 unsaved changes, those that break the minimum (a required tag missing or
@@ -300,15 +300,11 @@ only) and Discard; the album's tags, set for every track at once, genres
 and composers with Copy and Paste (kept on the device; the list popup
 adds the copied values); the tracks (disc, track, title, artist, and each
 shared tag their values differ in); and, folded, every tag of every file
-(below); Next in inbox opens the next album there. Editing never moves a
-file: that is Files, a job of its own. Albums: filters (search; a field each, with a switch for albums where a track
-has no value for it; and switches for albums with invalid tags, missing
-tags, invalid genres, genres that differ between tracks, several artists
-without being a compilation, tracks without art, art that differs between
-tracks), and a table of
-albums edited in place: the cover, album, album artist, date, composers,
-genres, compilation, for every track at once. The tracks count opens the
-album, which also has buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
+(below); Next opens the next album of the list it came from. Editing
+never moves a file: that is Files, a job of its own. Albums finds an
+album: a search (album, album artist, year, genres, composers), a filter
+(all, needs work, not saved, no genre, no cover, new) and an order (A-Z,
+newest, by year); each opens its page. The album page also has buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
 (in a new tab), its pictures (each once: type, size, on how many tracks, full
 size) with Set cover, and every track with every tag, edited in place, under an album line
 that sets a tag for every track at once (not the tags each track has its
@@ -372,11 +368,12 @@ folder (each opening on its files, now and becoming), Move files (a job
 of its own, only with no unsaved change; editing never moves a file),
 and what the moves did (`GET /api/music/moves`). Duplicates shows a chip
 per list with its count. Qobuz: connect, download albums,
-and what came of each download. Info: library
-counts, albums by genre (a donut of the 12 largest, the rest as "other",
-and every genre in a table) and by year (`GET /api/music/charts`, from the
-files' tags), the rules, and the written changes with their results, by
-day, then album, then track, each opening on its own.
+and what came of each download. History: the
+written changes with their results, by save (by day before saves were
+numbered), then album (with Undo), then track. Stats: library counts,
+albums by genre (a donut of the 12 largest, the rest as "other", and
+every genre in a table) and by year (`GET /api/music/charts`, from the
+files' tags), and the rules.
 
 The rules for a value: required are title, album, artist, album artist,
 track and disc number, date, composer and compilation (genre may be left
@@ -512,7 +509,7 @@ Genres (`genres`): the next 10 albums without a planned genre, the newest
 first, then in the order of the albums list, whose tracks without a genre
 all have one planned MusicBrainz album id (an accepted one counts). It asks for
 the release, then its release group: the genres MusicBrainz's users voted
-for the group, else for the release; the 5 with the most votes that fit
+for the group, else for the release; the 3 with the most votes that fit
 the genre rule (and are at most 100 bytes), then the languages of the
 lyrics as genres (`spanish`, `japanese`): those of the tracks' works (the
 same request), any sung on at least one track, the 3 on the most tracks;
