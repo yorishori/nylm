@@ -197,6 +197,8 @@ static void usage(void)
             "       nylm music-move      move the music files to where their tags put them\n"
             "       nylm dap-sync        copy the queued selection to the DAP mounted at\n"
             "                            /mnt/nylm-dap, and delete what is not in it\n"
+            "       nylm dap-plug UUID   a DAP was plugged in: if it is set to sync when\n"
+            "                            plugged in, mount it, sync it, unmount it\n"
             "\n"
             "environment (defaults in brackets):\n"
             "  NYLM_DATA    (required)     data folder; must exist. Each app gets its own\n"
@@ -227,7 +229,8 @@ int main(int argc, char **argv)
     }
     const char *cmd = argc >= 2 ? argv[1] : "";
     int scan_path = argc == 3 && strcmp(cmd, "music-scan") == 0;
-    if ((argc > 2 && !scan_path) ||
+    int plug = argc == 3 && strcmp(cmd, "dap-plug") == 0;
+    if ((argc > 2 && !scan_path && !plug) || (argc == 2 && strcmp(cmd, "dap-plug") == 0) ||
         (argc == 2 && strcmp(cmd, "set-password") != 0 && strcmp(cmd, "music-scan") != 0 &&
          strcmp(cmd, "music-write") != 0 && strcmp(cmd, "music-move") != 0 &&
          strcmp(cmd, "dap-sync") != 0)) {
@@ -246,13 +249,13 @@ int main(int argc, char **argv)
     int rc;
     if (strcmp(cmd, "set-password") == 0) {
         rc = cmd_set_password();
-    } else if (strcmp(cmd, "dap-sync") == 0) {
+    } else if (strcmp(cmd, "dap-sync") == 0 || plug) {
         if (arena_init(DAP_ARENA_SIZE) != 0) {
             fprintf(stderr, "out of memory\n");
             rc = 1;
         } else {
             json_init();
-            rc = dap_sync();
+            rc = plug ? dap_plug(argv[2]) : dap_sync();
         }
     } else if (strncmp(cmd, "music-", 6) == 0) {
         if (arena_init(ARENA_SIZE) != 0) {

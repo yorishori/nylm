@@ -7,6 +7,9 @@
 #include <strings.h>
 #include <unistd.h>
 
+#define ZLIB_CONST
+#include <zlib.h>
+
 #include "arena.h"
 
 /* RFC 9110 token characters (header names). */
@@ -63,6 +66,25 @@ static char *next_line(char **p, char *end)
     return NULL;
 }
 
+#define STR_(x) #x
+#define STR(x)  STR_(x)
+
+/* 1 if the comma-separated list value holds token (any case). */
+static int has_token(const char *value, const char *token)
+{
+    size_t n = strlen(token);
+    for (const char *p = value;;) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            p++;
+        if (*p == '\0')
+            return 0;
+        size_t len = strcspn(p, ", \t");
+        if (len == n && strncasecmp(p, token, n) == 0)
+            return 1;
+        p += len;
+    }
+}
+
 static int parse_request_line(char *line, struct request *req)
 {
     char *sp1 = strchr(line, ' ');
@@ -78,6 +100,8 @@ static int parse_request_line(char *line, struct request *req)
 
     if (strcmp(version, "HTTP/1.1") != 0 && strcmp(version, "HTTP/1.0") != 0)
         return strncmp(version, "HTTP/", 5) == 0 ? 505 : 400;
+    /* HTTP/1.0 closes after each answer; 1.1 stays open unless told. */
+    req->keep_alive = strcmp(version, "HTTP/1.1") == 0;
 
     if (strcmp(line, "GET") != 0 && strcmp(line, "POST") != 0 &&
         strcmp(line, "PUT") != 0 && strcmp(line, "DELETE") != 0) {
@@ -161,6 +185,8 @@ int http_parse_head(char *buf, size_t len, struct request *req)
 
         if (strcasecmp(line, "Transfer-Encoding") == 0)
             return 501; /* no chunked bodies */
+        if (strcasecmp(line, "Connection") == 0 && has_token(value, "close"))
+            req->keep_alive = 0;
         if (strcasecmp(line, "Content-Length") == 0) {
             size_t n;
             status = parse_content_length(value, &n);
@@ -206,6 +232,7 @@ int http_read_request(struct conn *c, struct request *req)
     int status = http_parse_head(buf, head_len, req);
     if (status != 0)
         return status;
+    req->pipelined = len - head_len > req->content_length || conn_pending(c);
     if (req->content_length == 0)
         return 0;
 
@@ -224,6 +251,7 @@ int http_read_request(struct conn *c, struct request *req)
     }
     req->body[have] = '\0';
     req->body_len = have;
+    req->pipelined = req->pipelined || conn_pending(c);
     return 0;
 }
 
@@ -261,6 +289,7 @@ const char *http_status_text(int status)
     case 201: return "Created";
     case 202: return "Accepted";
     case 204: return "No Content";
+    case 304: return "Not Modified";
     case 403: return "Forbidden";
     case 422: return "Unprocessable Content";
     case 503: return "Service Unavailable";
@@ -308,21 +337,28 @@ void http_text(struct response *res, int status, const char *text)
     res->body_len = strlen(text);
 }
 
-long http_send(struct conn *c, const struct response *res)
+long http_send(struct conn *c, const struct response *res, int keep_alive)
 {
     size_t body_len = res->file_fd >= 0 ? res->file_size : res->body_len;
 
     char head[2048];
+    /* 204 and 304 have no body, and no Content-Length of one. */
+    int bodyless = res->status == 204 || res->status == 304;
+    char length[40] = "";
+    if (!bodyless)
+        snprintf(length, sizeof length, "Content-Length: %zu\r\n", body_len);
     int n = snprintf(head, sizeof head,
         "HTTP/1.1 %d %s\r\n"
-        "Content-Length: %zu\r\n"
-        "Connection: close\r\n"
+        "%s"
+        "%s"
         "Cache-Control: %s\r\n"
         "X-Content-Type-Options: nosniff\r\n"
         "Referrer-Policy: no-referrer\r\n"
         "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'self'\r\n",
-        res->status, http_status_text(res->status), body_len,
+        res->status, http_status_text(res->status), length,
+        keep_alive ? "Connection: keep-alive\r\nKeep-Alive: timeout=" STR(HTTP_IDLE_SECONDS) "\r\n"
+                   : "Connection: close\r\n",
         res->cache_control ? res->cache_control : "no-store");
     if (res->content_type != NULL && n > 0 && (size_t)n < sizeof head)
         n += snprintf(head + n, sizeof head - (size_t)n, "Content-Type: %s\r\n",
@@ -338,6 +374,8 @@ long http_send(struct conn *c, const struct response *res)
     if (conn_write(c, head, (size_t)n) != 0)
         return -1;
 
+    if (bodyless)
+        return 0;
     if (res->file_fd < 0) {
         if (body_len > 0 && conn_write(c, res->body, body_len) != 0)
             return -1;
@@ -353,4 +391,134 @@ long http_send(struct conn *c, const struct response *res)
         sent += (size_t)r;
     }
     return (long)sent;
+}
+
+/* The q value of an Accept-Encoding item: its parameters p (after the
+ * coding), len bytes. 1 if it is more than 0, 0 if it is 0, -1 if it can
+ * not be read. */
+static int q_positive(const char *p, size_t len)
+{
+    const char *end = p + len;
+    while (p < end && (*p == ' ' || *p == '\t'))
+        p++;
+    if (p == end)
+        return 1; /* no q: 1 */
+    if (*p++ != ';')
+        return -1;
+    while (p < end && (*p == ' ' || *p == '\t'))
+        p++;
+    if (end - p < 3 || (p[0] != 'q' && p[0] != 'Q') || p[1] != '=')
+        return -1;
+    p += 2;
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t'))
+        end--;
+    /* qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] ) */
+    if (*p != '0' && *p != '1')
+        return -1;
+    int positive = *p == '1';
+    p++;
+    if (p == end)
+        return positive;
+    if (*p++ != '.' || end - p > 3)
+        return -1;
+    for (; p < end; p++) {
+        if (*p < '0' || *p > '9' || (positive && *p != '0'))
+            return -1;
+        if (*p != '0')
+            positive = 1;
+    }
+    return positive;
+}
+
+int http_accepts_gzip(const struct request *req)
+{
+    const char *v = http_header(req, "Accept-Encoding");
+    int gzip = -1, any = -1; /* -1: not named */
+    for (const char *p = v; p != NULL && *p != '\0';) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            p++;
+        size_t item = strcspn(p, ",");
+        size_t coding = strcspn(p, ";, \t");
+        if (coding > item)
+            coding = item;
+        int q = q_positive(p + coding, item - coding);
+        if (q < 0)
+            q = 0; /* an item it can not read allows nothing */
+        if ((coding == 4 && strncasecmp(p, "gzip", 4) == 0) ||
+            (coding == 6 && strncasecmp(p, "x-gzip", 6) == 0))
+            gzip = gzip == 1 ? 1 : q;
+        else if (coding == 1 && *p == '*')
+            any = q;
+        p += item;
+    }
+    return gzip >= 0 ? gzip : any == 1;
+}
+
+int http_compressible(const char *content_type, size_t len)
+{
+    static const char *const types[] = {
+        "text/", "application/json", "image/svg+xml",
+    };
+    if (content_type == NULL || len < HTTP_GZIP_MIN || len > HTTP_GZIP_MAX)
+        return 0;
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
+        if (strncmp(content_type, types[i], strlen(types[i])) == 0)
+            return 1;
+    return 0;
+}
+
+int http_gzip(struct response *res)
+{
+    const unsigned char *in = (const unsigned char *)res->body;
+    size_t len = res->body_len;
+    if (res->file_fd >= 0) {
+        unsigned char *buf = arena_alloc(res->file_size);
+        len = res->file_size;
+        if (buf == NULL) {
+            fprintf(stderr, "http: no room to compress a file of %zu bytes\n", len);
+            return -1;
+        }
+        for (size_t got = 0; got < len;) {
+            ssize_t n = read(res->file_fd, buf + got, len - got);
+            if (n <= 0) {
+                fprintf(stderr, "http: file shorter than its size (%zu of %zu bytes)\n", got, len);
+                return -1;
+            }
+            got += (size_t)n;
+        }
+        in = buf;
+    }
+    if (len > HTTP_GZIP_MAX)
+        return -1;
+
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    /* windowBits 15 + 16: a gzip header and trailer. */
+    if (deflateInit2(&z, 6, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        fprintf(stderr, "http: deflateInit2 failed\n");
+        return -1;
+    }
+    uLong bound = deflateBound(&z, (uLong)len);
+    unsigned char *out = arena_alloc(bound);
+    int rc = Z_MEM_ERROR;
+    if (out != NULL) {
+        z.next_in = in;
+        z.avail_in = (uInt)len;
+        z.next_out = out;
+        z.avail_out = (uInt)bound;
+        rc = deflate(&z, Z_FINISH);
+    }
+    size_t out_len = z.total_out;
+    deflateEnd(&z);
+    if (rc != Z_STREAM_END || http_add_header(res, "Content-Encoding", "gzip") != 0) {
+        fprintf(stderr, "http: gzip of %zu bytes failed (%d)\n", len, rc);
+        return -1;
+    }
+    if (res->file_fd >= 0) {
+        close(res->file_fd);
+        res->file_fd = -1;
+    }
+    res->body = (const char *)out;
+    res->body_len = out_len;
+    return 0;
 }

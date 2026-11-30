@@ -52,14 +52,14 @@ static void test_genres(void)
     /* the most votes first; between equal votes MusicBrainz's order */
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"pop\",\"count\":1},{\"name\":\"rock\",\"count\":5},"
                      "{\"name\":\"jazz\",\"count\":2},{\"name\":\"soul\",\"count\":2}]}"),
-              "rock|jazz|soul|pop");
+              "rock|jazz|soul");
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"a\",\"count\":1},{\"name\":\"b\",\"count\":1}]}"),
               "a|b");
     /* MB_GENRES at most */
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"a\",\"count\":1},{\"name\":\"b\",\"count\":2},"
                      "{\"name\":\"c\",\"count\":3},{\"name\":\"d\",\"count\":4},"
                      "{\"name\":\"e\",\"count\":5},{\"name\":\"f\",\"count\":6}]}"),
-              "f|e|d|c|b");
+              "f|e|d");
     /* names the genre rule allows: spaces, & and / */
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"pop rock\",\"count\":3},"
                      "{\"name\":\"r&b\",\"count\":2},{\"name\":\"rock/pop\",\"count\":1}]}"),
@@ -246,7 +246,7 @@ static void test_add_genre(void)
         mb_add_genre(&g, names[i]);
     CHECK(g.n == MB_ALL_GENRES);
     CHECK_STR(g.v[0], "rock");
-    CHECK_STR(g.v[MB_ALL_GENRES - 1], "g");
+    CHECK_STR(g.v[MB_ALL_GENRES - 1], names[MB_ALL_GENRES - 2]); /* the rest left out */
 }
 
 /* The language after the voted genres: left out when "instrumental" is
@@ -474,15 +474,23 @@ static const char *next_albums(int max)
     return n < 0 ? "error" : out;
 }
 
-/* The pending genre of track id, or "-". */
-static const char *pending_genre(long long id)
+/* Track id's open proposal for field, as "value (source)"; "-" if none,
+ * "several" if more than one. */
+static const char *proposed(long long id, const char *field)
 {
     static char out[256];
     sqlite3_stmt *st = db_prepare(music_db,
-        "SELECT value FROM changes WHERE state = 'pending' AND field = 'genre' AND track_id = ?");
+        "SELECT p.value || ' (' || p.source || ')' FROM proposals p WHERE p.state = 'open' AND p.field = ?2 AND p.track_id = ?1");
     snprintf(out, sizeof out, "-");
-    if (st != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+    int rc = st != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK &&
+                     sqlite3_bind_text(st, 2, field, -1, SQLITE_STATIC) == SQLITE_OK
+                 ? sqlite3_step(st)
+                 : SQLITE_ERROR;
+    if (rc == SQLITE_ROW) {
         snprintf(out, sizeof out, "%s", (const char *)sqlite3_column_text(st, 0));
+        if (sqlite3_step(st) != SQLITE_DONE) /* one open proposal a field at most */
+            snprintf(out, sizeof out, "several");
+    }
     sqlite3_finalize(st);
     return out;
 }
@@ -525,26 +533,42 @@ static void test_albums(void)
     CHECK_STR(next_albums(2), "a1:2 a10:1");
     CHECK_STR(next_albums(1), "a1:2");
 
-    /* queueing: the tracks still without a genre, with the album's id */
+    /* proposing: the tracks still without a genre, with the album's id;
+     * nothing is queued */
     struct mb_album a[MB_ALBUMS];
     CHECK(mb_next_albums(a, MB_ALBUMS) == 5);
     struct mb_genres g = { .n = 2, .name = { "pop rock", "r&b" } };
     g.v[0] = g.name[0];
     g.v[1] = g.name[1];
     CHECK(run_id("INSERT INTO track_values VALUES (%lld, 'genre', 0, 'jazz')", a1b) == 0);
-    CHECK(mb_queue(&a[0], &g, 7) == 1);                      /* a1b got a genre meanwhile */
-    CHECK_STR(pending_genre(a1), "[\"pop rock\",\"r&b\"]");
-    CHECK_STR(pending_genre(a1b), "-");
-    CHECK(mb_queue(&a[0], &g, 7) == 0);                      /* now it has one */
+    CHECK(mb_propose(&a[0], &g) == 1);                      /* a1b got a genre meanwhile */
+    CHECK_STR(proposed(a1, "genre"), "[\"pop rock\",\"r&b\"] (musicbrainz)");
+    CHECK_STR(proposed(a1b, "genre"), "-");
+    struct mb_genres jazz = { .n = 1, .name = { "jazz" } };
+    jazz.v[0] = jazz.name[0];
+    CHECK(mb_propose(&a[0], &jazz) == 1);                   /* the open one replaced */
+    CHECK_STR(proposed(a1, "genre"), "[\"jazz\"] (musicbrainz)");
+    CHECK(run_id("UPDATE proposals SET state = 'dismissed' WHERE track_id = %lld", a1) == 0);
+    CHECK(mb_propose(&a[0], &g) == 1);                      /* a new one after a decision */
+    CHECK(run_id("SELECT 1 FROM proposals WHERE track_id = %lld AND state = 'dismissed'", a1) == 0);
     CHECK(run_id("UPDATE tracks SET musicbrainz_albumid = NULL WHERE id = %lld", a4) == 0);
-    CHECK(mb_queue(&a[2], &g, 7) == 0);                      /* its id changed */
-    CHECK(mb_queue(&a[4], &g, 7) == 1);                      /* the pending [] replaced */
-    CHECK_STR(pending_genre(a8), "[\"pop rock\",\"r&b\"]");
+    CHECK(mb_propose(&a[2], &g) == 0);                      /* its id changed */
+    CHECK_STR(proposed(a4, "genre"), "-");
+    CHECK(mb_propose(&a[4], &g) == 1);                      /* the pending [] stays */
+    CHECK_STR(proposed(a8, "genre"), "[\"pop rock\",\"r&b\"] (musicbrainz)");
+    CHECK(run_id("SELECT 1 FROM changes WHERE track_id = %lld AND value = '[]'", a8) == 0);
+    CHECK(run("SELECT 1 FROM changes WHERE batch > 1") == 0);
+    CHECK(run("INSERT INTO proposals (track_id, field, value, source)"
+              " VALUES (1, 'title', 'x', 'musicbrainz')") != 0);  /* genre or id only */
+    CHECK(run("INSERT INTO proposals (track_id, field, value, source)"
+              " VALUES (1, 'genre', '[]', 'someone')") != 0);     /* a known source */
 
     /* recording: a lookup that found something is not asked again */
     CHECK(mb_record(&a[1], "not_found", NULL, "no release") == 0);
     CHECK(mb_record(&a[3], "failed", &g, "MusicBrainz answered 500") == 0);
-    CHECK_STR(next_albums(MB_ALBUMS), "a7:1");               /* a1, a8 have genres now */
+    CHECK_STR(next_albums(MB_ALBUMS), "a1:1 a7:1 a8:1");     /* proposed: asked again */
+    CHECK(run_id("UPDATE tracks SET added = 5 WHERE id = %lld", a8) == 0);
+    CHECK_STR(next_albums(MB_ALBUMS), "a8:1 a1:1 a7:1");     /* the newest first */
     sqlite3_stmt *st = db_prepare(music_db,
         "SELECT track, album, albumartist, state, genres, note FROM musicbrainz_lookups"
         " ORDER BY id DESC LIMIT 1");
@@ -631,23 +655,25 @@ static void test_unidentified(void)
     CHECK_STR(unidentified(2), "A/u1:2 A/u10:1");
     CHECK_STR(unidentified(1), "A/u1:2");
 
-    /* queueing: the tracks still without a valid id */
+    /* proposing: the tracks still without a valid id */
     struct mb_album a[MB_ALBUMS];
     CHECK(mb_next_unidentified(a, MB_ALBUMS) == 7);
     CHECK(run_id("UPDATE tracks SET musicbrainz_albumid = '" ID2 "' WHERE id = %lld", u1b) == 0);
-    CHECK(mb_queue_id(&a[0], ID1, 9) == 1);                       /* u1b got one meanwhile */
-    CHECK_STR(pending_id(u1), ID1);
-    CHECK_STR(pending_id(u1b), "-");
-    CHECK(mb_queue_id(&a[0], ID2, 9) == 0);                       /* now u1 has one */
-    CHECK(mb_queue_id(&a[4], ID1, 9) == 1);                       /* the pending '' replaced */
-    CHECK_STR(pending_id(u7), ID1);
+    CHECK(mb_propose_id(&a[0], ID1) == 1);                       /* u1b got one meanwhile */
+    CHECK_STR(proposed(u1, "musicbrainz_albumid"), ID1 " (musicbrainz)");
+    CHECK_STR(proposed(u1b, "musicbrainz_albumid"), "-");
+    CHECK(mb_propose_id(&a[0], ID2) == 1);                       /* the open one replaced */
+    CHECK_STR(proposed(u1, "musicbrainz_albumid"), ID2 " (musicbrainz)");
+    CHECK(mb_propose_id(&a[4], ID1) == 1);                       /* the pending '' stays */
+    CHECK_STR(proposed(u7, "musicbrainz_albumid"), ID1 " (musicbrainz)");
+    CHECK_STR(pending_id(u7), "");                               /* nothing queued */
 
     /* recording: an answered search is not asked again by these names */
     CHECK(mb_record_search(&a[1], "unsure", NULL, "3 releases found") == 0);
     CHECK(mb_record_search(&a[2], "not_found", NULL, "") == 0);
     CHECK(mb_record_search(&a[3], "failed", NULL, "MusicBrainz answered 500") == 0);
     CHECK(mb_record_search(&a[5], "queued", ID2, "a release with these names") == 0);
-    CHECK_STR(unidentified(MB_ALBUMS), "A/u5:1 b/u8:1");          /* u1, u7 have ids now */
+    CHECK_STR(unidentified(MB_ALBUMS), "A/u5:1 A/u7:1 b/u8:1");   /* u1b has an id now */
     sqlite3_stmt *st = db_prepare(music_db,
         "SELECT track, album, albumartist, state, mbid, note FROM musicbrainz_searches"
         " ORDER BY id DESC LIMIT 1");

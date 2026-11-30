@@ -1,0 +1,21 @@
+[Unit]
+Description=nylm DAP plugged in: %i
+Documentation=file:///usr/local/share/nylm/README.md
+
+# Started by udev (/etc/udev/rules.d/90-nylm-dap.rules) when a USB drive
+# with a FAT or exFAT file system is plugged in; %i is its UUID. It does
+# nothing unless that is a DAP named in nylm and set to sync when plugged
+# in. Then it mounts it (root action dap-mount), starts the sync
+# (nylm-dap-sync.service, sandboxed, through job-start), waits for it and
+# unmounts it (dap-umount). Each one is recorded in the audit table.
+#
+# The root actions go through sudo, so this unit has no NoNewPrivileges
+# and no mount namespace of its own (the mount must be the system's).
+[Service]
+Type=oneshot
+User=nylm
+Group=nylm
+EnvironmentFile=/etc/nylm.conf
+ExecStart=/usr/local/bin/nylm dap-plug %i
+WorkingDirectory=/var/lib/nylm
+TimeoutStartSec=13h

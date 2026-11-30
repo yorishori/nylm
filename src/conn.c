@@ -57,7 +57,7 @@ SSL_CTX *conn_tls_init(const char *cert_file, const char *key_file)
     return NULL;
 }
 
-int conn_init(struct conn *c, int fd, SSL_CTX *tls, const char *ip)
+int conn_init(struct conn *c, int fd, SSL_CTX *tls)
 {
     c->fd = fd;
     c->deadline = now_seconds() + REQUEST_SECONDS;
@@ -78,6 +78,14 @@ int conn_init(struct conn *c, int fd, SSL_CTX *tls, const char *ip)
         fprintf(stderr, "tls: SSL_new: %s\n", tls_error());
         return -1;
     }
+    return 0;
+}
+
+int conn_handshake(struct conn *c, const char *ip)
+{
+    if (c->ssl == NULL)
+        return 0;
+    conn_start_request(c);
     /* Each read and write of the handshake has the socket timeouts. */
     if (SSL_accept(c->ssl) != 1 || now_seconds() > c->deadline) {
         printf("%s tls handshake failed %s\n", ip, tls_error());
@@ -85,6 +93,16 @@ int conn_init(struct conn *c, int fd, SSL_CTX *tls, const char *ip)
         return -1;
     }
     return 0;
+}
+
+void conn_start_request(struct conn *c)
+{
+    c->deadline = now_seconds() + REQUEST_SECONDS;
+}
+
+int conn_pending(struct conn *c)
+{
+    return c->ssl != NULL && SSL_has_pending(c->ssl) == 1;
 }
 
 ssize_t conn_read(struct conn *c, void *buf, size_t len)

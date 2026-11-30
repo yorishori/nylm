@@ -1,0 +1,14 @@
+[Unit]
+Description=nylm music library scan, every night
+Documentation=file:///usr/local/share/nylm/README.md
+
+# Enabled by install.sh when NYLM_MUSIC is set. New and changed files come
+# into the Library's inbox by morning; MusicBrainz looks them up after
+# (nylm-musicbrainz-ids.timer, nylm-musicbrainz-genres.timer).
+[Timer]
+OnCalendar=*-*-* 03:10
+Persistent=true
+Unit=nylm-music-scan.service
+
+[Install]
+WantedBy=timers.target

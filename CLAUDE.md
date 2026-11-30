@@ -35,7 +35,7 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    (approved) OpenSSL libssl, linked into `nylm-qobuz`, (approved
    2026-10-05) `nylm-musicbrainz` and (approved 2026-10-19) the server, for
    HTTPS only; `install.sh` runs the `openssl` command to make the
-   certificate.
+   certificate; and (approved 2026-11-26) zlib (`zlib`), for gzip answers.
    (approved) The server app's actions and jobs run these distro tools:
    `pacman-contrib` (checkupdates, which needs `fakeroot`), `smartmontools`,
    `wireguard-tools`, `zstd`, and `rsync` for copying backups to a PC.
@@ -51,13 +51,22 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    answers JSON. The two exceptions (approved): `GET /api/music/art` sends a
    stored album art picture as it is, and `GET /api/plants/photo` a stored
    journal photo. The backend NEVER generates HTML.
-2. The frontend builds all UI in JavaScript. Each app is a page:
-   `public/<app>/index.html` with its own `<app>.js` (and `<app>.css`);
-   the home page is `public/index.html` + `home.js`. Anything more than one
-   page needs (helpers, session, router, dropdown, calendar, colour picker)
-   lives in `public/common.js`, and look shared by all pages in
-   `public/style.css`. Use the common dropdown and calendar, never native
-   `<select>` or date inputs. Data goes in with `textContent` /
+2. The frontend builds all UI in JavaScript, on one page (approved
+   2026-11-26): `public/index.html` loads `public/common.js` (app bar,
+   session, hash router, job panel). Each app is an ES module
+   `public/<app>/<app>.js` (and `<app>.css`), listed in `APP_LIST` in
+   `common.js`, that exports `route(parts)` (and `start()` if it needs one);
+   it is imported when first opened and its paths are `#/<app>/...`
+   (`navButton()`, `go()` and `appPage()` add the app; a link to another
+   app is a plain `#/<app>/...` link). Home is `public/home.js`.
+   `public/<app>/index.html` only redirects old links. Anything more than
+   one app needs (helpers, session, router, dropdown, calendar, colour
+   picker, `steppedList`, `watchRunning`) lives in `public/common.js`.
+   The look shared by all apps is in `public/style.css`; each app's own
+   look is in its `<app>.css`, which may import a look shared by some apps
+   (`public/catalogue.css`, the dark look of Library and Music). Every page
+   works on a phone and on a desk: test both widths. Use the common
+   dropdown and calendar, never native `<select>` or date inputs. Data goes in with `textContent` /
    `createTextNode` (the `el()` helper) and NEVER with `innerHTML`,
    `outerHTML`, `insertAdjacentHTML`, `document.write` or `eval`.
 3. NEVER add inline `<script>`, inline `style=""` attributes or `on*=""`
@@ -73,8 +82,18 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    connection. Schema changes are a new entry appended to that app's list.
    NEVER edit, reorder or delete an existing entry.
    New tables are `STRICT`.
-7. The server is single-threaded on purpose. NEVER add threads, forks for
-   request handling, or async I/O without the user's approval.
+7. Background work is a systemd unit (a job): started through the root
+   action `job-start` (its units are listed in `deploy/lib.sh` and
+   `src/jobs.c`), by a timer (`deploy/*.timer`), or by udev
+   (`deploy/90-nylm-dap.rules`); its state comes from systemd. The server
+   never opens a music file: it keeps the cache, the queue of changes and
+   the uploads, and the services work on the files. Editing tags never
+   moves a file; moving is its own job.
+8. The server is single-threaded on purpose: one request at a time.
+   (approved 2026-11-26) Between requests, open connections wait in the one
+   `poll()` loop of `src/server.c` with the listening sockets. NEVER add
+   threads, forks for request handling, or async I/O without the user's
+   approval.
 
 ## 4. C rules
 
@@ -98,7 +117,8 @@ If a rule blocks the task, stop and ask the user; do not work around it.
 1. NEVER change these without the user's explicit approval:
    - binding only to `NYLM_LISTEN` (never `0.0.0.0`) and the `NYLM_ALLOW`
      subnet check;
-   - the HTTP limits (header/body/path sizes, timeouts);
+   - the HTTP limits (header/body/path sizes, timeouts, and for open
+     connections the idle time, how many and requests per connection);
    - the response security headers (CSP, nosniff, Referrer-Policy);
    - the session cookie attributes (`HttpOnly; SameSite=Strict`, and
      `Secure` over HTTPS);
@@ -130,9 +150,15 @@ nylm runs as the unprivileged user `nylm`. Root work happens only like this:
    as in the script.
 4. NEVER add `nylm` to the `docker` group or any other privileged group, and
    NEVER widen `/etc/sudoers.d/nylm`.
-5. Dangerous actions (reboot, update, restore, delete) MUST require the
-   password again in the same request and MUST be written to an audit log
-   (who, what, when, result).
+5. Dangerous actions (reboot, update, restore, delete, and massive
+   writes) MUST require the password again in the same request and MUST
+   be written to an audit log (who, what, when, result). Approved
+   (2026-11-29/30) without the password, still audited: saving one album
+   of at most 100 tracks to its files (more needs it); the scan an upload
+   starts; the nightly scan and MusicBrainz lookups (timers); syncing a
+   DAP the user set to sync when plugged in (udev, `nylm-dap-plug@`).
+   Anything a service finds (MusicBrainz) is only proposed: the user
+   accepts or dismisses it.
 6. Read-only status that needs no root (`/proc`, `df`, ...) MUST NOT use an
    action.
 

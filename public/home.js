@@ -1,5 +1,3 @@
-"use strict";
-
 /* nylm home page: one tile per app, each with a short live summary. */
 
 /* Pills summing up the plants due list (late, today, this week) and the
@@ -44,17 +42,28 @@ async function notesSummary() {
   ];
 }
 
-/* Pills for the music library: albums, pending changes, a running service. */
-async function musicSummary() {
+/* Pills for the library: albums, unsaved changes, albums with suggestions,
+ * a running scan or write. */
+async function librarySummary() {
   const o = await api("GET", "/api/music");
   if (!o.configured) return [el("span", { class: "pill" }, "Not set up")];
   return [
     el("span", { class: "pill" }, plural(o.stats.albums, "album", "albums")),
-    o.pending ? el("span", { class: "pill" }, `${o.pending} pending`) : null,
+    o.pending ? el("span", { class: "pill" }, `${o.pending} unsaved`) : null,
+    o.proposals ? el("span", { class: "pill" }, plural(o.proposals, "suggestion", "suggestions"))
+                : null,
     o.busy === "scan" ? el("span", { class: "pill" }, "Scanning") : null,
-    o.busy === "write" ? el("span", { class: "pill" }, "Writing") : null,
+    o.busy === "write" ? el("span", { class: "pill" }, "Saving") : null,
     o.available ? null : el("span", { class: "pill today" }, "Folder missing"),
   ];
+}
+
+/* Pills for music in and out: downloads being saved, else what it holds. */
+async function musicSummary() {
+  const o = await api("GET", "/api/music");
+  if (!o.configured) return [el("span", { class: "pill" }, "Not set up")];
+  return [el("span", { class: "pill" },
+             o.busy === "qobuz" ? "Saving downloads" : "Qobuz · Navidrome · DAP")];
 }
 
 /* Pills for the server: what needs attention, else how long it is up. */
@@ -69,10 +78,11 @@ async function serverSummary() {
 }
 
 const APPS = [
-  { name: "Notes", href: "/notes/", summary: notesSummary },
-  { name: "Plants", href: "/plants/", summary: plantsSummary },
-  { name: "Music", href: "/music/", summary: musicSummary },
-  { name: "Server", href: "/server/", summary: serverSummary },
+  { name: "Notes", href: "#/notes", summary: notesSummary },
+  { name: "Plants", href: "#/plants", summary: plantsSummary },
+  { name: "Library", href: "#/library", summary: librarySummary },
+  { name: "Music", href: "#/music", summary: musicSummary },
+  { name: "Server", href: "#/server", summary: serverSummary },
 ];
 
 /* A tile's pills; "Offline" when the server is out of reach. */
@@ -90,9 +100,15 @@ async function homePage() {
     el("a", { class: "tile", href: a.href },
       el("h2", {}, a.name),
       el("div", { class: "pills" }, await summaryOf(a)))));
+  const now = new Date();
   return el("section", {},
-    el("h1", {}, "Apps"),
+    el("h1", {}, now.toLocaleDateString(undefined, { weekday: "long" })),
+    el("p", { class: "home-day" },
+       now.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })),
     el("nav", { class: "tiles", "aria-label": "Apps" }, tiles));
 }
 
-startApp(homePage, { home: true });
+/* Home has one page, whatever the hash says. */
+export function route() {
+  return homePage();
+}

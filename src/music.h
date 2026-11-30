@@ -39,6 +39,10 @@ int music_configure(const char *root, const char *data_dir);
 /* The library folder without a trailing slash; NULL if not configured. */
 const char *music_root(void);
 
+/* Where uploaded files wait: <NYLM_DATA>/music/uploads (it may not exist
+ * yet). */
+const char *music_uploads(void);
+
 /* 1 if the library folder is an existing folder, 0 if not (logged). */
 int music_available(void);
 
@@ -134,9 +138,46 @@ int music_dap_lock(int service);
 #define MUSIC_STRAYS_FIELD "strays"
 #define MUSIC_STRAYS_BIT   (1u << (TAG_FIELDS + 1))
 
+/*
+ * SQL on a track (alias t): its planned value of single-valued field f
+ * (the pending change, else the file's; "" or absent: NULL).
+ */
+#define MUSIC_PLANNED(f)                                                              \
+    "nullif(coalesce((SELECT c.value FROM changes c WHERE c.state = 'pending'"        \
+    " AND c.track_id = t.id AND c.field = '" f "'), t." f "), '')"
+#define MUSIC_PLANNED_MBID MUSIC_PLANNED("musicbrainz_albumid")
+/* GLOB pattern of a valid MusicBrainz id (as mb_id_valid()). */
+#define MUSIC_HEX4 "[0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
+#define MUSIC_ID_GLOB                                                                 \
+    "'" MUSIC_HEX4 MUSIC_HEX4 "-" MUSIC_HEX4 "-" MUSIC_HEX4 "-" MUSIC_HEX4 "-"        \
+    MUSIC_HEX4 MUSIC_HEX4 MUSIC_HEX4 "'"
+/* SQL on a track (alias t): it has no planned genre (a pending change to
+ * none, or no pending change and none in the file). */
+#define MUSIC_NO_GENRE                                                                \
+    "CASE WHEN EXISTS (SELECT 1 FROM changes c WHERE c.state = 'pending'"             \
+    "  AND c.track_id = t.id AND c.field = 'genre')"                                  \
+    " THEN EXISTS (SELECT 1 FROM changes c WHERE c.state = 'pending'"                 \
+    "  AND c.track_id = t.id AND c.field = 'genre' AND json_array_length(c.value) = 0)" \
+    " ELSE NOT EXISTS (SELECT 1 FROM track_values v WHERE v.track_id = t.id"          \
+    "  AND v.field = 'genre') END"
+/* SQL on a proposal (alias p) of track t: the track still needs it (no
+ * planned genre, or no valid planned MusicBrainz album id). */
+#define MUSIC_PROPOSAL_NEEDED                                                         \
+    "(CASE p.field WHEN 'genre' THEN " MUSIC_NO_GENRE                                 \
+    " ELSE coalesce(" MUSIC_PLANNED_MBID ", '') NOT GLOB " MUSIC_ID_GLOB " END)"
+
 /* Sets t's pictures to one front cover, the picture hash (in the arena).
  * 0, or -1 if hash is not one or out of memory. */
 int music_set_cover(struct tags *t, const char *hash);
+
+/*
+ * Track t's value of the change field name, as the changes table keeps it
+ * (in the arena): a genre or composer list as a JSON array, another tag's
+ * value ("" if absent), the pictures as a JSON array of their hashes
+ * (MUSIC_COVER_FIELD), "" for MUSIC_STRAYS_FIELD. NULL if name is none of
+ * these, or out of memory.
+ */
+const char *music_field_text(const struct tags *t, const char *name);
 
 /* Reads MUSIC_TAG_COLUMNS from column col of st's row into out (strings in
  * the arena). 0, or -1 when out of memory, or a JSON array or the stray

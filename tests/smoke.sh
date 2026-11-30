@@ -219,6 +219,9 @@ expect 200 "plants.css"         "$B/plants/plants.css"
 expect 200 "music page"         "$B/music/"
 expect 200 "music.js"           "$B/music/music.js"
 expect 200 "music.css"          "$B/music/music.css"
+expect 200 "library.js"         "$B/library/library.js"
+expect 200 "library.css"        "$B/library/library.css"
+expect 200 "catalogue.css"      "$B/catalogue.css"
 expect 200 "manifest"           "$B/manifest.json"
 expect_header "content-type: application/json" "manifest type" "$B/manifest.json"
 expect 200 "service worker"     "$B/sw.js"
@@ -238,6 +241,95 @@ expect 400 "bad header"         -H "Bad Name: x" "$B/"
 expect 413 "body too large"     -H "$J" -H "Content-Length: 2000000" -X POST "$B/api/login"
 expect_header "content-security-policy: default-src 'self'" "CSP header" "$B/"
 expect_header "x-content-type-options: nosniff"             "nosniff header" "$B/"
+# Static files: an ETag, and 304 without the file when the browser has it.
+expect_header "^etag: \"[0-9a-f]*-[0-9a-f]*-[0-9a-f]*\.[0-9a-f]*\"" "static ETag" "$B/common.js"
+expect_header "cache-control: no-cache" "static revalidated" "$B/common.js"
+ETAG=$(curl -s -D - -o /dev/null "$B/common.js" | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+expect 304 "static not modified"   -H "If-None-Match: $ETAG" "$B/common.js"
+GOT=$(curl -s -o /dev/null -w '%{size_download}' -H "If-None-Match: $ETAG" "$B/common.js")
+[ "$GOT" = 0 ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: 304 has a body ($GOT bytes)"; }
+expect_header "^etag: $ETAG" "304 has the ETag" -H "If-None-Match: $ETAG" "$B/common.js"
+if curl -s -D - -o /dev/null -H "If-None-Match: $ETAG" "$B/common.js" | grep -qi '^content-length'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: 304 has a Content-Length"
+else
+    PASSED=$((PASSED + 1))
+fi
+expect 304 "static weak match"     -H "If-None-Match: \"x\", W/$ETAG" "$B/common.js"
+expect 304 "static any"            -H "If-None-Match: *" "$B/common.js"
+expect 200 "static other ETag"     -H "If-None-Match: \"x\"" "$B/common.js"
+expect 200 "static bad ETag list"  -H "If-None-Match: junk" "$B/common.js"
+expect 200 "other file, same ETag" -H "If-None-Match: $ETAG" "$B/home.js"
+expect 404 "missing file, any"     -H "If-None-Match: *" "$B/nope.js"
+# gzip for a browser that takes it: text files and JSON, not pictures or
+# small answers; the gzip has its own ETag.
+GZ="Accept-Encoding: gzip, deflate, br"
+expect_header "^content-encoding: gzip" "static gzip"         -H "$GZ" "$B/music/music.js"
+expect_header "^vary: accept-encoding" "static gzip vary"     -H "$GZ" "$B/music/music.js"
+expect_header "^vary: accept-encoding" "static vary without"  "$B/music/music.js"
+expect_header "^etag: \".*-gz\"" "gzip ETag"                   -H "$GZ" "$B/music/music.js"
+curl -s --compressed -o "$TMP/music.js" "$B/music/music.js"
+cmp -s "$TMP/music.js" public/music/music.js && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: gzip of music.js is not the file"; }
+GOT=$(curl -s -H "$GZ" -o /dev/null -w '%{size_download}' "$B/music/music.js")
+[ "$GOT" -lt "$(($(wc -c <public/music/music.js) / 3))" ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: music.js gzip is $GOT bytes"; }
+if curl -s -D - -o /dev/null "$B/music/music.js" | grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: gzip without Accept-Encoding"; else PASSED=$((PASSED + 1)); fi
+if curl -s -D - -o /dev/null -H "Accept-Encoding: gzip;q=0" "$B/music/music.js" |
+   grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: gzip;q=0 got gzip"; else PASSED=$((PASSED + 1)); fi
+if curl -s -D - -o /dev/null -H "$GZ" "$B/icon-512.png" | grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: a PNG got gzip"; else PASSED=$((PASSED + 1)); fi
+if curl -s -D - -o /dev/null -H "$GZ" "$B/api/health" | grep -qi '^content-encoding'; then
+    FAILED=$((FAILED + 1)); echo "FAIL: a small answer got gzip"; else PASSED=$((PASSED + 1)); fi
+GZTAG=$(curl -s -D - -o /dev/null -H "$GZ" "$B/music/music.js" | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+expect 304 "gzip not modified"         -H "$GZ" -H "If-None-Match: $GZTAG" "$B/music/music.js"
+expect 200 "plain ETag is not the gzip" -H "$GZ" -H "If-None-Match: $(printf %s "$GZTAG" | sed 's/-gz//')" \
+    "$B/music/music.js"
+expect 200 "gzip ETag is not the plain" -H "If-None-Match: $GZTAG" "$B/music/music.js"
+
+# Connections stay open between requests (one TLS handshake, not one each).
+CONNECTS=$(curl -s -o /dev/null -o /dev/null -o /dev/null -w '%{num_connects} ' \
+    "$B/api/health" "$B/common.js" "$B/api/health")
+[ "$CONNECTS" = "1 0 0 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: connection not kept open: connects $CONNECTS"; }
+expect_header "^connection: keep-alive" "keep-alive said"  "$B/api/health"
+expect_header "^keep-alive: timeout=60" "idle time said"   "$B/api/health"
+expect_header "^connection: close" "client says close"    -H "Connection: close" "$B/api/health"
+expect_header "^connection: close" "HTTP/1.0 closes"      --http1.0 "$B/api/health"
+expect_header "^connection: close" "error closes"         -H "Bad Name: x" "$B/"
+CONNECTS=$(curl -s -o /dev/null -o /dev/null -w '%{num_connects} ' \
+    -H "Bad Name: x" "$B/" "$B/api/health")
+[ "$CONNECTS" = "1 1 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: connection open after an error: connects $CONNECTS"; }
+# 1000 requests on a connection, then it closes.
+i=0
+while [ $i -lt 1001 ]; do printf 'url = "%s"\noutput = "/dev/null"\n' "$B/api/health"; i=$((i + 1)); done \
+    >"$TMP/urls"
+CONNECTS=$(curl -s -w '%{num_connects}\n' -K "$TMP/urls" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')
+[ "$CONNECTS" = " 999 0  2 1 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: 1000 requests a connection: $CONNECTS"; }
+# Pipelined requests: the first is answered, then the connection closes.
+printf 'GET /api/health HTTP/1.1\r\nHost: x\r\n\r\nGET /api/health HTTP/1.1\r\nHost: x\r\n\r\n' |
+    curl -s --max-time 5 "telnet://127.0.0.1:$PORT" >"$TMP/pipe" 2>/dev/null
+[ "$(grep -c '^HTTP/1.1 200' "$TMP/pipe")" = 1 ] && grep -qi '^connection: close' "$TMP/pipe" &&
+    PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: pipelined: $(cat "$TMP/pipe")"; }
+# Nor does a connection that sends nothing (browsers open them ahead).
+sleep 4 | curl -s --max-time 6 "telnet://127.0.0.1:$PORT" >/dev/null 2>&1 &
+SILENT=$!
+sleep 1
+expect 200 "served while a silent connection is open" --max-time 2 "$B/api/health"
+wait "$SILENT"
+# A connection left open after its request does not hold up other clients.
+{ printf 'GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n'; sleep 4; } |
+    curl -s --max-time 6 "telnet://127.0.0.1:$PORT" >"$TMP/idle" 2>/dev/null &
+IDLE=$!
+sleep 1
+expect 200 "served while another connection is open" --max-time 2 "$B/api/health"
+wait "$IDLE"
+grep -qi '^connection: keep-alive' "$TMP/idle" && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: idle connection: $(cat "$TMP/idle")"; }
 
 expect 200 "health"             "$B/api/health"
 expect 404 "unknown api"        "$B/api/nope"
@@ -270,6 +362,8 @@ TOMORROW=$(date -d tomorrow +%F)
 IN4=$(date -d '+4 days' +%F)
 LONG101=$(printf '%0101d' 0 | tr 0 a)
 LONG4001=$(printf '%04001d' 0 | tr 0 a)
+# k N: a log entry's key (the device makes them), N as 32 hex digits.
+k() { printf '"key":"%032x",' "$1"; }
 
 for route in "GET /api/plants" "GET /api/plants/due" "GET /api/plants/year" \
              "GET /api/plants/plant?id=1" \
@@ -407,21 +501,39 @@ post "rule delete bad id"      400 /api/plants/rules/delete '{"plant_id":1,"care
 
 # log
 L="\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TODAY\""
-post "log add"                 201 /api/plants/log/add "{$L,\"note\":\"\"}"
+post "log add"                 201 /api/plants/log/add "{$(k 2)$L,\"note\":\"\"}"
 expect_body '"id":1' "log add returns id"
+# The same key again (an answer the device did not get): nothing added.
+post "log add again"           200 /api/plants/log/add "{$(k 2)$L,\"note\":\"\"}"
+expect_body '{"id":1}' "log add again: the same entry"
+post "log add again, other"    200 /api/plants/log/add "{$(k 2)\"plant_id\":2,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"x\"}"
+expect_body '{"id":1}' "a key's entry stays as it was"
+post "log add no key"          400 /api/plants/log/add "{$L,\"note\":\"\"}"
+expect_body "'key' must be 32 lowercase hex characters" "log add says why"
+post "log add key 31"          400 /api/plants/log/add "{\"key\":\"$(printf '%031x' 1)\",$L,\"note\":\"\"}"
+post "log add key 33"          400 /api/plants/log/add "{\"key\":\"$(printf '%033x' 1)\",$L,\"note\":\"\"}"
+post "log add key upper"       400 /api/plants/log/add "{\"key\":\"$(printf '%032X' 171)\",$L,\"note\":\"\"}"
+post "log add key not hex"     400 /api/plants/log/add "{\"key\":\"$(printf '%031x' 1)g\",$L,\"note\":\"\"}"
+post "log add key number"      400 /api/plants/log/add "{\"key\":12,$L,\"note\":\"\"}"
+post "log add key null"        400 /api/plants/log/add "{\"key\":null,$L,\"note\":\"\"}"
+# A refused entry keeps nothing: its key may come again, right this time.
+post "log add refused"         400 /api/plants/log/add "{$(k 50)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TOMORROW\",\"note\":\"\"}"
+post "log add its key again"   201 /api/plants/log/add "{$(k 50)$L,\"note\":\"retried\"}"
+expect_body '{"id":2}' "the retried entry"
+post "log delete the retried"  204 /api/plants/log/delete '{"id":2}'
 expect 200 "due after log"     -b "$JAR" "$B/api/plants/plant?id=1"
 expect_body "\"care_type\":\"Watering\",\"care_type_color\":\"sky\",\"interval_days\":4,\"yearly_month\":null,\"yearly_day\":null,\"periods\":[],\"created\":\"$TODAY\",\"last_done\":\"$TODAY\",\"due\":\"$IN4\",\"days_left\":4" "logging moves the due date"
-post "log add note"            201 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"new leaf\nunfurling\"}"
-post "log add archived plant"  201 /api/plants/log/add "{\"plant_id\":2,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add future"          400 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TOMORROW\",\"note\":\"\"}"
-post "log add bad date"        400 /api/plants/log/add '{"plant_id":1,"care_type_id":1,"date":"2026-13-01","note":""}'
-post "log add 1899"            400 /api/plants/log/add '{"plant_id":1,"care_type_id":1,"date":"1899-12-31","note":""}'
-post "log add null date"       400 /api/plants/log/add '{"plant_id":1,"care_type_id":1,"date":null,"note":""}'
-post "log add note long"       400 /api/plants/log/add "{$L,\"note\":\"$LONG4001\"}"
-post "log add no type key"     400 /api/plants/log/add "{\"plant_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add plant missing"   404 /api/plants/log/add "{\"plant_id\":999,\"care_type_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add type missing"    404 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":999,\"date\":\"$TODAY\",\"note\":\"\"}"
-post "log add type archived"   400 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":4,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add note"            201 /api/plants/log/add "{$(k 3)\"plant_id\":1,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"new leaf\nunfurling\"}"
+post "log add archived plant"  201 /api/plants/log/add "{$(k 4)\"plant_id\":2,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add future"          400 /api/plants/log/add "{$(k 5)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$TOMORROW\",\"note\":\"\"}"
+post "log add bad date"        400 /api/plants/log/add '{'"$(k 6)"'"plant_id":1,"care_type_id":1,"date":"2026-13-01","note":""}'
+post "log add 1899"            400 /api/plants/log/add '{'"$(k 7)"'"plant_id":1,"care_type_id":1,"date":"1899-12-31","note":""}'
+post "log add null date"       400 /api/plants/log/add '{'"$(k 8)"'"plant_id":1,"care_type_id":1,"date":null,"note":""}'
+post "log add note long"       400 /api/plants/log/add "{$(k 9)$L,\"note\":\"$LONG4001\"}"
+post "log add no type key"     400 /api/plants/log/add "{$(k 10)\"plant_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add plant missing"   404 /api/plants/log/add "{$(k 11)\"plant_id\":999,\"care_type_id\":1,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add type missing"    404 /api/plants/log/add "{$(k 12)\"plant_id\":1,\"care_type_id\":999,\"date\":\"$TODAY\",\"note\":\"\"}"
+post "log add type archived"   400 /api/plants/log/add "{$(k 13)\"plant_id\":1,\"care_type_id\":4,\"date\":\"$TODAY\",\"note\":\"\"}"
 
 post "log update"              204 /api/plants/log/update "{\"id\":2,\"care_type_id\":null,\"date\":\"2026-01-01\",\"note\":\"edited\"}"
 post "log update missing"      404 /api/plants/log/update "{\"id\":999,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"\"}"
@@ -445,7 +557,7 @@ expect 405 "log list POST"     -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/plants/
 i=0
 while [ $i -lt 51 ]; do
     curl -s -o /dev/null -b "$JAR" -H "$J" \
-        -d "{\"plant_id\":3,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"$i\"}" \
+        -d "{$(k $((100 + i)))\"plant_id\":3,\"care_type_id\":null,\"date\":\"$TODAY\",\"note\":\"$i\"}" \
         "$B/api/plants/log/add"
     i=$((i + 1))
 done
@@ -565,8 +677,8 @@ else PASSED=$((PASSED + 1)); fi
 
 # year: the 52 weeks up to this one, Monday to Sunday
 FROM=$(date -d "$TODAY -$(( $(date +%u) - 1 + 51 * 7 )) days" +%F)
-post "log add year start"      201 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":1,\"date\":\"$FROM\",\"note\":\"\"}"
-post "log add before year"     201 /api/plants/log/add "{\"plant_id\":1,\"care_type_id\":1,\"date\":\"$(date -d "$FROM -1 day" +%F)\",\"note\":\"\"}"
+post "log add year start"      201 /api/plants/log/add "{$(k 14)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$FROM\",\"note\":\"\"}"
+post "log add before year"     201 /api/plants/log/add "{$(k 15)\"plant_id\":1,\"care_type_id\":1,\"date\":\"$(date -d "$FROM -1 day" +%F)\",\"note\":\"\"}"
 expect 200 "year"              -b "$JAR" "$B/api/plants/year"
 expect_body "{\"from\":\"$FROM\",\"counts\":[{\"week\":0,\"plant_id\":1,\"care_type_id\":1,\"count\":1}," \
     "year starts 51 Mondays back, without the day before"
@@ -752,7 +864,7 @@ expect_body '"text":"on A"' "reset sends the rows"
 for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?track=1" \
              "GET /api/music/values?field=artist" "GET /api/music/changes" "GET /api/music/charts" \
              "POST /api/music/queue" "POST /api/music/discard" "POST /api/music/scan" \
-             "POST /api/music/write" "GET /api/music/art?hash=$(printf '%064d' 0)&size=full" \
+             "POST /api/music/write" "POST /api/music/save" "GET /api/music/art?hash=$(printf '%064d' 0)&size=full" \
              "POST /api/music/cover" "GET /api/music/moves" "POST /api/music/move" \
              "GET /api/music/qobuz" "POST /api/music/qobuz/start" "GET /api/music/duplicates" \
              "POST /api/music/merge" "GET /api/music/names?field=genre" "POST /api/music/rename" \
@@ -763,9 +875,13 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/navidrome/login" "GET /api/music/navidrome/starred" \
              "GET /api/music/navidrome/playlists" "GET /api/music/navidrome/playlist?id=x" \
              "GET /api/music/dap" "POST /api/music/dap/mount" "POST /api/music/dap/unmount" \
-             "POST /api/music/dap/name" "GET /api/music/dap/items?uuid=0A1B-C2D3" \
+             "POST /api/music/dap/name" "POST /api/music/dap/auto" \
+             "GET /api/music/dap/items?uuid=0A1B-C2D3" \
              "POST /api/music/dap/items/add" "POST /api/music/dap/items/remove" \
-             "POST /api/music/dap/sync"; do
+             "POST /api/music/dap/sync" "GET /api/music/proposals" \
+             "POST /api/music/proposals/decide" "GET /api/music/history?track=1" \
+             "POST /api/music/undo" "POST /api/music/upload/start" \
+             "POST /api/music/upload/chunk" "GET /api/music/uploads"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
@@ -784,9 +900,19 @@ expect_body "\"configured\":true,\"available\":true,\"root\":\"$M\",\"busy\":nul
 expect_body '"state":"done","files":4,"parsed":0,"removed":0,"failed":1,"others":[{"ext":"jpg","count":2},{"ext":"[blank]","count":1}]},"running":null' "last whole scan"
 
 expect 200 "albums"            -b "$JAR" "$B/api/music/albums"
-expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"tracks":3,"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row"
+expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"tracks":3,"added":' "album row"
+expect_body '"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row's problems"
+ADDED=$(grep -o '"added":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
+[ "$((ADDED - $(date +%s)))" -le 0 ] && [ "$(($(date +%s) - ADDED))" -lt 600 ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: added is when the scan first saw the tracks: $ADDED"; }
 A=$(grep -o '"track":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
 expect 200 "album"             -b "$JAR" "$B/api/music/album?track=$A"
+# JSON of 1 KiB or more goes as gzip to a client that takes it.
+curl -s -b "$JAR" -o "$TMP/plain.json" "$B/api/music/album?track=$A"
+curl -s -b "$JAR" --compressed -D "$TMP/gz.head" -o "$TMP/gz.json" "$B/api/music/album?track=$A"
+[ "$(wc -c <"$TMP/plain.json")" -ge 1024 ] && grep -qi '^content-encoding: gzip' "$TMP/gz.head" &&
+    grep -qi '^vary: accept-encoding' "$TMP/gz.head" && cmp -s "$TMP/plain.json" "$TMP/gz.json" &&
+    PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: JSON gzip: $(cat "$TMP/gz.head")"; }
 # id_of FILE: the id of the track whose path ends in FILE, from the last body.
 id_of() {
     grep -o "\"id\":[0-9]*,\"path\":\"[^\"]*$1\"" "$TMP/body" | grep -o '^"id":[0-9]*' |
@@ -992,7 +1118,8 @@ post "queue album fields"      200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"
 expect_body '"batch":1,"queued":9,"dropped":0' "one change per tag and track, one batch"
 same_file "queueing leaves the file alone" "$TMP/before.mp3" "$M/Artist/Album/01.mp3"
 expect 200 "album row planned" -b "$JAR" "$B/api/music/albums?track=$T1"
-expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"tracks":3,"mixed":[],"changed":["date","genre","composer"]' "row shows the planned values"
+expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"tracks":3,"added":' "row shows the planned values"
+expect_body '"mixed":[],"changed":["date","genre","composer"]' "row shows what changes"
 post "queue the same again"    200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"}}"
 expect_body '"queued":0,"dropped":0' "the same pending value is not queued again"
 post "queue track fields"      200 $Q "{\"edits\":[{\"track\":$T1,\"field\":\"title\",\"value\":\"New Title\"},{\"track\":$T1,\"field\":\"tracknumber\",\"value\":\"1/3\"},{\"track\":$T2,\"field\":\"tracknumber\",\"value\":\"2/3\"},{\"track\":$T3,\"field\":\"tracknumber\",\"value\":\"3/3\"},{\"track\":$T3,\"field\":\"title\",\"value\":\"Song Three\"},{\"track\":$T1,\"field\":\"isrc\",\"value\":\"\"}]}"
@@ -1112,6 +1239,41 @@ post "scan bad track"          400 $S "{$PW,\"track\":\"x\"}"
 post "scan missing track"      404 $S "{$PW,\"track\":999}"
 query "0" "refused scans queue nothing" "SELECT count(*) FROM scans WHERE state = 'queued'"
 
+# Save: the pending changes of one album, without the password up to 100
+# tracks. The root action is not installed here (500), but the album's
+# tracks are listed for the write, and the write service writes only them.
+SV=/api/music/save
+post "save no track"           400 $SV '{}'
+post "save bad track"          400 $SV '{"track":"x"}'
+post "save missing track"      404 $SV '{"track":999}'
+expect 415 "save needs json"   -b "$JAR" -d "{\"track\":$T1}" "$B$SV"
+# Another album (a track the files do not have: the write never reaches it).
+sqlite3 "$MDB" "INSERT INTO tracks (path, size, ext, scanned, title, album, albumartist)
+                VALUES ('$M/Other/1.mp3', 1, 'mp3', 1, 'O', 'Other', 'Other Artist')"
+TO=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE album = 'Other'")
+post "save, nothing pending"   409 $SV "{\"track\":$TO}"
+expect_body "this album has no changes to save" "save says there is nothing"
+post "save, no action here"    500 $SV "{\"track\":$T1}"
+query "3" "save lists the album's tracks" "SELECT count(*) FROM write_scope"
+query "music-save|{\"album_of_track\":$T1,\"tracks\":3}|failed: the action did not start the service" \
+    "save is recorded" "SELECT action, detail, result FROM audit ORDER BY id DESC LIMIT 1"
+post "write all, no action here" 500 $W "{$PW}"
+query "0" "writing everything lists no tracks" "SELECT count(*) FROM write_scope"
+post "save again"              500 $SV "{\"track\":$T1}"
+# An album of 101 tracks with a change each is a massive write: the password.
+sqlite3 "$MDB" "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 101)
+  INSERT INTO tracks (path, size, ext, scanned, title, album, albumartist)
+  SELECT '$M/Big/' || i || '.mp3', 1, 'mp3', 1, 'T' || i, 'Big', 'Big Artist' FROM n;
+  INSERT INTO changes (batch, track_id, field, value)
+  SELECT 98, id, 'date', '2001' FROM tracks WHERE album = 'Big'"
+BIG=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE album = 'Big' LIMIT 1")
+post "save massive, no password" 400 $SV "{\"track\":$BIG}"
+post "save massive, wrong password" 403 $SV "{\"track\":$BIG,\"password\":\"nope\"}"
+query "3" "a refused save leaves the scope" "SELECT count(*) FROM write_scope"
+sqlite3 "$MDB" "DELETE FROM changes WHERE batch = 98; DELETE FROM tracks WHERE album = 'Big'"
+# A change on another album, which the scoped write leaves pending.
+sqlite3 "$MDB" "INSERT INTO changes (batch, track_id, field, value) VALUES (97, $TO, 'date', '2002')"
+
 # While a service holds the library lock, the server writes nothing.
 flock "$LOCK" sleep 12 &
 LOCKER=$!
@@ -1144,6 +1306,10 @@ sleep 0.2
 service 0 "music-write"        music-write
 logged "3 tracks written; 0 changes done, 14 with warnings, 0 failed" "write counts"
 wait "$LOCKER"
+query "1|0" "the scoped write left the other album, and emptied the scope" \
+    "SELECT (SELECT count(*) FROM changes WHERE state = 'pending' AND track_id = $TO),
+            (SELECT count(*) FROM write_scope)"
+sqlite3 "$MDB" "DELETE FROM changes WHERE batch = 97; DELETE FROM tracks WHERE album = 'Other'"
 if tail -c 128 "$M/Artist/Album/01.mp3" | head -c 3 | grep -q TAG; then
     PASSED=$((PASSED + 1)); else FAILED=$((FAILED + 1)); echo "FAIL: TagLib's ID3v1 tag removed"; fi
 expect 200 "album after write" -b "$JAR" "$B/api/music/album?track=$T1"
@@ -1158,6 +1324,48 @@ expect_body '"album":"Some Album","albumartist":"Some Artist","title":"New Title
 expect_body '"state":"warning","note":"disc number set to 1/1"' "history notes the warning"
 query "14|14|0" "written changes are finished, with times" \
     "SELECT count(*), sum(done), sum(started IS NULL OR finished IS NULL) FROM changes"
+
+# Undo: each written change keeps its write (run) and the value it
+# replaced; Undo queues those values back for the album, like any edit.
+query "1|14" "every written change has its write and the value it replaced" \
+    "SELECT count(DISTINCT run), sum(old IS NOT NULL) FROM changes WHERE done = 1"
+RUN=$(sqlite3 "$MDB" "SELECT max(run) FROM changes")
+OLD_TITLE=$(sqlite3 "$MDB" "SELECT old FROM changes WHERE track_id = $T1 AND field = 'title'")
+HIS=/api/music/history
+UN=/api/music/undo
+expect 200 "album history"         -b "$JAR" "$B$HIS?track=$T1"
+expect_body "\"run\":$RUN,\"track\":$T1,\"title\":\"New Title\"" "album history: the write and track"
+expect_body "\"field\":\"title\",\"value\":\"New Title\",\"old\":\"$OLD_TITLE\"" "album history: what was replaced"
+expect 400 "history no track"      -b "$JAR" "$B$HIS"
+expect 400 "history track 0"       -b "$JAR" "$B$HIS?track=0"
+expect 400 "history track text"    -b "$JAR" "$B$HIS?track=x"
+expect 404 "history unknown track" -b "$JAR" "$B$HIS?track=999999"
+post "undo no run"         400 $UN "{\"track\":$T1}"
+post "undo run 0"          400 $UN "{\"run\":0,\"track\":$T1}"
+post "undo run text"       400 $UN "{\"run\":\"1\",\"track\":$T1}"
+post "undo no track"       400 $UN "{\"run\":$RUN}"
+post "undo track 0"        400 $UN "{\"run\":$RUN,\"track\":0}"
+post "undo unknown track"  404 $UN "{\"run\":$RUN,\"track\":999999}"
+post "undo unknown run"    404 $UN "{\"run\":999999,\"track\":$T1}"
+expect_body "nothing of that write to undo" "undo unknown run message"
+expect 415 "undo needs json" -b "$JAR" -d "{\"run\":$RUN,\"track\":$T1}" "$B$UN"
+post "a newer title waits" 200 $Q "{\"edits\":[{\"track\":$T1,\"field\":\"title\",\"value\":\"Newer\"}]}"
+post "undo"                200 $UN "{\"run\":$RUN,\"track\":$T1}"
+UNDONE=$(sqlite3 "$MDB" "SELECT count(*) FROM changes WHERE state = 'pending' AND value IS NOT 'Newer'")
+expect_body "{\"queued\":$UNDONE,\"skipped\":1}" "undo queues the replaced values; a pending tag is left"
+query "Newer" "the pending title is kept" \
+    "SELECT value FROM changes WHERE state = 'pending' AND track_id = $T1 AND field = 'title'"
+query "1" "undo queued the replaced values" \
+    "SELECT count(*) > 0 FROM changes c WHERE c.state = 'pending' AND c.value = (SELECT d.old
+     FROM changes d WHERE d.run = $RUN AND d.track_id = c.track_id AND d.field = c.field)"
+post "discard the undo"    200 /api/music/discard '{"all":true}'
+sqlite3 "$MDB" "UPDATE tracks SET title = 'Changed since' WHERE id = $T1"
+post "undo, a tag changed since" 200 $UN "{\"run\":$RUN,\"track\":$T1}"
+expect_body '"skipped":1}' "a tag changed since is left"
+query "0" "nothing queued for the changed tag" \
+    "SELECT count(*) FROM changes WHERE state = 'pending' AND track_id = $T1 AND field = 'title'"
+sqlite3 "$MDB" "UPDATE tracks SET title = 'New Title' WHERE id = $T1"
+post "discard the second undo" 200 /api/music/discard '{"all":true}'
 post "write, nothing pending"  409 $W "{$PW}"
 expect_body "no pending changes" "nothing to write message"
 
@@ -1609,7 +1817,7 @@ for args in "" x IDS "ids genres"; do  # unquoted below: each word an argument
 done
 sqlite3 "$MDB" "DELETE FROM musicbrainz_lookups; DELETE FROM musicbrainz_searches"
 
-# Fixes, 10 albums at a time, queued like any edit. Albums of the cache
+# Fixes, over every album at once (a dry run first), queued like any edit. Albums of the cache
 # only (no files): "Fix 00" .. "Fix 13" by Fixer, a track each.
 post "discard before the fixes" 200 /api/music/discard '{"all":true}'
 for i in $(seq -w 0 13); do
@@ -1633,29 +1841,34 @@ post "split delimiter empty"   400 $SP '{"delimiter":""}'
 post "split delimiter two"     400 $SP '{"delimiter":",,"}'
 post "split delimiter other"   400 $SP '{"delimiter":"/"}'
 expect 415 "split needs json"  -b "$JAR" -d '{"delimiter":","}' "$B$SP"
+post "split dry text"          400 $SP '{"delimiter":",","dry":"yes"}'
+post "split dry number"        400 $SP '{"delimiter":",","dry":1}'
 query "0" "refused splits queue nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
+post "split genres, dry run"   200 $SP '{"delimiter":",","dry":true}'
+expect_body '"left_alone":[{"track":'"$(FIXID 00)"',"album":"Fix 00","albumartist":"Fixer"},{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":"Fixer"},{"track":'"$(FIXID 12)"',"album":"Fix 12","albumartist":"Fixer"}],"changes":[{"track":'"$(FIXID 02)"',"album":"Fix 02","albumartist":"Fixer","tracks":1,"value":"[\"rock\"]"},' "dry run: what it would change, and the albums the rules refuse"
+expect_body '"batch":-1,"albums":10,"queued":10,"dropped":0,"skipped":3}' "dry run: every album, counted"
+query "0" "the dry run queues nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "split genres"            200 $SP '{"delimiter":","}'
-expect_body '"left_alone":[{"track":'"$(FIXID 00)"',"album":"Fix 00","albumartist":"Fixer"},{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":"Fixer"}],"batch":' "albums the rules refuse are named"
-expect_body '"albums":10,"queued":10,"dropped":0,"skipped":2,"more":true}' "10 albums at a time, more left"
+expect_body '"albums":10,"queued":10,"dropped":0,"skipped":3}' "every album at once"
 query '["rock"]' "a part given twice is kept once" \
     "SELECT value FROM changes WHERE track_id = $(FIXID 02) AND state = 'pending'"
-query "0" "the 11th album waits" \
-    "SELECT count(*) FROM changes WHERE track_id = $(FIXID 12) AND state = 'pending'"
-post "split the rest"          200 $SP '{"delimiter":","}'
-expect_body '"albums":0,"queued":0,"dropped":0,"skipped":3,"more":false}' "the next albums"
+query '["rock"]' "the 10th album too" \
+    "SELECT value FROM changes WHERE track_id = $(FIXID 11) AND state = 'pending'"
 query '0' "a value with another delimiter breaks the rules: left alone" \
     "SELECT count(*) FROM changes WHERE track_id = $(FIXID 12) AND state = 'pending'"
+post "split again"             200 $SP '{"delimiter":","}'
+expect_body '"changes":[],"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":3}' "nothing left to split"
 post "split at ;"              200 $SP '{"delimiter":";"}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":1,"more":false}' "split at ;"
+expect_body '"albums":1,"queued":1,"dropped":0,"skipped":1}' "split at ;"
 query '["pop","soul"]' "split at ;" \
     "SELECT value FROM changes WHERE track_id = $(FIXID 13) AND state = 'pending'"
 sqlite3 "$MDB" "DELETE FROM track_values WHERE track_id = $(FIXID 01) AND position = 2"
 post "split, valid now"        200 $SP '{"delimiter":","}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":2,"more":false}' "fixed album split"
+expect_body '"albums":1,"queued":1,"dropped":0,"skipped":2}' "fixed album split"
 query '["rock","pop rock","jazz"]' "split, trimmed, lowercase; the other value as it is" \
     "SELECT value FROM changes WHERE track_id = $(FIXID 01) AND state = 'pending'"
 post "split, nothing left"     200 $SP '{"delimiter":","}'
-expect_body '"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":2,"more":false}' "planned values are split already"
+expect_body '"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":2}' "planned values are split already"
 # Composers from the album artist (sorted first now): a compilation is not
 # changed, an album without an album artist is left alone.
 sqlite3 "$MDB" "UPDATE tracks SET albumartist = 'AAA Fixer' WHERE album GLOB 'Fix [0-9][0-9]';
@@ -1667,16 +1880,22 @@ FCQ() { echo "SELECT coalesce(max(value), '-') FROM changes WHERE track_id = $(F
 expect 415 "composers need json" -b "$JAR" -d '{}' "$B$FC"
 post "composers not an object" 400 $FC '[]'
 expect_body "body must be a JSON object" "composers body message"
+post "composers dry text"      400 $FC '{"dry":"no"}'
+post "composers, dry run"      200 $FC '{"dry":true}'
+expect_body '"album":"Fix 13","albumartist":"AAA Fixer","tracks":1,"value":"[\"AAA Fixer\"]"}' "dry run: every album, the last one too"
+query "-" "the dry run queues nothing" "$(FCQ 02)"
 post "composers"               200 $FC '{}'
 expect_body '"left_alone":[{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":null}' "an album without album artist is left alone"
-expect_body '"albums":10,"queued":10,"dropped":0,"skipped":1,"more":true}' "10 albums, more left"
+expect_body '"dropped":0,"skipped":1}' "every album at once, one left alone"
+query "12" "every Fix album but the compilation and the one left alone" \
+    "SELECT count(*) FROM changes c JOIN tracks t ON t.id = c.track_id WHERE c.state = 'pending'
+     AND c.field = 'composer' AND t.album GLOB 'Fix [0-9][0-9]'"
 query '["AAA Fixer"]' "the album artist as composer" "$(FCQ 02)"
-query '["AAA Fixer"]' "the 10th album" "$(FCQ 11)"
+query '["AAA Fixer"]' "the last album" "$(FCQ 13)"
 query "-" "a compilation is not changed" "$(FCQ 00)"
-query "-" "the 11th album waits" "$(FCQ 12)"
 post "composers again"         200 $FC '{}'
 expect_body '"left_alone":[{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":null}' "left alone again"
-query '["AAA Fixer"]' "the next album" "$(FCQ 12)"
+expect_body '"albums":0,"queued":0' "nothing left to set"
 query "1" "a planned composer is not changed again" \
     "SELECT count(*) FROM changes WHERE track_id = $(FIXID 02) AND field = 'composer'"
 post "discard the fixes"       200 /api/music/discard '{"all":true}'
@@ -1738,6 +1957,138 @@ query "2" "B keeps its change, A gets its clean-up" \
     "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "discard the clean-up"    200 /api/music/discard '{"all":true}'
 sqlite3 "$MDB" "PRAGMA foreign_keys = ON; DELETE FROM tracks WHERE album GLOB 'Stray ?'"
+
+# Proposals: what MusicBrainz found waits to be accepted (queued) or
+# dismissed; only what a track still needs is listed.
+PR=/api/music/proposals
+PD=/api/music/proposals/decide
+MBID=f2c9c0f4-9c9b-4a7b-8f3a-1234567890ab
+# The album of the first track left, and how many tracks it has.
+TP=$(sqlite3 "$MDB" "SELECT min(id) FROM tracks")
+OF_TP="album IS (SELECT album FROM tracks WHERE id = $TP)
+       AND albumartist IS (SELECT albumartist FROM tracks WHERE id = $TP)"
+NTP=$(sqlite3 "$MDB" "SELECT count(*) FROM tracks WHERE $OF_TP")
+TPALBUM=$(sqlite3 "$MDB" "SELECT album FROM tracks WHERE id = $TP")
+sqlite3 "$MDB" "UPDATE tracks SET musicbrainz_albumid = NULL WHERE $OF_TP"
+propose_other() {
+    sqlite3 "$MDB" "INSERT INTO proposals (track_id, field, value, source)
+                    SELECT id, 'musicbrainz_albumid', '$MBID', 'musicbrainz' FROM tracks
+                    WHERE $OF_TP"
+}
+expect 200 "proposals, none"         -b "$JAR" "$B$PR"
+expect_body '[]' "no proposals"
+propose_other
+expect 200 "proposals"               -b "$JAR" "$B$PR"
+expect_body "[{\"track\":$TP,\"album\":\"$TPALBUM\",\"albumartist\":" "a proposal's album"
+expect_body "\"field\":\"musicbrainz_albumid\",\"value\":\"$MBID\",\"source\":\"musicbrainz\",\"tracks\":$NTP,\"made\":" "a proposal's value"
+expect 200 "proposals of the album"  -b "$JAR" "$B$PR?track=$TP"
+expect_body "\"value\":\"$MBID\"" "the album's proposal"
+expect 400 "proposals track 0"       -b "$JAR" "$B$PR?track=0"
+expect 400 "proposals track text"    -b "$JAR" "$B$PR?track=x"
+expect 404 "proposals unknown track" -b "$JAR" "$B$PR?track=999999"
+expect 200 "overview counts proposals" -b "$JAR" "$B/api/music"
+expect_body '"proposals":1,' "one album with a proposal"
+post "decide no track"        400 $PD '{"field":"genre","accept":true}'
+post "decide track 0"         400 $PD '{"track":0,"field":"genre","accept":true}'
+post "decide no field"        400 $PD "{\"track\":$TP,\"accept\":true}"
+post "decide field other"     400 $PD "{\"track\":$TP,\"field\":\"title\",\"accept\":true}"
+expect_body 'field must be \"genre\" or \"musicbrainz_albumid\"' "decide field message"
+post "decide field number"    400 $PD "{\"track\":$TP,\"field\":1,\"accept\":true}"
+post "decide field too long"  400 $PD "{\"track\":$TP,\"field\":\"$(printf '%033d' 0)\",\"accept\":true}"
+post "decide no accept"       400 $PD "{\"track\":$TP,\"field\":\"genre\"}"
+post "decide accept text"     400 $PD "{\"track\":$TP,\"field\":\"genre\",\"accept\":\"yes\"}"
+post "decide unknown track"   404 $PD '{"track":999999,"field":"genre","accept":true}'
+post "decide nothing open"    404 $PD "{\"track\":$TP,\"field\":\"genre\",\"accept\":true}"
+expect_body "no open proposal" "decide nothing open message"
+expect 415 "decide needs json" -b "$JAR" -d "{\"track\":$TP,\"field\":\"genre\",\"accept\":true}" "$B$PD"
+post "dismiss"                200 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":false}"
+expect_body "{\"decided\":$NTP,\"queued\":0}" "dismissed, nothing queued"
+expect 200 "dismissed is gone" -b "$JAR" "$B$PR"
+expect_body '[]' "no proposal after dismissing"
+post "dismiss again"          404 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":false}"
+propose_other
+post "accept"                 200 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":true}"
+expect_body "{\"decided\":$NTP,\"queued\":$NTP}" "accepted and queued"
+[ "$(sqlite3 "$MDB" "SELECT DISTINCT value FROM changes WHERE state = 'pending' AND field = 'musicbrainz_albumid'")" = "$MBID" ] \
+    && PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: an accepted proposal is a pending change"; }
+[ "$(sqlite3 "$MDB" "SELECT group_concat(DISTINCT state) FROM proposals")" = "dismissed,accepted" ] \
+    && PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: decided proposals are kept"; }
+propose_other  # the track has a valid (planned) id now: not needed
+expect 200 "a proposal not needed" -b "$JAR" "$B$PR"
+expect_body '[]' "a proposal the track no longer needs is not listed"
+post "accept not needed"      200 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":true}"
+expect_body "{\"decided\":$NTP,\"queued\":0}" "decided, nothing more queued"
+sqlite3 "$MDB" "DELETE FROM changes WHERE state = 'pending' AND field = 'musicbrainz_albumid'"
+
+# Uploads: a music file in chunks into the data folder; the next scan
+# places it in the music folder's Uploads folder and reads it.
+US=/api/music/upload/start
+UC=/api/music/upload/chunk
+UPF=tests/data/tagged.flac
+USIZE=$(stat -c %s "$UPF")
+post "upload no name"          400 $US "{\"size\":$USIZE}"
+expect_body "'name' must be a file name" "upload name message"
+post "upload name with /"      400 $US "{\"name\":\"a/b.flac\",\"size\":$USIZE}"
+post "upload hidden name"      400 $US "{\"name\":\".b.flac\",\"size\":$USIZE}"
+post "upload no extension"     400 $US "{\"name\":\"song\",\"size\":$USIZE}"
+post "upload not music"        400 $US "{\"name\":\"notes.txt\",\"size\":$USIZE}"
+expect_body "music file's extension" "upload extension message"
+post "upload name too long"    400 $US "{\"name\":\"$(printf '%0252d' 0).flac\",\"size\":$USIZE}"
+post "upload size 0"           400 $US '{"name":"a.flac","size":0}'
+post "upload size over 200 MiB" 400 $US "{\"name\":\"a.flac\",\"size\":$((200 * 1024 * 1024 + 1))}"
+expect_body "'size' must be the file's bytes" "upload size message"
+expect 415 "upload needs json" -b "$JAR" -d '{"name":"a.flac","size":5}' "$B$US"
+sqlite3 "$MDB" "INSERT INTO uploads (name, ext, size, state) VALUES ('big.flac', 'flac', 1073741824, 'ready')"
+post "upload, 1 GiB waiting"   409 $US "{\"name\":\"a.flac\",\"size\":$USIZE}"
+expect_body "1 GiB of uploads is waiting" "waiting message"
+sqlite3 "$MDB" "DELETE FROM uploads"
+post "upload start"            200 $US "{\"name\":\"My Song.FLAC\",\"size\":$USIZE}"
+UID_=$(sqlite3 "$MDB" "SELECT max(id) FROM uploads")
+expect_body "{\"id\":$UID_}" "an upload's id"
+[ -f "$TMP/data/music/uploads/$UID_.part" ] && PASSED=$((PASSED + 1)) || \
+    { FAILED=$((FAILED + 1)); echo "FAIL: the upload's file waits in the data folder"; }
+HALF=$((USIZE / 2))
+B1=$(head -c $HALF "$UPF" | base64 -w0)
+B2=$(tail -c +$((HALF + 1)) "$UPF" | base64 -w0)
+post "chunk no id"             400 $UC "{\"offset\":0,\"data\":\"$B1\"}"
+post "chunk no offset"         400 $UC "{\"id\":$UID_,\"data\":\"$B1\"}"
+post "chunk offset text"       400 $UC "{\"id\":$UID_,\"offset\":\"0\",\"data\":\"$B1\"}"
+post "chunk no data"           400 $UC "{\"id\":$UID_,\"offset\":0}"
+post "chunk not base64"        400 $UC "{\"id\":$UID_,\"offset\":0,\"data\":\"!!!!\"}"
+post "chunk unknown upload"    404 $UC "{\"id\":999999,\"offset\":0,\"data\":\"$B1\"}"
+post "chunk at the wrong byte" 409 $UC "{\"id\":$UID_,\"offset\":5,\"data\":\"$B1\"}"
+expect_body "go on from byte 0" "where to go on"
+post "chunk too big"           400 $UC "{\"id\":$UID_,\"offset\":0,\"data\":\"$(head -c $((USIZE + 1)) /dev/zero | base64 -w0)\"}"
+expect_body "more bytes than the size" "too big message"
+post "chunk 1"                 200 $UC "{\"id\":$UID_,\"offset\":0,\"data\":\"$B1\"}"
+expect_body "{\"received\":$HALF,\"state\":\"receiving\",\"scanning\":false}" "half received"
+post "chunk 2"                 200 $UC "{\"id\":$UID_,\"offset\":$HALF,\"data\":\"$B2\"}"
+expect_body "{\"received\":$USIZE,\"state\":\"ready\"," "received, ready"
+post "chunk after the end"     409 $UC "{\"id\":$UID_,\"offset\":$USIZE,\"data\":\"$B1\"}"
+cmp -s "$UPF" "$TMP/data/music/uploads/$UID_.flac" && PASSED=$((PASSED + 1)) || \
+    { FAILED=$((FAILED + 1)); echo "FAIL: the uploaded file is the file"; }
+expect 200 "uploads"           -b "$JAR" "$B/api/music/uploads"
+expect_body "[{\"id\":$UID_,\"name\":\"My Song.FLAC\",\"size\":$USIZE,\"received\":$USIZE,\"state\":\"ready\",\"path\":null," "the upload listed"
+expect_body '"track":null}' "not in the library yet"
+# A file named like it is in the way: the upload gets " (2)".
+mkdir -p "$M/Uploads" && echo x > "$M/Uploads/My Song.flac"
+service 0 "music-scan places the upload" music-scan
+logged "placed at $M/Uploads/My Song (2).flac" "placed beside the one in the way"
+query "placed|$M/Uploads/My Song (2).flac" "the upload is placed" \
+    "SELECT state, path FROM uploads WHERE id = $UID_"
+[ ! -e "$TMP/data/music/uploads/$UID_.flac" ] && cmp -s "$UPF" "$M/Uploads/My Song (2).flac" \
+    && PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: the upload moved, as it was"; }
+query "1" "and scanned into the library" \
+    "SELECT count(*) FROM tracks WHERE path = '$M/Uploads/My Song (2).flac'"
+# Half-received for over a day: given up on the next start.
+post "upload another"          200 $US "{\"name\":\"b.mp3\",\"size\":10}"
+sqlite3 "$MDB" "UPDATE uploads SET created = created - 90000 WHERE state = 'receiving'"
+post "upload a third"          200 $US "{\"name\":\"c.mp3\",\"size\":10}"
+query "failed|not finished within a day" "a stale upload is dropped" \
+    "SELECT state, note FROM uploads WHERE name = 'b.mp3'"
+rm -r "$M/Uploads"
+service 0 "music-scan after the uploads" music-scan
+sqlite3 "$MDB" "DELETE FROM uploads"
 
 # ---- navidrome ---------------------------------------------------------------
 
@@ -2063,6 +2414,40 @@ post "name 64 bytes"           200 $DN "{\"uuid\":\"0A1B-C2D3\",\"name\":\"$(pri
 post "name"                    200 $DN '{"uuid":"0A1B-C2D3","name":"FiiO M11 Plus"}'
 post "name again"              200 $DN '{"uuid":"0A1B-C2D3","name":"Car player"}'
 query "0A1B-C2D3|Car player" "the latest name is kept" "SELECT uuid, name FROM daps"
+# Synced when plugged in: a named DAP only; nylm dap-plug does the rest.
+DAU=/api/music/dap/auto
+post "auto no uuid"            400 $DAU '{"auto":true}'
+post "auto bad uuid"           400 $DAU '{"uuid":"0a1b-c2d3","auto":true}'
+post "auto missing"            400 $DAU '{"uuid":"0A1B-C2D3"}'
+post "auto text"               400 $DAU '{"uuid":"0A1B-C2D3","auto":"yes"}'
+expect 415 "auto needs json"   -b "$JAR" -d '{"uuid":"0A1B-C2D3","auto":true}' "$B$DAU"
+post "auto, not named"         404 $DAU '{"uuid":"1234-ABCD","auto":true}'
+expect_body "name the DAP first" "auto message"
+post "auto on"                 200 $DAU '{"uuid":"0A1B-C2D3","auto":true}'
+query "1" "set to sync when plugged in" "SELECT auto FROM daps WHERE uuid = '0A1B-C2D3'"
+# plug WANT DESCRIPTION [args]: `nylm dap-plug args` exits with WANT.
+plug() {
+    want=$1 desc=$2
+    shift 2
+    if "$BIN" dap-plug "$@" >"$TMP/service.log" 2>&1; then got=0; else got=$?; fi
+    if [ "$got" = "$want" ]; then PASSED=$((PASSED + 1)); else
+        FAILED=$((FAILED + 1)); echo "FAIL: $desc: exit $got: $(cat "$TMP/service.log")"; fi
+}
+plug 2 "dap-plug without a uuid"
+plug 2 "dap-plug with two"          0A1B-C2D3 1234-ABCD
+plug 1 "dap-plug, not a uuid"       "0A1B-C2D3; reboot"
+logged "not a FAT or exFAT file system UUID" "dap-plug refuses it"
+plug 0 "dap-plug, a drive nylm does not sync" 1234-ABCD
+logged "1234-ABCD is not a DAP set to sync when plugged in" "dap-plug leaves it alone"
+query "0" "nothing recorded for it" "SELECT count(*) FROM audit WHERE action = 'dap-autosync'"
+# Set to sync, but the mount fails (no root actions here): recorded, nothing queued.
+plug 1 "dap-plug, the mount fails"  0A1B-C2D3
+logged "could not mount it" "dap-plug says why"
+query "udev|dap-autosync|{\"uuid\":\"0A1B-C2D3\"}|failed: could not mount it (see the log)" \
+    "the autosync is audited" "SELECT client, action, detail, result FROM audit WHERE action = 'dap-autosync'"
+query "0" "no sync queued" "SELECT count(*) FROM dap_syncs"
+post "auto off"                200 $DAU '{"uuid":"0A1B-C2D3","auto":false}'
+query "0" "no longer synced when plugged in" "SELECT auto FROM daps WHERE uuid = '0A1B-C2D3'"
 
 # What goes on a DAP: albums (by one of their tracks), tracks, playlists.
 DI=/api/music/dap/items
@@ -2080,7 +2465,7 @@ expect 400 "items bad uuid"    -b "$JAR" "$B$DI?uuid=0a1b-c2d3"
 expect 415 "add needs json"    -b "$JAR" -d "{\"uuid\":\"$DU\",\"track\":$DT}" "$B$DA"
 post "add no uuid"             400 $DA "{\"track\":$DT}"
 post "add nothing"             400 $DA "{\"uuid\":\"$DU\"}"
-expect_body "give one of 'album' (a track of it), 'track' or 'playlist'" "add message"
+expect_body "give one of 'album' (a track of it), 'track', 'playlist' or 'recipe'" "add message"
 post "add two things"          400 $DA "{\"uuid\":\"$DU\",\"track\":$DT,\"album\":$DT}"
 post "add album text"          400 $DA "{\"uuid\":\"$DU\",\"album\":\"Some Album\"}"
 expect_body "'album' must be the id of one of its tracks" "album message"
@@ -2102,7 +2487,7 @@ query "album|track" "what goes on the DAP" \
 expect 200 "items"             -b "$JAR" "$B$DI?uuid=$DU"
 expect_body "\"kind\":\"album\"," "the album is listed"
 expect_body "\"kind\":\"track\"," "the track is listed"
-expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|}}" "the album's tracks and size"
+expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"count\":null}" "the album's tracks and size"
 expect_body "\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|}}" "a track in a selected album counts once"
 DR=/api/music/dap/items/remove
 DID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'track'")
@@ -2111,6 +2496,29 @@ post "remove bad id"           400 $DR '{"id":"x"}'
 post "remove missing"          404 $DR '{"id":999999}'
 post "remove"                  200 $DR "{\"id\":$DID}"
 query "1" "removed" "SELECT count(*) FROM dap_items WHERE uuid = '$DU'"
+# Recipes, worked out at each sync: one of each kind a DAP.
+post "recipe other"            400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"all\"}"
+expect_body "'recipe' must be \\\"starred\\\", \\\"random\\\" or \\\"newest\\\"" "recipe message"
+post "recipe number"           400 $DA "{\"uuid\":\"$DU\",\"recipe\":1}"
+post "recipe and a track"      400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":3,\"track\":$DT}"
+post "random no count"         400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\"}"
+expect_body "'count' must be a whole number of albums from 1 to 200" "count message"
+post "random count 0"          400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":0}"
+post "random count 201"        400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":201}"
+post "random count text"       400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":\"5\"}"
+post "starred with a count"    400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\",\"count\":5}"
+post "starred, no navidrome"   503 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\"}"
+post "random 200"              200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":200}"
+expect_body '{"added":true}' "a recipe added"
+post "random again"            200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":7}"
+expect_body '{"added":false}' "a recipe once: its count changes"
+post "newest"                  200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"newest\",\"count\":1}"
+expect 200 "items with recipes" -b "$JAR" "$B$DI?uuid=$DU"
+expect_body '"kind":"random","album":null,"albumartist":null,"title":null,"artist":null,"playlist":null,"name":null,"track":null,"tracks":0,"size":0,"count":7}' "a recipe listed with its count"
+expect_body '"kind":"newest",' "the other recipe"
+DRID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'newest'")
+post "remove a recipe"         200 $DR "{\"id\":$DRID}"
+sqlite3 "$MDB" "DELETE FROM dap_items WHERE uuid = '$DU' AND kind = 'random'"
 
 # A sync: the password again, a DAP mounted, nothing else running.
 DS=/api/music/dap/sync
@@ -2224,6 +2632,23 @@ expect_body '{"units":[{"unit":"docker.service",' "units start with NYLM_UNITS"
 expect_body '{"unit":"wg-quick@wg0.service",' "a unit name as systemd completes it"
 expect_body '{"unit":"nylm.service",' "nylm's own units"
 expect_body '"unit":"nylm-disk-usage.service",' "nylm's jobs"
+
+# Every app's jobs at once, for the job panel (systemctl show, no root).
+expect 401 "jobs need login"     "$B/api/jobs"
+expect 200 "jobs"                -b "$JAR" "$B/api/jobs"
+expect_body '{"jobs":[{"unit":"nylm-music-scan.service",' "jobs start with the music scan"
+expect_body '"app":"music","label":"Library scan"}' "a job's app and label"
+expect_body '"unit":"nylm-update.service",' "the server app's jobs"
+expect_body '"app":"server","label":"Backup of nylm"}' "nylm's own backup"
+expect_body '"unit":"nylm-backup@immich.service",' "a backup entry's job"
+expect_body '"app":"server","label":"Backup of immich"}]}' "backup entries last"
+# The jobs nylm lists are the ones job-start starts (deploy/lib.sh).
+LISTED=$(grep -o '"unit":"[^"]*"' "$TMP/body" | sed 's/"unit":"\(.*\)"/\1/' | grep -v '@davis\|@immich' |
+         tr '\n' ' ')
+SCRIPT=$(sed -n '/^NYLM_JOB_UNITS="/,/"$/p' deploy/lib.sh | sed 's/^NYLM_JOB_UNITS=//' | tr -d '"' |
+         tr -s ' \n' '  ')
+[ "$LISTED" = "$SCRIPT" ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: jobs: nylm lists '$LISTED', lib.sh '$SCRIPT'"; }
 
 # Network: listening sockets from /proc/net, nylm's among them.
 expect 200 "ports"               -b "$JAR" "$B/api/server/ports"
@@ -2469,7 +2894,45 @@ refused "dap-mount, no drive"  "no drive has a file system with the UUID 0000-00
     "$TMP/dap-mount" 0000-0000
 refused "dap-umount, argument" "takes no arguments" "$TMP/dap-umount" x
 refused "dap-umount, nothing"  "no drive is mounted at $TMP/dap" "$TMP/dap-umount"
-refused "dap-sync, argument"   "takes no arguments" deploy/actions/dap-sync x
+# job-start, on a copy with a stand-in systemctl that notes what it starts.
+printf '#!/bin/sh\necho "$*" >>"%s/started"\n' "$TMP" >"$TMP/systemctl"
+chmod 755 "$TMP/systemctl"
+sed -e "s#/usr/local/lib/nylm/lib.sh#$TMP/lib.sh#" -e "s#/usr/bin/systemctl#$TMP/systemctl#" \
+    deploy/actions/job-start >"$TMP/job-start"
+refused "job-start, nothing"   "takes one unit name" "$TMP/job-start"
+refused "job-start, two"       "takes one unit name" "$TMP/job-start" nylm-qobuz.service x
+for bad in nylm.service docker.service nylm-qobuz nylm-musicbrainz@other.service \
+           nylm-backup@other.service nylm-backup@Davis.service nylm-backup@.service \
+           nylm-backup@davis.timer -nylm-qobuz.service 'nylm-qobuz.service x' ''; do
+    refused "job-start, $bad" "not one of nylm's jobs" "$TMP/job-start" "$bad"
+done
+for good in nylm-music-scan.service nylm-music-write.service nylm-music-move.service \
+            nylm-dap-sync.service nylm-qobuz.service nylm-musicbrainz@ids.service \
+            nylm-musicbrainz@genres.service nylm-disk-usage.service \
+            nylm-updates-check.service nylm-update.service nylm-backup@nylm.service \
+            nylm-backup@davis.service nylm-backup@immich.service; do
+    rm -f "$TMP/started"
+    if sh "$TMP/job-start" "$good" >"$TMP/lib.out" 2>&1 &&
+       [ "$(cat "$TMP/started")" = "start --no-block -- $good" ]; then PASSED=$((PASSED + 1))
+    else FAILED=$((FAILED + 1)); echo "FAIL: job-start $good: $(cat "$TMP/lib.out")"; fi
+done
+# unit-log gives the run's messages as written (cat: tabs stay tabs), on a
+# copy with stand-ins that note what they are asked.
+printf '#!/bin/sh\necho 0123abcd\n' >"$TMP/systemctl-id"
+printf '#!/bin/sh\necho "$*" >"%s/journalctl.args"\n' "$TMP" >"$TMP/journalctl"
+chmod 755 "$TMP/systemctl-id" "$TMP/journalctl"
+sed -e "s#/usr/local/lib/nylm/lib.sh#$TMP/lib.sh#" -e "s#/usr/bin/systemctl#$TMP/systemctl-id#" \
+    -e "s#/usr/bin/journalctl#$TMP/journalctl#" deploy/actions/unit-log >"$TMP/unit-log"
+if sh "$TMP/unit-log" nylm-disk-usage.service >"$TMP/lib.out" 2>&1 &&
+   [ "$(cat "$TMP/journalctl.args")" = \
+     "--no-pager --quiet --output=cat --lines=500 _SYSTEMD_INVOCATION_ID=0123abcd" ]; then
+    PASSED=$((PASSED + 1))
+else FAILED=$((FAILED + 1)); echo "FAIL: unit-log: $(cat "$TMP/lib.out" "$TMP/journalctl.args")"; fi
+refused "unit-log, not shown"  "not a unit nylm shows" "$TMP/unit-log" sshd.service
+lib ok "job unit, own"      'job_unit nylm-update.service'
+lib ok "job unit, entry"    'job_unit nylm-backup@davis.service'
+lib no "job unit, nylm"     'job_unit nylm.service'
+lib no "job unit, no entry" 'job_unit nylm-backup@x.service'
 for bad in 'davis' 'davis=' 'davis=/srv/a,' 'davis=,/srv/a' 'davis=/srv/a,,/srv/b' \
            'davis=/srv/../etc' 'davis=srv' 'Davis=/srv/a'; do
     name=${bad%%=*}
@@ -2640,6 +3103,24 @@ expect_header "set-cookie: nylm_session=; .*SameSite=Strict; Secure" "logout coo
     --cacert "$TLS/ca.crt" -X POST "$S/api/logout"
 expect_header "content-security-policy: default-src 'self'" "CSP header over https" \
     --cacert "$TLS/ca.crt" "$S/"
+CONNECTS=$(curl -s --cacert "$TLS/ca.crt" -o /dev/null -o /dev/null -w '%{num_connects} ' \
+    "$S/api/health" "$S/common.js")
+[ "$CONNECTS" = "1 0 " ] && PASSED=$((PASSED + 1)) ||
+    { FAILED=$((FAILED + 1)); echo "FAIL: https connection not kept open: connects $CONNECTS"; }
+sleep 4 | curl -s --max-time 6 "telnet://127.0.0.1:$PORT" >/dev/null 2>&1 &
+SILENT=$!
+sleep 1
+expect 200 "https while a silent connection is open" --max-time 2 --cacert "$TLS/ca.crt" \
+    "$S/api/health"
+wait "$SILENT"
+# A client that connected before resumes its TLS session (a shorter handshake).
+printf 'GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' |
+    openssl s_client -quiet -connect "127.0.0.1:$PORT" -CAfile "$TLS/ca.crt" \
+        -sess_out "$TMP/tls.sess" >/dev/null 2>&1
+printf 'GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' |
+    openssl s_client -connect "127.0.0.1:$PORT" -CAfile "$TLS/ca.crt" \
+        -sess_in "$TMP/tls.sess" 2>/dev/null | grep -q '^Reused' &&
+    PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: TLS session not resumed"; }
 stop
 grep -q "listening on https://127.0.0.1:$PORT" "$TMP/log" && PASSED=$((PASSED + 1)) ||
     { FAILED=$((FAILED + 1)); echo "FAIL: https listen address not logged"; }

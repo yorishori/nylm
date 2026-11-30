@@ -11,12 +11,12 @@
  *   ids     MusicBrainz album ids for albums without one, found by their
  *           names;
  *   genres  genres for albums without one, by their MusicBrainz album id.
- * What it finds is queued like any edit.
+ * What it finds is proposed: queued only when accepted in the Library.
  */
 
 #define MB_ID_LEN    36  /* a MusicBrainz id: lowercase hex 8-4-4-4-12 */
 #define MB_ALBUMS    10  /* albums looked up in one run */
-#define MB_GENRES    5   /* genres taken from MusicBrainz's votes, at most */
+#define MB_GENRES    3   /* genres taken from MusicBrainz's votes, at most */
 #define MB_LANGUAGES 3   /* languages of the lyrics taken, at most */
 #define MB_TRACKS    1000 /* tracks of a release read, at most */
 #define MB_MAX_GENRE 100 /* bytes in a genre taken from MusicBrainz */
@@ -108,8 +108,9 @@ struct mb_album {
 };
 
 /*
- * The next albums to look up, at most max, in the order of the albums list,
- * into out (in the arena): those whose tracks without a planned genre all
+ * The next albums to look up, at most max, the newest first (by their
+ * tracks' first scan), then in the order of the albums list, into out (in
+ * the arena): those whose tracks without a planned genre all
  * have one planned MusicBrainz album id, valid, that no lookup found
  * before (queued, none, not_found; a failed or skipped one is tried
  * again). The count, or -1 (logged).
@@ -117,11 +118,12 @@ struct mb_album {
 int mb_next_albums(struct mb_album *out, int max);
 
 /*
- * Queues g as the genre of a's tracks that still have no planned genre and
- * a's id, in batch. The caller holds the library lock and a transaction.
- * The number of tracks queued, or -1 (logged).
+ * Proposes g as the genre of a's tracks that still have no planned genre
+ * and a's id (replacing an open proposal). The caller holds the library
+ * lock and a transaction. The number of tracks proposed for, or -1
+ * (logged).
  */
-int mb_queue(const struct mb_album *a, const struct mb_genres *g, long long batch);
+int mb_propose(const struct mb_album *a, const struct mb_genres *g);
 
 /* Records the lookup of a: state (as the table allows), the genres (NULL:
  * none) and a note. 0 or -1 (logged). */
@@ -129,8 +131,8 @@ int mb_record(const struct mb_album *a, const char *state, const struct mb_genre
               const char *note);
 
 /*
- * The next albums to find an id for, at most max, in the order of the
- * albums list, into out (in the arena): by their planned album and album
+ * The next albums to find an id for, at most max, the newest first, then
+ * in the order of the albums list, into out (in the arena): by their planned album and album
  * artist (both present), none of whose tracks has a valid planned
  * MusicBrainz album id, not searched by these names before (queued,
  * unsure, not_found; failed or skipped are tried again). The count, or -1
@@ -139,11 +141,12 @@ int mb_record(const struct mb_album *a, const char *state, const struct mb_genre
 int mb_next_unidentified(struct mb_album *out, int max);
 
 /*
- * Queues mbid as the MusicBrainz album id of a's tracks that still have
- * no valid one, in batch. The caller holds the library lock and a
- * transaction. The number of tracks queued, or -1 (logged).
+ * Proposes mbid as the MusicBrainz album id of a's tracks that still have
+ * no valid one (replacing an open proposal). The caller holds the library
+ * lock and a transaction. The number of tracks proposed for, or -1
+ * (logged).
  */
-int mb_queue_id(const struct mb_album *a, const char *mbid, long long batch);
+int mb_propose_id(const struct mb_album *a, const char *mbid);
 
 /* Records the search for a: state (as the table allows), the id found
  * (NULL: none) and a note. 0 or -1 (logged). */
@@ -151,7 +154,7 @@ int mb_record_search(const struct mb_album *a, const char *state, const char *mb
                      const char *note);
 
 /* One run of the service: what is "ids" or "genres". Looks up the next
- * MB_ALBUMS albums and queues what it found. The exit status. */
+ * MB_ALBUMS albums and proposes what it found. The exit status. */
 int musicbrainz_run(const char *what);
 
 #endif

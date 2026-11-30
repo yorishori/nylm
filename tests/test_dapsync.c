@@ -11,6 +11,8 @@
 
 #include "../src/arena.h"
 #include "../src/dapsync.h"
+#include "../src/db.h"
+#include "../src/music.h"
 #include "test.h"
 
 static char root[] = "/tmp/nylm-test-dapsync-XXXXXX";
@@ -277,6 +279,97 @@ static void test_apply(void)
     CHECK(nftw(root, remove_one, 16, FTW_DEPTH | FTW_PHYS) == 0);
 }
 
+/* Runs sql on music_db. 0 or -1. */
+static int run(const char *sql)
+{
+    return sqlite3_exec(music_db, sql, NULL, NULL, NULL) == SQLITE_OK ? 0 : -1;
+}
+
+/* The plan's files (their paths below DAP_FOLDER) in order, joined by " ";
+ * "error: why" if it failed. *missing gets its missing count. */
+static const char *plan_of(const char *uuid, long long *missing)
+{
+    static char out[2048];
+    static struct dap_file files[64];
+    static struct dap_text texts[8];
+    struct dap_plan plan = { files, 0, texts, 0 };
+    char err[256] = "";
+    if (dap_build_plan(uuid, &plan, 8, missing, err, sizeof err) != 0) {
+        snprintf(out, sizeof out, "error: %s", err);
+        return out;
+    }
+    out[0] = '\0';
+    for (size_t i = 0; i < plan.nfiles; i++) {
+        size_t len = strlen(out);
+        snprintf(out + len, sizeof out - len, "%s%s", i ? " " : "", plan.files[i].dest);
+    }
+    return out;
+}
+
+/* The recipes: newest albums, random ones, worked out from the library at
+ * each sync; tracks it no longer has are counted missing. */
+static void test_plan_recipes(void)
+{
+    CHECK(mkdir(root, 0700) == 0); /* test_apply removed it */
+    char music[64], data[64], db[96];
+    snprintf(music, sizeof music, "%s/lib", root);
+    snprintf(data, sizeof data, "%s/data", root);
+    snprintf(db, sizeof db, "%s/music.db", data);
+    mkdir(music, 0755);
+    mkdir(data, 0755);
+    snprintf(db, sizeof db, "%s/music", data);
+    mkdir(db, 0755);
+    snprintf(db, sizeof db, "%s/music/music.db", data);
+    CHECK(music_configure(music, data) == 0);
+    music_db = db_open(db, music_migrations, music_migration_count);
+    CHECK(music_db != NULL);
+    put("lib/A/1.flac", "a1", 0);
+    put("lib/A/2.flac", "a2", 0);
+    put("lib/B/1.flac", "b1", 0);
+    put("lib/C/1.flac", "c1", 0);
+    char sql[1024];
+    snprintf(sql, sizeof sql,
+             "INSERT INTO tracks (path, size, ext, scanned, album, albumartist, added) VALUES"
+             " ('%s/A/1.flac', 2, 'flac', 1, 'A', 'X', 10),"
+             " ('%s/A/2.flac', 2, 'flac', 1, 'A', 'X', 10),"
+             " ('%s/B/1.flac', 2, 'flac', 1, 'B', 'X', 30),"
+             " ('%s/C/1.flac', 2, 'flac', 1, 'C', 'X', 20),"
+             " ('%s/D/gone.flac', 2, 'flac', 1, 'D', 'X', 5)", music, music, music, music, music);
+    CHECK(run(sql) == 0);
+    long long missing = -1;
+    CHECK_STR(plan_of("0A1B-C2D3", &missing), "");                 /* nothing selected */
+    CHECK(missing == 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('0A1B-C2D3', 'newest', 2)") == 0);
+    CHECK_STR(plan_of("0A1B-C2D3", &missing), "B/1.flac C/1.flac"); /* the 2 newest */
+    CHECK(run("UPDATE dap_items SET count = 4") == 0);
+    CHECK_STR(plan_of("0A1B-C2D3", &missing), "A/1.flac A/2.flac B/1.flac C/1.flac");
+    CHECK(missing == 1);                                           /* D's file is gone */
+    CHECK(run("DELETE FROM dap_items") == 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('0A1B-C2D3', 'random', 1)") == 0);
+    const char *one = plan_of("0A1B-C2D3", &missing);
+    CHECK(strcmp(one, "A/1.flac A/2.flac") == 0 || strcmp(one, "B/1.flac") == 0 ||
+          strcmp(one, "C/1.flac") == 0 || (one[0] == '\0' && missing == 1)); /* one album */
+    CHECK(run("UPDATE dap_items SET count = 200") == 0);
+    CHECK_STR(plan_of("0A1B-C2D3", &missing), "A/1.flac A/2.flac B/1.flac C/1.flac");
+    /* An album selected and in a recipe goes once. */
+    CHECK(run("INSERT INTO dap_items (uuid, kind, album, albumartist)"
+              " VALUES ('0A1B-C2D3', 'album', 'A', 'X')") == 0);
+    CHECK_STR(plan_of("0A1B-C2D3", &missing), "A/1.flac A/2.flac B/1.flac C/1.flac");
+    /* The table's rules: a count only for random and newest, 1 to 200. */
+    CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('0A1B-C2D3', 'newest', 0)") != 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('1A1B-C2D3', 'newest', 201)") != 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind) VALUES ('1A1B-C2D3', 'random')") != 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('1A1B-C2D3', 'starred', 3)") != 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind) VALUES ('1A1B-C2D3', 'starred')") == 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind) VALUES ('1A1B-C2D3', 'starred')") != 0);
+    /* Starred needs Navidrome: without it the sync changes nothing. */
+    CHECK_STR(plan_of("1A1B-C2D3", &missing),
+              "error: the selection has a playlist or starred music, but Navidrome is not set up");
+    sqlite3_close(music_db);
+    music_db = NULL;
+    CHECK(nftw(root, remove_one, 16, FTW_DEPTH | FTW_PHYS) == 0);
+}
+
 int main(void)
 {
     if (arena_init(1 << 24) != 0)
@@ -285,5 +378,6 @@ int main(void)
     test_fold();
     test_m3u8();
     test_apply();
+    test_plan_recipes();
     TEST_DONE();
 }

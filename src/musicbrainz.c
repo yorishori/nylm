@@ -3,16 +3,20 @@
  * src/https.c).
  *
  * A run of ids: the next MB_ALBUMS albums without a valid MusicBrainz album
- * id are searched for by their names; a release whose title and artist
- * credit are the same names (normalised) gives its id, queued for the
- * album's tracks as one batch. Anything less sure is left alone.
+ * id (the newest first) are searched for by their names; a release whose
+ * title and artist credit are the same names (normalised) gives its id,
+ * proposed for the album's tracks. Anything less sure is left alone.
  *
- * A run of genres: the next MB_ALBUMS albums without a genre that have a
+ * A run of genres: the next MB_ALBUMS albums (the newest first) without a
+ * genre that have a
  * MusicBrainz album id (a release id) are looked up: the release, then its
  * release group, whose genres (voted by MusicBrainz's users) are usually
  * the fuller ones; the release's own are used when the group has none.
- * The top MB_GENRES and the release's language are queued as the genre of
- * the album's tracks without one, as one batch, like any edit: nothing is written to the files here.
+ * The top MB_GENRES and the release's language are proposed as the genre
+ * of the album's tracks without one.
+ *
+ * Nothing is queued or written here: a proposal (proposals table) waits in
+ * the Library until it is accepted (queued as a change) or dismissed.
  * Every lookup is recorded, so an album is asked once.
  *
  * MusicBrainz allows one request a second and asks for a User-Agent that
@@ -376,24 +380,6 @@ const char *mb_pick_release(const cJSON *search, const char *album, const char *
 
 /* ---- the albums --------------------------------------------------------- */
 
-/* A track's planned value of single-valued field f ("" or absent: NULL). */
-#define PLANNED(f)                                                                    \
-    "nullif(coalesce((SELECT c.value FROM changes c WHERE c.state = 'pending'"        \
-    " AND c.track_id = t.id AND c.field = '" f "'), t." f "), '')"
-#define PLANNED_MBID PLANNED("musicbrainz_albumid")
-/* GLOB pattern of a valid MusicBrainz id (as mb_id_valid()). */
-#define HEX4 "[0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
-#define ID_GLOB "'" HEX4 HEX4 "-" HEX4 "-" HEX4 "-" HEX4 "-" HEX4 HEX4 HEX4 "'"
-/* The track has no planned genre: a pending change to none, or no pending
- * change and none in the file. */
-#define NO_GENRE                                                                      \
-    "CASE WHEN EXISTS (SELECT 1 FROM changes c WHERE c.state = 'pending'"             \
-    "  AND c.track_id = t.id AND c.field = 'genre')"                                  \
-    " THEN EXISTS (SELECT 1 FROM changes c WHERE c.state = 'pending'"                 \
-    "  AND c.track_id = t.id AND c.field = 'genre' AND json_array_length(c.value) = 0)" \
-    " ELSE NOT EXISTS (SELECT 1 FROM track_values v WHERE v.track_id = t.id"          \
-    "  AND v.field = 'genre') END"
-
 /* A copy of column col of st in the arena (NULL stays NULL); *bad set
  * when out of memory. */
 static const char *column_copy(sqlite3_stmt *st, int col, int *bad)
@@ -453,14 +439,15 @@ static int searched(const char *album, const char *albumartist)
 static int next_albums(int ids, struct mb_album *out, int max)
 {
     sqlite3_stmt *st = db_prepare(music_db, ids
-        ? "SELECT id, album, albumartist, mbid FROM (SELECT t.id, " PLANNED("album")
-          " AS album, " PLANNED("albumartist") " AS albumartist, " PLANNED_MBID " AS mbid"
-          " FROM tracks t) ORDER BY albumartist COLLATE NOCASE, album COLLATE NOCASE,"
-          " albumartist, album, id"
-        : "SELECT t.id, t.album, t.albumartist, " PLANNED_MBID " FROM tracks t"
-          " WHERE " NO_GENRE
-          " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"
-          " t.album, t.id");
+        ? "SELECT id, album, albumartist, mbid FROM (SELECT t.id, " MUSIC_PLANNED("album")
+          " AS album, " MUSIC_PLANNED("albumartist") " AS albumartist, " MUSIC_PLANNED_MBID " AS mbid"
+          ", t.added FROM tracks t)"
+          " ORDER BY max(added) OVER (PARTITION BY album, albumartist) DESC,"
+          " albumartist COLLATE NOCASE, album COLLATE NOCASE, albumartist, album, id"
+        : "SELECT t.id, t.album, t.albumartist, " MUSIC_PLANNED_MBID " FROM tracks t"
+          " WHERE " MUSIC_NO_GENRE
+          " ORDER BY max(t.added) OVER (PARTITION BY t.album, t.albumartist) DESC,"
+          " t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist, t.album, t.id");
     if (st == NULL)
         return -1;
     /* The tracks of the album being read; it is kept if it qualifies. */
@@ -552,31 +539,36 @@ static const char *genres_json(const struct mb_genres *g)
     return music_values_json(&v);
 }
 
-int mb_queue(const struct mb_album *a, const struct mb_genres *g, long long batch)
+/* Upserts a track's open proposal: ?1 the track (alias t), ?2 the field,
+ * ?3 the value; followed by the conditions on t, from WHERE. */
+#define PROPOSE                                                                        \
+    "INSERT INTO proposals (track_id, field, value, source)"                           \
+    " SELECT t.id, ?2, ?3, 'musicbrainz' FROM tracks t WHERE t.id = ?1 AND "
+#define PROPOSE_END                                                                    \
+    " ON CONFLICT (track_id, field) WHERE state = 'open' DO UPDATE SET"                \
+    "  value = excluded.value, made = excluded.made"
+
+int mb_propose(const struct mb_album *a, const struct mb_genres *g)
 {
     const char *value = genres_json(g);
     sqlite3_stmt *st = value != NULL ? db_prepare(music_db,
-        "INSERT INTO changes (batch, track_id, field, value)"
-        " SELECT ?1, t.id, 'genre', ?3 FROM tracks t"
-        " WHERE t.id = ?2 AND " NO_GENRE " AND " PLANNED_MBID " = ?4"
-        " ON CONFLICT (track_id, field) WHERE state = 'pending' DO UPDATE SET"
-        "  batch = excluded.batch, value = excluded.value") : NULL;
-    int queued = 0;
-    int rc = st != NULL && sqlite3_bind_int64(st, 1, batch) == SQLITE_OK &&
+        PROPOSE MUSIC_NO_GENRE " AND " MUSIC_PLANNED_MBID " = ?4" PROPOSE_END) : NULL;
+    int proposed = 0;
+    int rc = st != NULL && sqlite3_bind_text(st, 2, "genre", -1, SQLITE_STATIC) == SQLITE_OK &&
                      sqlite3_bind_text(st, 3, value, -1, SQLITE_STATIC) == SQLITE_OK &&
                      sqlite3_bind_text(st, 4, a->mbid, -1, SQLITE_STATIC) == SQLITE_OK
                  ? SQLITE_DONE
                  : SQLITE_ERROR;
     for (size_t i = 0; rc == SQLITE_DONE && i < a->ntracks; i++) {
-        rc = sqlite3_bind_int64(st, 2, a->tracks[i]) == SQLITE_OK ? sqlite3_step(st)
+        rc = sqlite3_bind_int64(st, 1, a->tracks[i]) == SQLITE_OK ? sqlite3_step(st)
                                                                    : SQLITE_ERROR;
-        queued += rc == SQLITE_DONE && sqlite3_changes(music_db) > 0;
+        proposed += rc == SQLITE_DONE && sqlite3_changes(music_db) > 0;
         sqlite3_reset(st);
     }
     if (rc != SQLITE_DONE)
-        db_log_error(music_db, "musicbrainz: queue");
+        db_log_error(music_db, "musicbrainz: propose");
     sqlite3_finalize(st);
-    return rc == SQLITE_DONE ? queued : -1;
+    return rc == SQLITE_DONE ? proposed : -1;
 }
 
 int mb_record(const struct mb_album *a, const char *state, const struct mb_genres *g,
@@ -601,29 +593,26 @@ int mb_record(const struct mb_album *a, const char *state, const struct mb_genre
     return rc == SQLITE_DONE ? 0 : -1;
 }
 
-int mb_queue_id(const struct mb_album *a, const char *mbid, long long batch)
+int mb_propose_id(const struct mb_album *a, const char *mbid)
 {
     sqlite3_stmt *st = db_prepare(music_db,
-        "INSERT INTO changes (batch, track_id, field, value)"
-        " SELECT ?1, t.id, 'musicbrainz_albumid', ?3 FROM tracks t"
-        " WHERE t.id = ?2 AND coalesce(" PLANNED_MBID ", '') NOT GLOB " ID_GLOB
-        " ON CONFLICT (track_id, field) WHERE state = 'pending' DO UPDATE SET"
-        "  batch = excluded.batch, value = excluded.value");
-    int queued = 0;
-    int rc = st != NULL && sqlite3_bind_int64(st, 1, batch) == SQLITE_OK &&
+        PROPOSE "coalesce(" MUSIC_PLANNED_MBID ", '') NOT GLOB " MUSIC_ID_GLOB PROPOSE_END);
+    int proposed = 0;
+    int rc = st != NULL &&
+                     sqlite3_bind_text(st, 2, "musicbrainz_albumid", -1, SQLITE_STATIC) == SQLITE_OK &&
                      sqlite3_bind_text(st, 3, mbid, -1, SQLITE_STATIC) == SQLITE_OK
                  ? SQLITE_DONE
                  : SQLITE_ERROR;
     for (size_t i = 0; rc == SQLITE_DONE && i < a->ntracks; i++) {
-        rc = sqlite3_bind_int64(st, 2, a->tracks[i]) == SQLITE_OK ? sqlite3_step(st)
+        rc = sqlite3_bind_int64(st, 1, a->tracks[i]) == SQLITE_OK ? sqlite3_step(st)
                                                                    : SQLITE_ERROR;
-        queued += rc == SQLITE_DONE && sqlite3_changes(music_db) > 0;
+        proposed += rc == SQLITE_DONE && sqlite3_changes(music_db) > 0;
         sqlite3_reset(st);
     }
     if (rc != SQLITE_DONE)
-        db_log_error(music_db, "musicbrainz: queue an id");
+        db_log_error(music_db, "musicbrainz: propose an id");
     sqlite3_finalize(st);
-    return rc == SQLITE_DONE ? queued : -1;
+    return rc == SQLITE_DONE ? proposed : -1;
 }
 
 int mb_record_search(const struct mb_album *a, const char *state, const char *mbid,
@@ -847,30 +836,22 @@ struct result {
 };
 
 /*
- * Queues what was found (state "queued": the ids or the genres) and
+ * Proposes what was found (state "queued": the ids or the genres) and
  * records every lookup or search, in one transaction under the library
  * lock. An album that got an id or a genre meanwhile is recorded as
- * skipped. *queued gets the tracks queued. 0 or -1 (logged).
+ * skipped. *proposed gets the tracks proposed for. 0 or -1 (logged).
  */
-static int save(int ids, struct mb_album *albums, int n, struct result *res, int *queued)
+static int save(int ids, struct mb_album *albums, int n, struct result *res, int *proposed)
 {
     int lock = library_lock();
     if (lock < 0)
         return -1;
-    long long batch = -1;
     int rc = db_exec(music_db, "BEGIN IMMEDIATE");
-    sqlite3_stmt *st = rc == 0 ? db_prepare(music_db,
-        "SELECT coalesce(max(batch), 0) + 1 FROM changes") : NULL;
-    if (st != NULL && sqlite3_step(st) == SQLITE_ROW)
-        batch = sqlite3_column_int64(st, 0);
-    else
-        rc = -1;
-    sqlite3_finalize(st);
     for (int i = 0; rc == 0 && i < n; i++) {
         struct result *r = &res[i];
         if (strcmp(r->state, "queued") == 0) {
-            int q = ids ? mb_queue_id(&albums[i], r->mbid, batch)
-                        : mb_queue(&albums[i], &r->genres, batch);
+            int q = ids ? mb_propose_id(&albums[i], r->mbid)
+                        : mb_propose(&albums[i], &r->genres);
             if (q < 0)
                 rc = -1;
             else if (q == 0) {
@@ -878,7 +859,7 @@ static int save(int ids, struct mb_album *albums, int n, struct result *res, int
                 snprintf(r->note, NOTE_LEN, ids ? "the album has an id now"
                                                 : "the album has a genre now");
             }
-            *queued += q > 0 ? q : 0;
+            *proposed += q > 0 ? q : 0;
         }
         if (rc == 0)
             rc = ids ? mb_record_search(&albums[i], r->state, r->mbid[0] != '\0' ? r->mbid : NULL,
@@ -915,11 +896,11 @@ int musicbrainz_run(const char *what)
                albums[i].album != NULL ? albums[i].album : "no album name", r->state,
                id[0] != '\0' ? " " : "", id, r->note[0] != '\0' ? ", " : "", r->note);
     }
-    int queued = 0;
-    int rc = n < 0 ? -1 : n > 0 ? save(ids, albums, n, res, &queued) : 0;
+    int proposed = 0;
+    int rc = n < 0 ? -1 : n > 0 ? save(ids, albums, n, res, &proposed) : 0;
     if (rc == 0)
-        printf("musicbrainz: %d albums looked up, %s queued for %d tracks\n", n,
-               ids ? "ids" : "genres", queued);
+        printf("musicbrainz: %d albums looked up, %s proposed for %d tracks\n", n,
+               ids ? "ids" : "genres", proposed);
     music_unlock(lock);
     return rc == 0 ? 0 : 1;
 }

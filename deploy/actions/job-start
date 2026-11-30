@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts one of nylm's jobs, its systemd unit, and returns at once (the
+# unit runs on its own). Argument: the unit, one of NYLM_JOB_UNITS in
+# lib.sh or nylm-backup@NAME.service for an entry in NYLM_BACKUP.
+set -eu
+. /usr/local/lib/nylm/lib.sh
+[ "$#" -eq 1 ] || die "takes one unit name"
+job_unit "$1" || die "not one of nylm's jobs: $1"
+exec /usr/bin/systemctl start --no-block -- "$1"

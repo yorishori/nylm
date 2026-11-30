@@ -15,6 +15,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,7 @@
 #include "audit.h"
 #include "db.h"
 #include "dupes.h"
+#include "jobs.h"
 #include "json.h"
 #include "move.h"
 #include "music.h"
@@ -38,6 +40,7 @@
 
 #define ID_MAX       9007199254740991LL /* 2^53 - 1: exact in a JSON number */
 #define MAX_TRACKS   2000  /* tracks in one album page, one refresh */
+#define SAVE_FREE_TRACKS 100 /* an album's Save without the password: more is massive */
 #define MAX_EDITS    2000  /* track changes in one request */
 #define MAX_LIST     5000  /* rows in a list of values or pending changes */
 #define MAX_HISTORY  300   /* written changes listed */
@@ -358,7 +361,8 @@ static int add_last_scan(cJSON *obj)
 /*
  * GET /api/music: whether music is set up, the folder, which service runs
  * (busy: "scan", "write", "busy" or null), the scan running now (path null:
- * the whole library) and how many wait, pending changes, the last scan of
+ * the whole library) and how many wait, pending changes, the albums with
+ * open proposals a track still needs (proposals), the last scan of
  * the whole library, counts of the library, whether Navidrome is set up
  * (navidrome) and its latest scan or check (navidrome_scan: id, reason,
  * started, finished, state, note; null if none or not set up).
@@ -377,8 +381,12 @@ void music_overview(struct request *req, struct response *res)
         single_number("SELECT count(*) FROM (SELECT 1 FROM tracks GROUP BY album, albumartist)", 0);
     long long pending = single_number("SELECT count(*) FROM changes WHERE state = 'pending'", 0);
     long long queued = single_number("SELECT count(*) FROM scans WHERE state = 'queued'", 0);
+    long long proposals = single_number(
+        "SELECT count(*) FROM (SELECT 1 FROM proposals p JOIN tracks t ON t.id = p.track_id"
+        " WHERE p.state = 'open' AND " MUSIC_PROPOSAL_NEEDED " GROUP BY t.album, t.albumartist)",
+        0);
     if (error || stats == NULL || tracks < 0 || size < 0 || albums < 0 || pending < 0 ||
-        queued < 0 || cJSON_AddBoolToObject(obj, "configured", configured) == NULL ||
+        queued < 0 || proposals < 0 || cJSON_AddBoolToObject(obj, "configured", configured) == NULL ||
         cJSON_AddBoolToObject(obj, "available", configured && music_available()) == NULL ||
         (configured ? cJSON_AddStringToObject(obj, "root", music_root())
                     : cJSON_AddNullToObject(obj, "root")) == NULL ||
@@ -386,6 +394,7 @@ void music_overview(struct request *req, struct response *res)
                       : cJSON_AddNullToObject(obj, "busy")) == NULL ||
         cJSON_AddNumberToObject(obj, "pending", (double)pending) == NULL ||
         cJSON_AddNumberToObject(obj, "queued_scans", (double)queued) == NULL ||
+        cJSON_AddNumberToObject(obj, "proposals", (double)proposals) == NULL ||
         cJSON_AddNumberToObject(stats, "tracks", (double)tracks) == NULL ||
         cJSON_AddNumberToObject(stats, "albums", (double)albums) == NULL ||
         cJSON_AddNumberToObject(stats, "size", (double)size) == NULL ||
@@ -445,11 +454,12 @@ fail:
 #define ALBUMS_SQL                                                                     \
     "SELECT t.id, t.album, t.albumartist, " PLANNED("album") ", " PLANNED("albumartist") \
     ", " PLANNED("date") ", " PLANNED("compilation") ", " PLANNED_LIST("genre") ", "   \
-    PLANNED_LIST("composer") ", " MUSIC_TAG_COLUMNS                                    \
+    PLANNED_LIST("composer") ", t.added, " MUSIC_TAG_COLUMNS                           \
     " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
     " t.album, t.id"
-#define ALBUMS_TAGS_COL (3 + (int)NALBUM_FIELDS)
+#define ALBUMS_ADDED_COL (3 + (int)NALBUM_FIELDS)
+#define ALBUMS_TAGS_COL (4 + (int)NALBUM_FIELDS)
 
 /* What an album row says about its tracks, gathered track by track. */
 struct album_sum {
@@ -458,6 +468,7 @@ struct album_sum {
     uint64_t hash[NALBUM_FIELDS], artist, pictures;
     unsigned mixed, changed, empty, missing, invalid;
     int several_artists, all_compilation, no_art, mixed_art;
+    long long added;              /* the newest track's first scan */
     char cover[ART_HASH_LEN + 1]; /* "" if no track has a picture */
     int cover_front;              /* cover is a "Front Cover" */
 };
@@ -501,6 +512,7 @@ static int album_end(const struct album_sum *a)
             return -1;
     }
     return cJSON_AddNumberToObject(row, "tracks", a->tracks) != NULL &&
+                   cJSON_AddNumberToObject(row, "added", (double)a->added) != NULL &&
                    add_field_names(row, "mixed", a->mixed) != NULL &&
                    add_field_names(row, "changed", a->changed) != NULL &&
                    add_field_names(row, "empty", a->empty) != NULL &&
@@ -535,8 +547,9 @@ static int new_album(sqlite3_stmt *st, const char **album, const char **artist, 
  * value for, the tags a track has an invalid value in),
  * whether the tracks have several artists without being a compilation,
  * and whether a track has no picture; cover (the hash of the planned
- * front cover, else of the first picture; null if none) and whether the
- * tracks' pictures differ (mixed_art).
+ * front cover, else of the first picture; null if none), whether the
+ * tracks' pictures differ (mixed_art), and added (when its newest track
+ * was first scanned).
  */
 void music_albums(struct request *req, struct response *res)
 {
@@ -604,6 +617,8 @@ void music_albums(struct request *req, struct response *res)
         a.mixed_art |= a.tracks > 0 && pictures != a.pictures;
         a.pictures = a.tracks == 0 ? pictures : a.pictures;
         find_cover(&a, &t);
+        long long added = sqlite3_column_int64(st, ALBUMS_ADDED_COL);
+        a.added = added > a.added ? added : a.added;
         a.changed |= changed;
         a.missing |= missing;
         a.invalid |= invalid;
@@ -915,8 +930,9 @@ static int add_blocked(cJSON *blocked, const cJSON *pending)
  * files' album and album artist), track and change; now is the file's
  * value), how many there are, the tags that keep the write service from
  * writing a listed track, each with its change (add_blocked()), and the
- * latest written ones (done, warning, failed) with their notes and the
- * track's album, album artist and title now. track and path are null when
+ * latest written ones (done, warning, failed) with their notes, the
+ * track's album, album artist and title now, the write that took each
+ * (run) and the value it replaced (old; null before nylm kept it). track and path are null when
  * a scan removed the track. Genre and composer values are JSON arrays.
  */
 void music_changes(struct request *req, struct response *res)
@@ -933,12 +949,12 @@ void music_changes(struct request *req, struct response *res)
         " t.album COLLATE NOCASE, t.albumartist, t.album, t.path, c.id");
     sqlite3_stmt *b = history == NULL ? NULL : db_prepare(music_db,
         "SELECT c.id, c.batch, c.track_id AS track, t.path, t.album, t.albumartist, t.title,"
-        " c.field, c.value, c.started, c.finished, c.state, c.note FROM changes c"
+        " c.field, c.value, c.started, c.finished, c.state, c.note, c.run, c.old FROM changes c"
         " LEFT JOIN tracks t ON t.id = c.track_id"
         " WHERE c.done = 1 ORDER BY c.finished DESC, c.id DESC LIMIT 300");
     int ok = a != NULL && b != NULL && count >= 0 &&
              cJSON_AddNumberToObject(obj, "count", (double)count) != NULL &&
-             add_rows(pending, a, 9, MAX_LIST) == 0 && add_rows(history, b, 13, MAX_HISTORY) == 0;
+             add_rows(pending, a, 9, MAX_LIST) == 0 && add_rows(history, b, 15, MAX_HISTORY) == 0;
     sqlite3_finalize(a);
     sqlite3_finalize(b);
     cJSON *blocked = ok ? cJSON_AddArrayToObject(obj, "blocked") : NULL;
@@ -2117,8 +2133,8 @@ void music_discard(struct request *req, struct response *res)
 
 /* ---- fixes: a few albums at a time --------------------------------------- */
 
-#define FIX_ALBUMS  10 /* albums one fix changes at once */
-#define FIX_SKIPPED 50 /* albums left alone named in the reply, at most */
+#define FIX_LISTED  500 /* albums a fix changes listed in the reply, at most */
+#define FIX_SKIPPED 50  /* albums left alone named in the reply, at most */
 
 /*
  * What a fix makes of one track's planned tags t: 1 and e filled (the
@@ -2197,18 +2213,20 @@ static long long fix_album(const struct fix_track *t, long long n, fix_fn fn, co
 }
 
 /*
- * Runs a fix: find (SQL; ?1 bound to bind unless NULL) gives the tracks
- * that may need it (id, album, albumartist) in album order; fn makes
- * each one's edit. Queues, as one batch, the edits of the first
- * FIX_ALBUMS albums it changes; an album fn says to leave alone, or whose
- * edits would break the rules, is skipped and named (the first
- * FIX_SKIPPED). Replies
- *   200 {batch, albums, queued, dropped, skipped, left_alone: [{track,
- *        album, albumartist}], more}
- * more: the albums after those that were not looked at.
+ * Runs a fix over every album: find (SQL; ?1 bound to bind unless NULL)
+ * gives the tracks that may need it (id, album, albumartist) in album
+ * order; fn makes each one's edit. Queues the edits as one batch, like
+ * any edit (dry: works them out the same, then queues nothing); an album
+ * fn says to leave alone, or whose edits would break the rules, is
+ * skipped and named (the first FIX_SKIPPED). Replies
+ *   200 {left_alone: [{track, album, albumartist}], changes: [{track,
+ *        album, albumartist, tracks, value}], batch, albums, queued,
+ *        dropped, skipped}
+ * changes: the albums it changes (the first FIX_LISTED), each with how
+ * many tracks and the first track's new value; batch -1 when dry.
  */
 static void run_fix(struct response *res, const char *what, const char *find_sql,
-                    const char *bind, fix_fn fn, const void *ctx)
+                    const char *bind, fix_fn fn, const void *ctx, int dry)
 {
     int lock = lock_for_write(res);
     if (lock < 0)
@@ -2216,12 +2234,15 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
     struct fix_track *tracks = NULL;
     struct edit *edits = NULL;
     long long n = -1, batch = -1, *skipped = NULL;
-    int albums = 0, queued = 0, dropped = 0, nskipped = 0, more = 0;
+    int albums = 0, queued = 0, dropped = 0, nskipped = 0;
+    /* Made before the albums' scratch memory, which is rewound after each. */
+    cJSON *out = cJSON_CreateObject();
+    cJSON *changes = out != NULL ? cJSON_CreateArray() : NULL;
     sqlite3_stmt *find = db_prepare(music_db, find_sql);
     sqlite3_stmt *track = find != NULL ? db_prepare(music_db,
         "SELECT " MUSIC_TAG_COLUMNS " FROM tracks t WHERE t.id = ?") : NULL;
     sqlite3_stmt *pending = track != NULL ? db_prepare(music_db, PENDING_SQL) : NULL;
-    int rc = pending != NULL ? db_exec(music_db, "BEGIN IMMEDIATE") : -1;
+    int rc = pending != NULL && changes != NULL ? db_exec(music_db, "BEGIN IMMEDIATE") : -1;
     long long count = rc == 0 ? single_number("SELECT count(*) FROM tracks", 0) : -1;
     if (count < 0 || (tracks = arena_alloc((size_t)(count + 1) * sizeof *tracks)) == NULL ||
         (edits = arena_alloc((size_t)(count + 1) * sizeof *edits)) == NULL ||
@@ -2234,10 +2255,6 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
                           same_text(tracks[end].albumartist, tracks[i].albumartist);
              end++)
             ;
-        if (albums == FIX_ALBUMS) {
-            more = 1;
-            break;
-        }
         size_t mark = arena_mark();
         long long k = fix_album(&tracks[i], end - i, fn, ctx, track, pending, edits);
         if (k == FIX_LEAVE) {
@@ -2251,10 +2268,28 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
                                           0)) < 0) {
             rc = -1;
         }
-        int before = queued + dropped;
+        int before = queued;
         for (long long e = 0; rc == 0 && k > 0 && e < k; e++)
             rc = queue_one(&edits[e], batch, track, &queued, &dropped);
-        albums += queued + dropped > before;
+        if (rc == 0 && queued > before) {
+            /* Listed: its memory is kept (the reply is in the arena). */
+            if (albums++ < FIX_LISTED) {
+                cJSON *item = cJSON_CreateObject();
+                cJSON *value = cJSON_CreateString(edits[0].stored);
+                if (item == NULL || value == NULL || !cJSON_AddItemToArray(changes, item) ||
+                    cJSON_AddNumberToObject(item, "track", (double)tracks[i].id) == NULL ||
+                    (tracks[i].album != NULL
+                         ? cJSON_AddStringToObject(item, "album", tracks[i].album)
+                         : cJSON_AddNullToObject(item, "album")) == NULL ||
+                    (tracks[i].albumartist != NULL
+                         ? cJSON_AddStringToObject(item, "albumartist", tracks[i].albumartist)
+                         : cJSON_AddNullToObject(item, "albumartist")) == NULL ||
+                    cJSON_AddNumberToObject(item, "tracks", queued - before) == NULL ||
+                    !cJSON_AddItemToObject(item, "value", value))
+                    rc = -1;
+                continue;
+            }
+        }
         arena_rewind(mark);
     }
     if (rc != 0)
@@ -2262,13 +2297,12 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
     sqlite3_finalize(find);
     sqlite3_finalize(track);
     sqlite3_finalize(pending);
-    if (rc == 0)
+    if (rc == 0 && !dry)
         rc = db_exec(music_db, "COMMIT");
-    if (rc != 0 && sqlite3_get_autocommit(music_db) == 0)
+    if ((rc != 0 || dry) && sqlite3_get_autocommit(music_db) == 0)
         db_exec(music_db, "ROLLBACK");
     music_unlock(lock);
 
-    cJSON *out = cJSON_CreateObject();
     cJSON *list = out != NULL ? cJSON_AddArrayToObject(out, "left_alone") : NULL;
     for (int i = 0; list != NULL && i < nskipped && i < FIX_SKIPPED; i++) {
         const struct fix_track *t = &tracks[skipped[i]];
@@ -2281,12 +2315,12 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
                                     : cJSON_AddNullToObject(item, "albumartist")) == NULL)
             list = NULL;
     }
-    if (rc != 0 || list == NULL || cJSON_AddNumberToObject(out, "batch", (double)batch) == NULL ||
+    if (rc != 0 || list == NULL || !cJSON_AddItemToObject(out, "changes", changes) ||
+        cJSON_AddNumberToObject(out, "batch", dry ? -1.0 : (double)batch) == NULL ||
         cJSON_AddNumberToObject(out, "albums", albums) == NULL ||
         cJSON_AddNumberToObject(out, "queued", queued) == NULL ||
         cJSON_AddNumberToObject(out, "dropped", dropped) == NULL ||
-        cJSON_AddNumberToObject(out, "skipped", nskipped) == NULL ||
-        cJSON_AddBoolToObject(out, "more", more) == NULL) {
+        cJSON_AddNumberToObject(out, "skipped", nskipped) == NULL) {
         json_error(res, 500, "internal error");
         return;
     }
@@ -2310,11 +2344,24 @@ static int split_fix(const struct tags *t, const void *ctx, struct edit *e)
     return e->stored != NULL ? 1 : -1;
 }
 
+/* Reads the optional "dry" of a fix's body into *dry (absent: 0). 1, or 0
+ * after replying 400. */
+static int fix_dry(const cJSON *body, struct response *res, int *dry)
+{
+    *dry = 0;
+    const char *err = cJSON_GetObjectItemCaseSensitive(body, "dry") != NULL
+                          ? json_get_bool(body, "dry", dry)
+                          : NULL;
+    if (err != NULL)
+        json_error(res, 400, err);
+    return err == NULL;
+}
+
 /*
- * POST /api/music/fix/split-genres {"delimiter": "," | ";" | ":"}: in the
- * next FIX_ALBUMS albums with a planned genre that holds the delimiter,
- * splits each such genre into several (tags_split_genres()). An album
- * whose genres would then break the rules is left alone. -> run_fix()
+ * POST /api/music/fix/split-genres {"delimiter": "," | ";" | ":", dry?}:
+ * in every album with a planned genre that holds the delimiter, splits
+ * each such genre into several (tags_split_genres()). An album whose
+ * genres would then break the rules is left alone. -> run_fix()
  */
 void music_fix_split(struct request *req, struct response *res)
 {
@@ -2326,11 +2373,14 @@ void music_fix_split(struct request *req, struct response *res)
         json_error(res, 400, "'delimiter' must be one of , ; :");
         return;
     }
+    int dry;
+    if (!fix_dry(body, res, &dry))
+        return;
     run_fix(res, "splitting genres",
             PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE EXISTS"
             " (SELECT 1 FROM pv WHERE pv.track_id = t.id AND pv.field = 'genre'"
             "  AND instr(pv.value, ?1) > 0)" FIX_ORDER,
-            d, split_fix, d);
+            d, split_fix, d, dry);
 }
 
 /* The album artist as the only composer, unless the track is a
@@ -2351,19 +2401,21 @@ static int composer_fix(const struct tags *t, const void *ctx, struct edit *e)
 }
 
 /*
- * POST /api/music/fix/composers {}: in the next FIX_ALBUMS albums with a
- * track without a planned composer, makes the album artist each such
- * track's composer; compilations are not changed, an album without an
- * album artist is left alone. -> run_fix()
+ * POST /api/music/fix/composers {dry?}: in every album with a track without
+ * a planned composer, makes the album artist each such track's composer;
+ * compilations are not changed, an album without an album artist is left
+ * alone. -> run_fix()
  */
 void music_fix_composers(struct request *req, struct response *res)
 {
-    if (json_body(req, res) == NULL)
+    cJSON *body = json_body(req, res);
+    int dry;
+    if (body == NULL || !fix_dry(body, res, &dry))
         return;
     run_fix(res, "composers from album artists",
             PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE NOT EXISTS"
             " (SELECT 1 FROM pv WHERE pv.track_id = t.id AND pv.field = 'composer')" FIX_ORDER,
-            NULL, composer_fix, NULL);
+            NULL, composer_fix, NULL, dry);
 }
 
 /* ---- fixes: stray tags --------------------------------------------------- */
@@ -2694,12 +2746,14 @@ static int navidrome_answers(struct response *res, const char *what)
 }
 
 /*
- * Records the start in the audit table and runs the root action, which
- * starts the service; the caller holds the lock, so no service can start
- * in between, and has done what the service needs (rc 0) or not. -> 202
+ * Records the start (action, in the audit table) and starts the service's
+ * unit (root action job-start); the caller holds the lock, so no service
+ * can start in between, and has done what the service needs (rc 0) or
+ * not. Not jobs_start(): the audit row commits in the same transaction as
+ * what the service needs, so neither is there without the other. -> 202
  */
 static void start_action(struct request *req, struct response *res, int lock, int rc,
-                         const char *action, const char *arg, const char *detail)
+                         const char *action, const char *unit, const char *detail)
 {
     long long audit = rc == 0 ? audit_begin(music_db, req, action, detail) : -1;
     if (audit < 0) {
@@ -2718,7 +2772,7 @@ static void start_action(struct request *req, struct response *res, int lock, in
     }
     /* The service waits a moment for this lock, so it starts after we
      * release it. */
-    int started = action_run(action, arg) == 0;
+    int started = action_run("job-start", unit) == 0;
     audit_end(music_db, audit,
               started ? "ok: started" : "failed: the action did not start the service");
     music_unlock(lock);
@@ -2771,7 +2825,7 @@ void music_scan_start(struct request *req, struct response *res)
         sqlite3_finalize(st);
     char detail[64];
     snprintf(detail, sizeof detail, track != 0 ? "{\"album_of_track\":%lld}" : "{}", track);
-    start_action(req, res, lock, rc, "music-scan", NULL, detail);
+    start_action(req, res, lock, rc, "music-scan", "nylm-music-scan.service", detail);
 }
 
 /*
@@ -2854,7 +2908,7 @@ void music_move_start(struct request *req, struct response *res)
         music_unlock(lock);
         return;
     }
-    start_action(req, res, lock, 0, "music-move", NULL, "{}");
+    start_action(req, res, lock, 0, "music-move", "nylm-music-move.service", "{}");
 }
 
 /* ---- Qobuz ------------------------------------------------------------ */
@@ -2989,7 +3043,7 @@ void music_qobuz_start(struct request *req, struct response *res)
     char detail[64];
     snprintf(detail, sizeof detail, "{\"login\":%s,\"albums\":%d}", login != NULL ? "true" : "false",
              nurls);
-    start_action(req, res, lock, rc, "qobuz", NULL, detail);
+    start_action(req, res, lock, rc, "qobuz", "nylm-qobuz.service", detail);
 }
 
 /* ---- MusicBrainz ------------------------------------------------------- */
@@ -3065,7 +3119,7 @@ void music_musicbrainz_start(struct request *req, struct response *res)
         return;
     }
     /* A constant, not the request's text, goes to the action. */
-    const char *arg = strcmp(what, "ids") == 0 ? "ids" : "genres";
+    int ids = strcmp(what, "ids") == 0;
     int lock = music_musicbrainz_lock(0);
     if (lock < 0) {
         json_error(res, lock == MUSIC_BUSY ? 409 : 500,
@@ -3073,8 +3127,66 @@ void music_musicbrainz_start(struct request *req, struct response *res)
                                       : "internal error");
         return;
     }
-    start_action(req, res, lock, 0, "musicbrainz", arg,
-                 arg[0] == 'i' ? "{\"what\":\"ids\"}" : "{\"what\":\"genres\"}");
+    start_action(req, res, lock, 0, "musicbrainz",
+                 ids ? "nylm-musicbrainz@ids.service" : "nylm-musicbrainz@genres.service",
+                 ids ? "{\"what\":\"ids\"}" : "{\"what\":\"genres\"}");
+}
+
+/*
+ * POST /api/music/save {track, password?}: writes the pending changes of
+ * the album of track (the files' album and album artist) and no others:
+ * lists its tracks in write_scope, then starts nylm-music-write.service.
+ * More than SAVE_FREE_TRACKS tracks is a massive write: it needs the
+ * password. -> 202
+ */
+void music_save_start(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    long long track;
+    if (body == NULL || !library_ready(res))
+        return;
+    const char *err = get_id(body, "track", &track);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    if (track_exists(res, track) != 1 || !dap_idle(res))
+        return;
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    long long n = single_number("SELECT count(DISTINCT c.track_id) FROM changes c"
+                                " JOIN tracks t ON t.id = c.track_id"
+                                " WHERE c.state = 'pending' AND" SAME_ALBUM, track);
+    if (n <= 0) {
+        music_unlock(lock);
+        json_error(res, n == 0 ? 409 : 500,
+                   n == 0 ? "this album has no changes to save" : "internal error");
+        return;
+    }
+    if (n > SAVE_FREE_TRACKS && !audit_password_ok(body, res)) {
+        music_unlock(lock);
+        return;
+    }
+    if (!navidrome_answers(res, "written")) {
+        music_unlock(lock);
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db,
+        "INSERT INTO write_scope (track_id) SELECT DISTINCT c.track_id FROM changes c"
+        " JOIN tracks t ON t.id = c.track_id WHERE c.state = 'pending' AND" SAME_ALBUM);
+    int rc = st != NULL ? db_exec(music_db, "BEGIN IMMEDIATE") : -1;
+    if (rc == 0)
+        rc = db_exec(music_db, "DELETE FROM write_scope");
+    if (rc == 0 && sqlite3_bind_int64(st, 1, track) != SQLITE_OK)
+        rc = -1;
+    if (rc == 0)
+        rc = run_once(st);
+    else
+        sqlite3_finalize(st);
+    char detail[96];
+    snprintf(detail, sizeof detail, "{\"album_of_track\":%lld,\"tracks\":%lld}", track, n);
+    start_action(req, res, lock, rc, "music-save", "nylm-music-write.service", detail);
 }
 
 /* POST /api/music/write {password}: starts nylm-music-write.service. -> 202 */
@@ -3096,5 +3208,570 @@ void music_write_start(struct request *req, struct response *res)
         music_unlock(lock);
         return;
     }
-    start_action(req, res, lock, 0, "music-write", NULL, "{}");
+    /* Everything pending: no scope left from a Save that did not run. */
+    int rc = db_exec(music_db, "BEGIN IMMEDIATE");
+    if (rc == 0)
+        rc = db_exec(music_db, "DELETE FROM write_scope");
+    start_action(req, res, lock, rc, "music-write", "nylm-music-write.service", "{}");
+}
+
+/* ---- proposals ----------------------------------------------------------- */
+
+#define MAX_PROPOSALS 500 /* groups listed, at most */
+
+/*
+ * GET /api/music/proposals[?track=N]: the open proposals that a track
+ * still needs (MUSIC_PROPOSAL_NEEDED), by album (the files' album and album
+ * artist; N: only the album of track N), field and value, the newest
+ * first: [{track (one of them), album, albumartist, field, value (as the
+ * changes table keeps it), source, tracks, made}].
+ */
+void music_proposals(struct request *req, struct response *res)
+{
+    long long one = 0;
+    const char *s;
+    int found = http_query(req, "track", &s);
+    if (found < 0 || (found == 0 && query_id(req, res, "track", &one) != 0)) {
+        if (found < 0)
+            json_error(res, 400, "query parameter 'track' must be a positive whole number");
+        return;
+    }
+    if (one != 0 && track_exists(res, one) != 1)
+        return;
+    cJSON *list = cJSON_CreateArray();
+    sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
+        "SELECT min(t.id) AS track, t.album AS album, t.albumartist AS albumartist,"
+        " p.field AS field, p.value AS value, p.source AS source, count(*) AS tracks,"
+        " max(p.made) AS made FROM proposals p JOIN tracks t ON t.id = p.track_id"
+        " WHERE p.state = 'open' AND " MUSIC_PROPOSAL_NEEDED " AND (?1 = 0 OR" SAME_ALBUM ")"
+        " GROUP BY t.album, t.albumartist, p.field, p.value, p.source"
+        " ORDER BY max(p.made) DESC, t.albumartist, t.album, p.field") : NULL;
+    if (st == NULL || sqlite3_bind_int64(st, 1, one) != SQLITE_OK ||
+        add_rows(list, st, 8, MAX_PROPOSALS) != 0) {
+        sqlite3_finalize(st);
+        cJSON_Delete(list);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_finalize(st);
+    json_reply(res, 200, list);
+}
+
+/*
+ * POST /api/music/proposals/decide {track, field, accept}: the open
+ * proposals of field ("genre" or "musicbrainz_albumid") for the album of
+ * track: accept queues them (one batch, for the tracks that still need
+ * them, like any edit), else they are dismissed; either way they are
+ * decided. -> {decided, queued}; 404 when there is none.
+ */
+void music_proposal_decide(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL)
+        return;
+    long long track = 0;
+    const char *field = NULL;
+    int accept = 0;
+    const char *err = get_id(body, "track", &track);
+    if (err == NULL)
+        err = json_get_string(body, "field", 1, 32, &field);
+    if (err == NULL && strcmp(field, "genre") != 0 && strcmp(field, "musicbrainz_albumid") != 0)
+        err = "field must be \"genre\" or \"musicbrainz_albumid\"";
+    if (err == NULL)
+        err = json_get_bool(body, "accept", &accept);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    if (track_exists(res, track) != 1)
+        return;
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    long long batch = -1;
+    int queued = 0, decided = 0;
+    int rc = db_exec(music_db, "BEGIN IMMEDIATE");
+    if (rc == 0 &&
+        (batch = single_number("SELECT coalesce(max(batch), 0) + 1 FROM changes", 0)) < 0)
+        rc = -1;
+    if (rc == 0 && accept) {
+        sqlite3_stmt *st = db_prepare(music_db,
+            "INSERT INTO changes (batch, track_id, field, value)"
+            " SELECT ?3, p.track_id, p.field, p.value FROM proposals p"
+            " JOIN tracks t ON t.id = p.track_id"
+            " WHERE p.state = 'open' AND p.field = ?2 AND" SAME_ALBUM
+            " AND " MUSIC_PROPOSAL_NEEDED
+            " ON CONFLICT (track_id, field) WHERE state = 'pending' DO UPDATE SET"
+            "  batch = excluded.batch, value = excluded.value");
+        if (st == NULL || sqlite3_bind_int64(st, 1, track) != SQLITE_OK ||
+            sqlite3_bind_text(st, 2, field, -1, SQLITE_STATIC) != SQLITE_OK ||
+            sqlite3_bind_int64(st, 3, batch) != SQLITE_OK) {
+            sqlite3_finalize(st);
+            rc = -1;
+        } else {
+            rc = run_once(st);
+            queued = rc == 0 ? sqlite3_changes(music_db) : 0;
+        }
+    }
+    if (rc == 0) {
+        sqlite3_stmt *st = db_prepare(music_db,
+            "UPDATE proposals SET state = CASE WHEN ?3 THEN 'accepted' ELSE 'dismissed' END,"
+            " decided = unixepoch() WHERE state = 'open' AND field = ?2 AND track_id IN"
+            " (SELECT t.id FROM tracks t WHERE" SAME_ALBUM ")");
+        if (st == NULL || sqlite3_bind_int64(st, 1, track) != SQLITE_OK ||
+            sqlite3_bind_text(st, 2, field, -1, SQLITE_STATIC) != SQLITE_OK ||
+            sqlite3_bind_int(st, 3, accept) != SQLITE_OK) {
+            sqlite3_finalize(st);
+            rc = -1;
+        } else {
+            rc = run_once(st);
+            decided = rc == 0 ? sqlite3_changes(music_db) : 0;
+        }
+    }
+    if (rc == 0 && decided > 0)
+        rc = db_exec(music_db, "COMMIT");
+    if ((rc != 0 || decided == 0) && sqlite3_get_autocommit(music_db) == 0)
+        db_exec(music_db, "ROLLBACK");
+    music_unlock(lock);
+    if (rc != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (decided == 0) {
+        json_error(res, 404, "this album has no open proposal for that field");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "decided", decided) == NULL ||
+        cJSON_AddNumberToObject(out, "queued", queued) == NULL) {
+        cJSON_Delete(out);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
+/* ---- undo ------------------------------------------------------------------ */
+
+/*
+ * GET /api/music/history?track=N: the written changes (done, warning,
+ * failed) of the tracks of the album of N, the latest first (at most
+ * MAX_HISTORY): id, run, track, title, path, field, value, old, finished,
+ * state, note.
+ */
+void music_history(struct request *req, struct response *res)
+{
+    long long track = 0;
+    if (query_id(req, res, "track", &track) != 0 || track_exists(res, track) != 1)
+        return;
+    cJSON *list = cJSON_CreateArray();
+    sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
+        "SELECT c.id, c.run, c.track_id AS track, t.title, t.path, c.field, c.value, c.old,"
+        " c.finished, c.state, c.note FROM changes c JOIN tracks t ON t.id = c.track_id"
+        " WHERE c.done = 1 AND" SAME_ALBUM " ORDER BY c.finished DESC, c.id DESC") : NULL;
+    if (st == NULL || sqlite3_bind_int64(st, 1, track) != SQLITE_OK ||
+        add_rows(list, st, 11, MAX_HISTORY) != 0) {
+        sqlite3_finalize(st);
+        cJSON_Delete(list);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_finalize(st);
+    json_reply(res, 200, list);
+}
+
+/*
+ * One written change for Undo (track, field, value it wrote, old it
+ * replaced): queued back to old in batch, unless the file's value is no
+ * longer the one written (changed since) or a change of the tag is
+ * pending: then *skipped grows. track: MUSIC_TAG_COLUMNS of a track by id;
+ * pending: whether a change of track ?1 and field ?2 is pending. 0 or -1.
+ */
+static int undo_one(long long id, const char *field, const char *value, const char *old,
+                    long long batch, sqlite3_stmt *track, sqlite3_stmt *pending, int *queued,
+                    int *skipped)
+{
+    size_t mark = arena_mark();
+    int f = tags_field_of(field);
+    struct edit e = { .track = id, .field = (enum tag_field)f };
+    struct tag_values written = { 0, NULL };
+    struct tags now;
+    int multi = f >= 0 && tags_is_multi((enum tag_field)f);
+    int rc = f >= 0 && sqlite3_bind_int64(track, 1, id) == SQLITE_OK &&
+                     sqlite3_step(track) == SQLITE_ROW && music_track_tags(track, 0, &now) == 0
+                 ? 0
+                 : -1;
+    /* The written value as the file would read it, to compare. */
+    if (rc == 0 && multi)
+        rc = music_values_parse(value, &written) == 0 &&
+                     music_values_parse(old, &e.value) == 0 ? 0 : -1;
+    else if (rc == 0) {
+        written.n = value[0] != '\0' ? 1u : 0u;
+        written.v = &value;
+        e.value.n = old[0] != '\0' ? 1u : 0u;
+        e.value.v = &old;
+    }
+    e.stored = old;
+    int same = rc == 0 && tags_equal(&now.value[f], &written);
+    sqlite3_reset(track);
+    int waiting = 0;
+    if (rc == 0 && same) {
+        rc = sqlite3_bind_int64(pending, 1, id) == SQLITE_OK &&
+                     sqlite3_bind_text(pending, 2, field, -1, SQLITE_STATIC) == SQLITE_OK &&
+                     sqlite3_step(pending) == SQLITE_ROW
+                 ? 0
+                 : -1;
+        waiting = rc == 0 && sqlite3_column_int(pending, 0) > 0;
+        sqlite3_reset(pending);
+    }
+    if (rc == 0 && same && !waiting) {
+        int dropped = 0;
+        rc = queue_one(&e, batch, track, queued, &dropped);
+    } else if (rc == 0) {
+        (*skipped)++;
+    }
+    arena_rewind(mark);
+    if (rc != 0)
+        fprintf(stderr, "music: undo: track %lld %s: can not be read or queued\n", id, field);
+    return rc;
+}
+
+/*
+ * POST /api/music/undo {run, track}: the changes write run made to the
+ * album of track (done or warning, with the value they replaced; not a
+ * cover or the stray tags' removal) are queued back to that value, as one
+ * batch like any edit, nothing is written. A tag changed since, or with a
+ * pending change, is left alone (skipped). -> {queued, skipped}; 404 when
+ * the album has nothing of that write to undo.
+ */
+void music_undo(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL)
+        return;
+    long long run = 0, track = 0;
+    const char *err = get_id(body, "run", &run);
+    if (err == NULL)
+        err = get_id(body, "track", &track);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    if (track_exists(res, track) != 1)
+        return;
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    int queued = 0, skipped = 0, found = 0;
+    long long batch = -1;
+    sqlite3_stmt *list = db_prepare(music_db,
+        "SELECT c.track_id, c.field, c.value, c.old FROM changes c"
+        " JOIN tracks t ON t.id = c.track_id"
+        " WHERE c.run = ?2 AND c.state IN ('done', 'warning') AND c.old IS NOT NULL"
+        " AND c.field NOT IN ('" MUSIC_COVER_FIELD "', '" MUSIC_STRAYS_FIELD "') AND"
+        SAME_ALBUM " ORDER BY c.id");
+    sqlite3_stmt *one = db_prepare(music_db,
+        "SELECT " MUSIC_TAG_COLUMNS " FROM tracks t WHERE t.id = ?");
+    sqlite3_stmt *pending = db_prepare(music_db,
+        "SELECT count(*) FROM changes WHERE state = 'pending' AND track_id = ?1 AND field = ?2");
+    int rc = list != NULL && one != NULL && pending != NULL &&
+                     sqlite3_bind_int64(list, 1, track) == SQLITE_OK &&
+                     sqlite3_bind_int64(list, 2, run) == SQLITE_OK
+                 ? db_exec(music_db, "BEGIN IMMEDIATE")
+                 : -1;
+    if (rc == 0 &&
+        (batch = single_number("SELECT coalesce(max(batch), 0) + 1 FROM changes", 0)) < 0)
+        rc = -1;
+    int step = SQLITE_DONE;
+    while (rc == 0 && (step = sqlite3_step(list)) == SQLITE_ROW) {
+        found++;
+        const char *field = (const char *)sqlite3_column_text(list, 1);
+        const char *value = (const char *)sqlite3_column_text(list, 2);
+        const char *old = (const char *)sqlite3_column_text(list, 3);
+        rc = field != NULL && value != NULL && old != NULL
+                 ? undo_one(sqlite3_column_int64(list, 0), field, value, old, batch, one, pending,
+                            &queued, &skipped)
+                 : -1;
+    }
+    if (rc == 0 && step != SQLITE_DONE) {
+        db_log_error(music_db, "undo: changes");
+        rc = -1;
+    }
+    sqlite3_finalize(list);
+    sqlite3_finalize(one);
+    sqlite3_finalize(pending);
+    if (rc == 0 && found > 0)
+        rc = db_exec(music_db, "COMMIT");
+    if ((rc != 0 || found == 0) && sqlite3_get_autocommit(music_db) == 0)
+        db_exec(music_db, "ROLLBACK");
+    music_unlock(lock);
+    if (rc != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (found == 0) {
+        json_error(res, 404, "this album has nothing of that write to undo");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "queued", queued) == NULL ||
+        cJSON_AddNumberToObject(out, "skipped", skipped) == NULL) {
+        cJSON_Delete(out);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
+/* ---- uploads ----------------------------------------------------------------- */
+
+#define UPLOAD_MAX      (200L * 1024 * 1024)  /* bytes in one uploaded file */
+#define UPLOAD_WAITING  (1024L * 1024 * 1024) /* bytes being received or waiting, in all */
+#define UPLOAD_CHUNK    (512 * 1024)          /* bytes in one chunk (its base64 fits a body) */
+#define UPLOAD_STALE    (24 * 60 * 60)        /* seconds a half-received upload is kept */
+#define UPLOAD_LISTED   50
+
+/* The path of upload id's file: ID.part while received, else ID.EXT. */
+static int upload_file(long long id, const char *ext, char *out, size_t size)
+{
+    int n = snprintf(out, size, "%s/%lld.%s", music_uploads(), id, ext != NULL ? ext : "part");
+    return n > 0 && (size_t)n < size ? 0 : -1;
+}
+
+/* Gives up on uploads half-received for more than UPLOAD_STALE: their
+ * files go, they are marked failed. */
+static void drop_stale_uploads(void)
+{
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT id FROM uploads WHERE state = 'receiving' AND created < unixepoch() - ?");
+    int rc = st != NULL && sqlite3_bind_int(st, 1, UPLOAD_STALE) == SQLITE_OK ? SQLITE_ROW
+                                                                               : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        char path[DB_MAX_PATH + 32];
+        if (upload_file(sqlite3_column_int64(st, 0), NULL, path, sizeof path) == 0 &&
+            unlink(path) != 0 && errno != ENOENT)
+            fprintf(stderr, "music: %s: %s\n", path, strerror(errno));
+    }
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "uploads: stale");
+    sqlite3_finalize(st);
+    st = db_prepare(music_db, "UPDATE uploads SET state = 'failed', finished = unixepoch(),"
+                              " note = 'not finished within a day' WHERE state = 'receiving'"
+                              " AND created < unixepoch() - ?");
+    if (st == NULL || sqlite3_bind_int(st, 1, UPLOAD_STALE) != SQLITE_OK || run_once(st) != 0)
+        db_log_error(music_db, "uploads: stale");
+}
+
+/*
+ * POST /api/music/upload/start {name, size}: a music file to upload in
+ * chunks: name (its file name, 1..255 bytes of text, no '/', not starting
+ * with '.', a music extension) and size (1 byte to UPLOAD_MAX). The files
+ * received or waiting may hold UPLOAD_WAITING bytes in all (409). -> 200
+ * {id}
+ */
+void music_upload_start(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL || !library_ready(res))
+        return;
+    const char *name = NULL;
+    long size = 0;
+    if (json_get_text(body, "name", 1, MOVE_MAX_NAME, 0, &name) != NULL || strchr(name, '/') ||
+        name[0] == '.') {
+        json_error(res, 400, "'name' must be a file name: 1 to 255 bytes, no '/', not starting "
+                             "with '.'");
+        return;
+    }
+    const char *dot = strrchr(name, '.');
+    char ext[TAGS_MAX_EXT + 1];
+    size_t n = dot != NULL ? strlen(dot + 1) : 0;
+    for (size_t i = 0; i < n && i < TAGS_MAX_EXT; i++)
+        ext[i] = (char)(dot[1 + i] >= 'A' && dot[1 + i] <= 'Z' ? dot[1 + i] - 'A' + 'a' : dot[1 + i]);
+    ext[n <= TAGS_MAX_EXT ? n : 0] = '\0';
+    if (n == 0 || n > TAGS_MAX_EXT || !tags_is_music(ext)) {
+        json_error(res, 400, "'name' must end in a music file's extension (flac, mp3, ...)");
+        return;
+    }
+    if (json_get_int(body, "size", 1, UPLOAD_MAX, &size) != NULL) {
+        json_error(res, 400, "'size' must be the file's bytes: 1 to 200 MiB");
+        return;
+    }
+    drop_stale_uploads();
+    long long waiting = single_number(
+        "SELECT coalesce(sum(size), 0) FROM uploads WHERE state IN ('receiving', 'ready')", 0);
+    if (waiting < 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (waiting + size > UPLOAD_WAITING) {
+        json_error(res, 409, "1 GiB of uploads is waiting already: let a scan place them first");
+        return;
+    }
+    if (mkdir(music_uploads(), 0700) != 0 && errno != EEXIST) {
+        fprintf(stderr, "music: %s: %s\n", music_uploads(), strerror(errno));
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db,
+        "INSERT INTO uploads (name, ext, size) VALUES (?, ?, ?)");
+    int ok = st != NULL && sqlite3_bind_text(st, 1, name, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_bind_text(st, 2, ext, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_bind_int64(st, 3, size) == SQLITE_OK && run_once(st) == 0;
+    if (!ok && st == NULL)
+        db_log_error(music_db, "uploads: start");
+    long long id = ok ? (long long)sqlite3_last_insert_rowid(music_db) : -1;
+    char path[DB_MAX_PATH + 32];
+    int fd = ok && upload_file(id, NULL, path, sizeof path) == 0
+                 ? open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)
+                 : -1;
+    if (ok && fd < 0)
+        fprintf(stderr, "music: upload %lld: %s\n", id, strerror(errno));
+    if (fd < 0 || close(fd) != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "id", (double)id) == NULL) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
+/*
+ * POST /api/music/upload/chunk {id, offset, data}: the next bytes of
+ * upload id (data: base64, 1 to UPLOAD_CHUNK bytes), at offset: the bytes
+ * received so far (409 with them otherwise, to go on from there). The last
+ * chunk makes it ready, and starts the scan that places it in the library
+ * (nylm-music-scan.service; audited) unless a service runs: then the next
+ * scan does. -> 200 {received, state, scanning}
+ */
+void music_upload_chunk(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL || !library_ready(res))
+        return;
+    long long id = 0;
+    long offset = 0;
+    const char *data = NULL;
+    const char *err = get_id(body, "id", &id);
+    if (err == NULL && json_get_int(body, "offset", 0, UPLOAD_MAX, &offset) != NULL)
+        err = "'offset' must be the bytes received so far";
+    if (err == NULL &&
+        json_get_string(body, "data", 4, (UPLOAD_CHUNK + 2) / 3 * 4, &data) != NULL)
+        err = "'data' must be base64 of 1 to 512 KiB";
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT ext, size, received, state FROM uploads WHERE id = ?");
+    int rc = st != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK ? sqlite3_step(st)
+                                                                       : SQLITE_ERROR;
+    char ext[TAGS_MAX_EXT + 1] = "", state[16] = "";
+    long long size = 0, received = 0;
+    if (rc == SQLITE_ROW) {
+        snprintf(ext, sizeof ext, "%s", (const char *)sqlite3_column_text(st, 0));
+        size = sqlite3_column_int64(st, 1);
+        received = sqlite3_column_int64(st, 2);
+        snprintf(state, sizeof state, "%s", (const char *)sqlite3_column_text(st, 3));
+    } else if (rc != SQLITE_DONE) {
+        db_log_error(music_db, "uploads: chunk");
+    }
+    sqlite3_finalize(st);
+    if (rc != SQLITE_ROW) {
+        json_error(res, rc == SQLITE_DONE ? 404 : 500,
+                   rc == SQLITE_DONE ? "no such upload" : "internal error");
+        return;
+    }
+    if (strcmp(state, "receiving") != 0) {
+        json_error(res, 409, "this upload is not being received any more");
+        return;
+    }
+    if (offset != received) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "go on from byte %lld", received);
+        json_error(res, 409, msg);
+        return;
+    }
+    unsigned char *bytes = arena_alloc(UPLOAD_CHUNK);
+    long n = bytes != NULL ? art_base64_decode(data, strlen(data), bytes, UPLOAD_CHUNK) : -3;
+    if (n == -3) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (n <= 0 || received + n > size) {
+        json_error(res, 400, n <= 0 ? "'data' must be base64 of 1 to 512 KiB"
+                                    : "more bytes than the size given at the start");
+        return;
+    }
+    char part[DB_MAX_PATH + 32], ready[DB_MAX_PATH + 32];
+    int fd = upload_file(id, NULL, part, sizeof part) == 0
+                 ? open(part, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC)
+                 : -1;
+    int ok = fd >= 0;
+    for (long done = 0; ok && done < n;) {
+        ssize_t w = write(fd, bytes + done, (size_t)(n - done));
+        if (w < 0 && errno != EINTR)
+            ok = 0;
+        else if (w > 0)
+            done += w;
+    }
+    if (fd >= 0 && close(fd) != 0)
+        ok = 0;
+    if (!ok) {
+        fprintf(stderr, "music: upload %lld: %s: %s\n", id, part, strerror(errno));
+        json_error(res, 500, "internal error");
+        return;
+    }
+    received += n;
+    int done = received == size;
+    if (done && (upload_file(id, ext, ready, sizeof ready) != 0 || rename(part, ready) != 0)) {
+        fprintf(stderr, "music: upload %lld: %s: %s\n", id, part, strerror(errno));
+        json_error(res, 500, "internal error");
+        return;
+    }
+    st = db_prepare(music_db, "UPDATE uploads SET received = ?2,"
+                              " state = CASE WHEN ?3 THEN 'ready' ELSE state END WHERE id = ?1");
+    if (st == NULL || sqlite3_bind_int64(st, 1, id) != SQLITE_OK ||
+        sqlite3_bind_int64(st, 2, received) != SQLITE_OK ||
+        sqlite3_bind_int(st, 3, done) != SQLITE_OK || run_once(st) != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    int scanning = 0, error = 0;
+    if (done && music_busy(&error) == NULL && !error) {
+        char detail[64];
+        snprintf(detail, sizeof detail, "{\"upload\":%lld}", id);
+        scanning = jobs_start(music_db, req, "music-upload", detail,
+                              "nylm-music-scan.service") == JOB_STARTED;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "received", (double)received) == NULL ||
+        cJSON_AddStringToObject(out, "state", done ? "ready" : "receiving") == NULL ||
+        cJSON_AddBoolToObject(out, "scanning", scanning) == NULL) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, done && scanning ? 202 : 200, out);
+}
+
+/* GET /api/music/uploads: the latest UPLOAD_LISTED uploads: id, name,
+ * size, received, state, path (where it was placed), note, created,
+ * finished, track (the library's track at path; null if none). */
+void music_uploads_list(struct request *req, struct response *res)
+{
+    (void)req;
+    cJSON *list = cJSON_CreateArray();
+    sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
+        "SELECT u.id, u.name, u.size, u.received, u.state, u.path, u.note, u.created,"
+        " u.finished, (SELECT t.id FROM tracks t WHERE t.path = u.path) AS track"
+        " FROM uploads u ORDER BY u.id DESC") : NULL;
+    if (st == NULL || add_rows(list, st, 10, UPLOAD_LISTED) != 0) {
+        sqlite3_finalize(st);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_finalize(st);
+    json_reply(res, 200, list);
 }

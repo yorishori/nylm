@@ -100,6 +100,13 @@ const char *const plants_migrations[] = {
     "    PRIMARY KEY (log_id, hash)"
     ") STRICT, WITHOUT ROWID;"
     "CREATE INDEX care_photos_by_hash ON care_photos (hash);",
+
+    /* 4: the key the device made for a log entry (32 lowercase hex,
+     * src/notes.h's ids), so an entry sent again (its answer was lost)
+     * is not added twice. Entries from before have none. */
+    "ALTER TABLE care_log ADD COLUMN key TEXT"
+    "    CHECK (key IS NULL OR (length(key) = 32 AND key NOT GLOB '*[^0-9a-f]*'));"
+    "CREATE UNIQUE INDEX care_log_by_key ON care_log (key) WHERE key IS NOT NULL;",
 };
 
 const int plants_migration_count = sizeof plants_migrations / sizeof plants_migrations[0];
@@ -481,6 +488,90 @@ const char *const music_migrations[] = {
     "    total     INTEGER NOT NULL DEFAULT 0,"
     "    note      TEXT    NOT NULL DEFAULT ''"
     ") STRICT;",
+
+    /* 14: when each track was first seen (the Library's inbox puts new
+     * albums first; tracks from before count from their last scan), and
+     * which tracks a write is for: none listed, every pending change (the
+     * write of everything); else only theirs (an album's Save). */
+    "ALTER TABLE tracks ADD COLUMN added INTEGER NOT NULL DEFAULT 0;"
+    "UPDATE tracks SET added = scanned;"
+    "CREATE TABLE write_scope ("
+    "    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE"
+    ") STRICT;",
+    /* 15: proposals: changes a service found (MusicBrainz: an album id, a
+     * genre), not queued until accepted in the Library; the value as the
+     * changes table keeps it. A track has at most one open proposal per
+     * field. Accepted ones are queued as changes; dismissed ones stay, so
+     * what was decided is known. */
+    "CREATE TABLE proposals ("
+    "    id INTEGER PRIMARY KEY,"
+    "    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,"
+    "    field TEXT NOT NULL CHECK (field IN ('genre', 'musicbrainz_albumid')),"
+    "    value TEXT NOT NULL,"
+    "    source TEXT NOT NULL CHECK (source IN ('musicbrainz')),"
+    "    made INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    state TEXT NOT NULL DEFAULT 'open'"
+    "        CHECK (state IN ('open', 'accepted', 'dismissed')),"
+    "    decided INTEGER"
+    ") STRICT;"
+    "CREATE UNIQUE INDEX proposals_open ON proposals (track_id, field) WHERE state = 'open';",
+    /* 16: what a write replaced, for Undo: old (the value in the file
+     * before the write, as value is kept; NULL before this), and run (the
+     * write that took the change: one number per run of the write
+     * service). */
+    "ALTER TABLE changes ADD COLUMN old TEXT;"
+    "ALTER TABLE changes ADD COLUMN run INTEGER;"
+    "CREATE INDEX changes_by_run ON changes (run);",
+    /* 17: recipes on a DAP, worked out at each sync: Navidrome's starred
+     * albums and songs, count random albums (others each sync), the count
+     * newest albums. One of each kind a DAP. */
+    "CREATE TABLE dap_items_new ("
+    "    id          INTEGER PRIMARY KEY,"
+    "    uuid        TEXT    NOT NULL CHECK (length(uuid) = 9),"
+    "    kind        TEXT    NOT NULL CHECK (kind IN ('album', 'track', 'playlist',"
+    "                         'starred', 'random', 'newest')),"
+    "    album       TEXT,"
+    "    albumartist TEXT,"
+    "    track_id    INTEGER,"
+    "    playlist    TEXT,"
+    "    name        TEXT,"
+    "    count       INTEGER CHECK (count BETWEEN 1 AND 200),"
+    "    added       INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    CHECK ((kind = 'track') = (track_id IS NOT NULL)),"
+    "    CHECK ((kind = 'playlist') = (playlist IS NOT NULL AND name IS NOT NULL)),"
+    "    CHECK (kind = 'album' OR (album IS NULL AND albumartist IS NULL)),"
+    "    CHECK ((kind IN ('random', 'newest')) = (count IS NOT NULL))"
+    ") STRICT;"
+    "INSERT INTO dap_items_new (id, uuid, kind, album, albumartist, track_id, playlist, name,"
+    "    added)"
+    "  SELECT id, uuid, kind, album, albumartist, track_id, playlist, name, added FROM dap_items;"
+    "DROP TABLE dap_items;"
+    "ALTER TABLE dap_items_new RENAME TO dap_items;"
+    "CREATE UNIQUE INDEX dap_items_once ON dap_items (uuid, kind, coalesce(album, ''),"
+    "    coalesce(albumartist, ''), coalesce(track_id, 0), coalesce(playlist, ''));",
+    /* 18: a DAP synced when it is plugged in (nylm-dap-plug@.service). */
+    "ALTER TABLE daps ADD COLUMN auto INTEGER NOT NULL DEFAULT 0 CHECK (auto IN (0, 1));",
+    /* 19: music files uploaded from the web app, in chunks, into
+     * <NYLM_DATA>/music/uploads/ (ID.part while it is received, ID.EXT
+     * when ready); the scan service places a ready one in the music
+     * folder's Uploads/ folder (path) and scans it. */
+    "CREATE TABLE uploads ("
+    "    id       INTEGER PRIMARY KEY,"
+    "    name     TEXT    NOT NULL,"
+    "    ext      TEXT    NOT NULL,"
+    "    size     INTEGER NOT NULL CHECK (size > 0),"
+    "    received INTEGER NOT NULL DEFAULT 0 CHECK (received BETWEEN 0 AND size),"
+    "    state    TEXT    NOT NULL DEFAULT 'receiving'"
+    "             CHECK (state IN ('receiving', 'ready', 'placed', 'failed')),"
+    "    path     TEXT,"
+    "    note     TEXT    NOT NULL DEFAULT '',"
+    "    created  INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    finished INTEGER"
+    ") STRICT;",
+    /* 20: migration 14 took when each track was first seen from its last
+     * scan, which a write renews: every track there before counts as seen
+     * at the first scan, so none looks new after the update. */
+    "UPDATE tracks SET added = (SELECT min(added) FROM tracks);",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

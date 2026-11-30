@@ -13,14 +13,29 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 ```
 
 - One process, one request at a time. Every request gets its own memory
-  arena, freed when it ends.
-- The frontend (`public/`) builds the whole UI in JavaScript, one page per app
-  (`/plants/`) plus the home page; the server only serves files and JSON.
+  arena, freed when it ends. Connections stay open between requests (at
+  most 32, each 60 s idle and 1000 requests), so a browser does not
+  connect and do the TLS handshake again for each one; a client that
+  connected before resumes its TLS session.
+- The frontend (`public/`) builds the whole UI in JavaScript on one page:
+  `common.js` has the app bar, the session and the router, and loads each
+  app (an ES module) when it is first opened (`#/plants/...`); the server
+  only serves files and JSON. The Jobs button in the bar shows what runs,
+  in every app.
+- Files from `public/` carry an ETag: the browser keeps them and asks each
+  time whether they changed (304 Not Modified when they did not). Text
+  files and JSON of 1 KiB or more go as gzip (zlib) to a browser that
+  takes it.
 - Access: bind to WireGuard + LAN addresses only → drop clients outside the
   allowed subnets → HTTPS, with nylm's own certificate authority → password
   login with a session cookie.
 - nylm runs as user `nylm`. Root work happens only through scripts in
   `/usr/local/lib/nylm/actions/`, via a sudo rule that allows nothing else.
+- Background work is a job: a systemd unit of its own (the music services,
+  the server app's jobs; `src/jobs.c`), started from the web app by one
+  root action, `job-start UNIT`, which starts only nylm's jobs
+  (`deploy/lib.sh`, the same list). `GET /api/jobs` has every app's jobs
+  and what systemd says of each now, for one view of what runs.
 
 ## Where things are
 
@@ -48,14 +63,16 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/art.c`       | album art files, named by SHA-256; base64                |
 | `src/image.c`     | thumbnails (libjpeg-turbo, libpng), only in the services |
 | `src/action.c`    | runs root actions through `sudo -n`, and their output    |
+| `src/jobs.c`      | nylm's jobs: their units, systemd's state, starting one  |
 | `src/audit.c`     | dangerous actions: the password again, the audit log     |
 | `src/sysinfo.c`   | the server app's parsers of /proc, /sys, actions' output |
 | `src/auth.c`      | password hashing (Argon2id), sessions                    |
 | `src/db.c`        | SQLite connection, applies migrations                    |
 | `src/migrations.c`| the schema, one appended entry per change                |
-| `public/`         | home page, `common.js` + `style.css` shared by all pages |
-| `public/<app>/`   | one page per app: `index.html`, `<app>.js`, `<app>.css`  |
-| `public/sw.js`    | service worker: keeps the pages on the device (offline)  |
+| `public/`         | the page: `index.html`, `common.js`, `style.css`, `home.js` |
+| `public/<app>/`   | one module per app: `<app>.js`, `<app>.css` (`index.html`: old links) |
+| `public/catalogue.css` | the dark look Library and Music share; both import it |
+| `public/sw.js`    | service worker: keeps the page, notes and plants on the device (offline) |
 | `tests/`          | unit tests (`test_*.c`), end-to-end (`smoke.sh`)         |
 | `deploy/`         | `install.sh`, systemd unit, root action scripts          |
 
@@ -114,10 +131,10 @@ again everywhere.
 Over HTTPS nylm is a web app a phone can install: open it in Chrome, then
 menu → Install app (or Add to home screen). It opens like an app, from its
 own icon (`manifest.json`, `icon-*.png`). Its service worker (`sw.js`)
-keeps the pages of home, notes and plants on the phone: they come from the
+keeps the page, home, notes and plants on the phone: they come from the
 server when it answers (within 4 seconds) and from the phone's copy when it
 does not, so they open offline. Music and server are online only: their
-pages are never kept. It never keeps API answers; notes and plants work
+modules are never kept, and offline the page says they need the server. It never keeps API answers; notes and plants work
 offline from their own copies (see Notes, Plants). Over plain HTTP browsers
 allow neither.
 
@@ -129,10 +146,14 @@ rule per plant and type says how often it is due: every N days, with optional
 seasonal periods that change the interval or pause it, or once a year on a
 fixed date. Logging a care entry makes the next due date count from that day;
 nothing comes due during a pause. Due dates are computed on every read, from
-the server's local date (the system time zone). Due lists what is late,
-today and this week; Later is grouped by plant, each opening on its care.
-A plant's page has its care rules, details and, at the bottom, its journal.
-Year shows the last 52 weeks (Monday to Sunday, this week last) as one
+the server's local date (the system time zone). Today lists what is late,
+due today or this week, one group per care type (a watering round), most
+urgent first: one tap on a row logs it done today, with Undo for 6 s;
+its menu logs it on another day or opens the plant; the rest is under
+Later. Plants lists the plants (care types are reached from there); a
+plant's page has its schedule (ticked off the same way), its details
+behind Edit, and its journal, a line per entry by month, each opening on
+its note, photos, Edit and Delete. History shows the last 52 weeks (Monday to Sunday, this week last) as one
 square per week, shaded by how many journal entries it has, notes and
 archived plants and care types included; it filters by plant and care type
 (`GET /api/plants/year` counts entries per week, plant and care type).
@@ -151,12 +172,13 @@ reads on the device (IndexedDB), and every plant's page every 10 minutes
 it is open, and shows them when the server is out of reach, with the due
 dates counted from today; journal photos once seen are kept too. Care
 logged then (Done, a new journal entry, photos on it) waits on the device,
-shown as "Logged, waiting to sync", and is sent when the server answers
+shown as "logged, waiting to sync", and is sent when the server answers
 again (when the app opens, comes back to the screen or the device is back
 online). An entry the server refuses keeps its reason, to discard or try
-again. Editing plants, rules and care types needs the server. If the
-server's reply to a sent entry is lost, it is sent again: a duplicate entry
-to delete by hand.
+again. Editing plants, rules and care types needs the server. Each entry
+has a key the device made (`POST /api/plants/log/add {key, ...}`, 32
+lowercase hex): when the server's answer is lost, the entry is sent again
+with it, and the server adds it only once.
 
 Each plant and care type has a colour from a fixed palette (butter, lime,
 mint, teal, sky, periwinkle, lavender, orchid). In the app a plant's colour
@@ -170,9 +192,13 @@ are one line each (200 bytes), added and ticked off. Notes have no title,
 up to 20000 bytes of text with a little Markdown (`#` headings, `**bold**`,
 `*italic*`, `` `code` ``, lists, `- [ ]` tasks ticked in place, `>`
 quotes, ```` ``` ```` code blocks; never HTML), and up to 20 tags. Tags
-have a name and a colour from the palette; the Tags tab adds, renames and
-deletes them, the Notes tab shows notes by tag and by text, and Stats counts
-it all.
+have a name and a colour from the palette. The app is the list (search,
+tags, the reminders, then the notes, newest first, each its first line as
+a title) and a note beside it on a wide screen, or on its own on a phone:
+read, its tasks ticked in place, Edit, Delete. Ticking a reminder off has
+Undo (it adds it again, as a new one). Edit tags (`#/tags`) renames,
+recolours, deletes and adds tags. The look follows the device: paper by
+day, ink when it is dark.
 
 Each device keeps everything in the browser (IndexedDB) and works on that,
 with or without the server; logging out clears it. One call,
@@ -212,8 +238,8 @@ stale one hides nylm's value.
 The server never opens a music file. It reads the cache, queues changes
 and scans, and starts the three services that do work on the files, each its
 own process, started by hand or from the web app (password again,
-recorded in the `audit` table) through a root action that only starts its
-unit:
+recorded in the `audit` table) through the root action `job-start`, which
+only starts its unit:
 
 - `nylm music-scan [PATH]` (`nylm-music-scan.service`): with a path (the
   folder, or a folder or file in it) scans that; without, runs the scans
@@ -223,8 +249,33 @@ unit:
   file always; tracks no longer there leave the cache. A scan of the whole
   library also counts the other files by extension (`[blank]`: none), and
   removes the stored pictures no track has.
+  Without a path it first places the uploads that are ready (below) in
+  the music folder's `Uploads` folder, each under its name made safe
+  (`" (2)"` and on when it is taken, never over a file), and scans them.
+
+  Upload (Music's Upload tab): `POST /api/music/upload/start {name, size}`
+  (a music extension, 1 byte to 200 MiB; at most 1 GiB received or
+  waiting) -> `{id}`, then `POST /api/music/upload/chunk {id, offset,
+  data}` (base64 of at most 512 KiB, at the bytes received so far, else
+  409 says where to go on) into `$NYLM_DATA/music/uploads/ID.part`; the
+  last makes it `ID.EXT`, ready, and starts the scan (audited as
+  `music-upload`) unless a service runs. `GET /api/music/uploads`: the
+  latest 50 (`uploads` table). The server never opens an uploaded file;
+  one half-received for a day is dropped.
 - `nylm music-write` (`nylm-music-write.service`): writes the pending
   changes, track by track, then reads each track back into the cache.
+  An album's Save (`POST /api/music/save {track}`) lists its tracks in
+  `write_scope` and the write does only theirs; without the password for
+  up to 100 tracks, with it for more (a massive write). Writing
+  everything (`POST /api/music/write`, the password) clears the list.
+  Each change keeps the value it replaced (`changes.old`, as the file
+  had it) and the write that took it (`changes.run`, one number a run).
+  The album page's Saved before and History list them, a write
+  then an album, with Undo (`POST /api/music/undo {run, track}`): the
+  replaced values of that write for the album of `track` are queued, as
+  one batch like any edit, to save again; a tag changed since or with a
+  pending change is left (`skipped`), and covers and stray tags are not
+  undone. `GET /api/music/history?track=N`: the album's written changes.
 - `nylm music-move` (`nylm-music-move.service`): moves each track to where
   the naming rule puts it (below), never over an existing file, and puts
   its new path in the cache; each move is recorded (`moves` table). The
@@ -234,17 +285,28 @@ They never run together: each holds `$NYLM_DATA/music/library.lock`
 exclusively. The server holds it shared for its own writes to `music.db`,
 and refuses to queue or discard anything while a service runs (409).
 
-The web app has eight tabs. Albums: the last scan and a button to scan
-again, filters (search; a field each, with a switch for albums where a track
-has no value for it; and switches for albums with invalid tags, missing
-tags, invalid genres, genres that differ between tracks, several artists
-without being a compilation, tracks without art, art that differs between
-tracks), and a table of
-albums edited in place: the cover, album, album artist, date, composers,
-genres, compilation, for every track at once. The tracks count opens the
-album: buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
+The tags are edited in the Library app (`public/library/`): Inbox, Albums,
+Unsaved and Tools (Names, Duplicates, Fixes, Files, History, Stats).
+Music (`public/music/`) has Upload, Qobuz, Navidrome and DAP. Inbox (`GET
+/api/music/albums`): the last scan with Scan again, then MusicBrainz's
+suggestions (below) with Accept and Dismiss, then the albums with
+unsaved changes, those that break the minimum (a required tag missing or
+invalid, the date or compilation differing between tracks, a track
+without a cover, covers that differ, several artists without being a
+compilation), newest first (`added`), then those without a genre
+(encouraged, not required); each opens its album. The album page: the
+cover, the names and what is wrong; Save to files (that album's changes
+only) and Discard; the album's tags, set for every track at once, genres
+and composers with Copy and Paste (kept on the device; the list popup
+adds the copied values); the tracks (disc, track, title, artist, and each
+shared tag their values differ in); and, folded, every tag of every file
+(below); Next opens the next album of the list it came from. Editing
+never moves a file: that is Files, a job of its own. Albums finds an
+album: a search (album, album artist, year, genres, composers), a filter
+(all, needs work, not saved, no genre, no cover, new) and an order (A-Z,
+newest, by year); each opens its page. The album page also has buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
 (in a new tab), its pictures (each once: type, size, on how many tracks, full
-size) with Set cover, then every track with every tag, edited in place, under an album line
+size) with Set cover, and every track with every tag, edited in place, under an album line
 that sets a tag for every track at once (not the tags each track has its
 own: disc, track, title, BPM, ISRC, MusicBrainz track; for BPM it has
 Clear all, which removes the BPM of every track);
@@ -258,10 +320,10 @@ saved. Genres, composers and disc and track numbers are set in a popup in
 the middle of the screen. Disc and track numbers: X first and Y worked out:
 saving numbers the whole album again (Y per disc for track numbers; a
 missing X gets the lowest free number). Every edit is queued at once as
-one batch (`changes` table), and colours what will change. Changes: the
+one batch (`changes` table), and colours what will change. Unsaved: the
 pending changes by album, then track, each opening on its own (those of tracks a scan removed in
 one group), a search over every field, Discard for an album, a track or
-all, and Write; a change the write would refuse (its tag breaks a rule,
+all, and Write (everything, with the password); a change the write would refuse (its tag breaks a rule,
 after the write's own fixes such as the disc number) is marked ⚠ with
 why, and its track has ⚠, a button to its album: a track's changes are
 written together, so none of them is written. Names (`GET /api/music/names?field=`, by
@@ -283,11 +345,12 @@ punctuation, symbols and spaces, `&` read as "and", a leading "The "
 dropped. A track or album has Copy path (or folder) and Open album; nylm
 never removes a file. A spelling has Use this one (`POST
 /api/music/merge`), which queues, as one batch, the change of the other
-spellings to it on every track. Fixes: changes for at most 10 albums at
-a time (`POST /api/music/fix/...`), in the order of the albums list, by the
-planned tags, queued as one batch like any edit; an album a fix would
-leave breaking the rules is left alone and named (the first 50) with
-Open album. Split genres (`fix/split-genres`, delimiter `,`, `;` or `:`):
+spellings to it on every track. Fixes: changes for every album that needs
+them (`POST /api/music/fix/...`), by the planned tags, queued as one
+batch like any edit; `"dry": true` works them out and queues nothing
+(Preview, then Queue). The reply lists the albums it changes (the first
+500, each with its tracks and new value) and those it leaves alone,
+breaking the rules (the first 50), with Open album. Split genres (`fix/split-genres`, delimiter `,`, `;` or `:`):
 a genre holding the delimiter becomes several, each part trimmed, spaces
 made one, lowercase; other genres stay as they are. Composer from the
 album artist (`fix/composers`): each track without a composer gets its
@@ -300,14 +363,17 @@ shows an album's stray tags) queues, as one batch, a change (field
 `strays`) that removes all the stray tags of each such track, only for
 albums with no pending change and no missing or invalid tag. Album ids
 and genres from MusicBrainz (below). Files: the naming
-rule, the tracks
-that move (from, to) and those that can not (why), Move files, and what
-the moves did (`GET /api/music/moves`). Qobuz: connect, download albums,
-and what came of each download. Info: library
-counts, albums by genre (a donut of the 12 largest, the rest as "other",
-and every genre in a table) and by year (`GET /api/music/charts`, from the
-files' tags), the rules, and the written changes with their results, by
-day, then album, then track, each opening on its own.
+rule, the tracks that can not move (why, Open album), those that move by
+folder (each opening on its files, now and becoming), Move files (a job
+of its own, only with no unsaved change; editing never moves a file),
+and what the moves did (`GET /api/music/moves`). Duplicates shows a chip
+per list with its count. Qobuz: connect, download albums,
+and what came of each download. History: the
+written changes with their results, by save (by day before saves were
+numbered), then album (with Undo), then track. Stats: library counts,
+albums by genre (a donut of the 12 largest, the rest as "other", and
+every genre in a table) and by year (`GET /api/music/charts`, from the
+files' tags), and the rules.
 
 The rules for a value: required are title, album, artist, album artist,
 track and disc number, date, composer and compilation (genre may be left
@@ -372,7 +438,7 @@ that hash and decode completely (which makes the thumbnail), then
 replaces all of the track's pictures with it as the front cover, and
 checks it reads back.
 
-Qobuz (`nylm-qobuz`, `nylm-qobuz.service`, root action `qobuz`): one of
+Qobuz (`nylm-qobuz`, `nylm-qobuz.service`): one of
 the two parts of nylm that talk to the internet (with MusicBrainz, below),
 each a binary of its own so that only they link libssl (`src/https.c`:
 TLS 1.2+, certificates checked, 30 s timeouts; the server never links it). The web app queues what it should do (`POST
@@ -400,35 +466,50 @@ downloads, so the library can be edited meanwhile. The signing scheme is
 Qobuz's own and may change; then the service says that no secret signs
 downloads.
 
-MusicBrainz (`nylm-musicbrainz ids|genres`, `nylm-musicbrainz@.service`,
-root action `musicbrainz ids|genres`; Fixes tab): two jobs, each started
+MusicBrainz (`nylm-musicbrainz ids|genres`, `nylm-musicbrainz@.service`;
+Fixes tab): two jobs, each started
 with the password again (`POST /api/music/musicbrainz/start {password,
 what}`, audited), what they did in `GET /api/music/musicbrainz` (the
 latest 100 searches and lookups). Both ask musicbrainz.org (one request a
-second) about 10 albums a run and queue what they find as one batch, like
-any edit, holding the library lock as the server does; they never touch
-the files.
+second) about 10 albums a run, the newest first (by `tracks.added`), and
+propose what they find (`proposals` table), holding the library lock as
+the server does; they never queue a change or touch the files. They also
+run every night (`nylm-musicbrainz-ids.timer` at 03:40,
+`nylm-musicbrainz-genres.timer` at 03:55), after the nightly scan
+(`nylm-music-scan.timer`, 03:10); `install.sh` enables the three only when
+`NYLM_MUSIC` is set. Qobuz scans its downloads itself.
+
+A proposal (one per track and field while open) waits in the Library's
+Inbox, under Suggestions, and on its album page: `GET
+/api/music/proposals[?track=N]` lists the open ones a track still needs
+(a genre while it has none, an id while it has no valid one), by album,
+field and value, the newest first. `POST /api/music/proposals/decide
+{track, field, accept}` decides those of the album of `track` for `field`
+(`genre` or `musicbrainz_albumid`): accepted ones are queued as one batch,
+like any edit, for the tracks that still need them; dismissed ones are
+not. Decided proposals are kept (`accepted`, `dismissed`).
 
 Album ids (`ids`): the next 10 albums, by their planned album and album
 artist (both present), none of whose tracks has a valid planned
 MusicBrainz album id (a release id, lowercase `8-4-4-4-12` hex; anything
-else counts as none), in the order of the albums list. Each is searched
+else counts as none), the newest first, then in the order of the albums
+list. Each is searched
 for (`release:"album" AND artist:"album artist"`, the first 25 releases;
 again without a leading "The " in the artist when that finds nothing
 sure). Only a release whose title and artist credit are the same names
 once normalised (ASCII case and punctuation, typographic quotes and
 dashes, spaces, a leading "the" aside) is taken, an Official one first;
-its id is queued for the tracks still without a valid one. Recorded in
-`musicbrainz_searches`: queued, unsure (releases found, none with these
+its id is proposed for the tracks still without a valid one. Recorded in
+`musicbrainz_searches`: queued (proposed), unsure (releases found, none with these
 names), not_found, failed, skipped (the album got an id meanwhile). An
 album searched by the same names with queued, unsure or not_found is not
 searched again; failed and skipped are.
 
-Genres (`genres`): the next 10 albums without a planned genre, in the
-order of the albums list, whose tracks without a genre all have one
-planned MusicBrainz album id (one queued by `ids` counts). It asks for
+Genres (`genres`): the next 10 albums without a planned genre, the newest
+first, then in the order of the albums list, whose tracks without a genre
+all have one planned MusicBrainz album id (an accepted one counts). It asks for
 the release, then its release group: the genres MusicBrainz's users voted
-for the group, else for the release; the 5 with the most votes that fit
+for the group, else for the release; the 3 with the most votes that fit
 the genre rule (and are at most 100 bytes), then the languages of the
 lyrics as genres (`spanish`, `japanese`): those of the tracks' works (the
 same request), any sung on at least one track, the 3 on the most tracks;
@@ -436,10 +517,11 @@ same request), any sung on at least one track, the 3 on the most tracks;
 work says, the release's language instead (that of its titles, so
 English-titled albums sung in Japanese say only `english`). Languages
 not in nylm's list or "several" are left out, and all of them when
-`instrumental` is among the voted genres. They are queued for the tracks that
-still have no genre. Recorded in `musicbrainz_lookups`: queued, none,
+`instrumental` is among the voted genres. They are proposed for the tracks
+that still have no genre. Recorded in `musicbrainz_lookups`: queued
+(proposed), none,
 not_found, failed, skipped (the album got a genre meanwhile). An album
-whose id was queued, none or not_found is not asked again; failed and
+whose id was queued (proposed), none or not_found is not asked again; failed and
 skipped are.
 
 The service holds `$NYLM_DATA/music/musicbrainz.lock` while it runs (one
@@ -475,7 +557,7 @@ Navidrome runs already, then asks for its own (`startScan`) and waits
 until `getScanStatus` says it ended (at most an hour). When Navidrome
 does not answer, the server refuses Write and Move (502; 409 without a
 login) and the services change nothing; a scan after the files changed
-that fails is recorded, and the Files and Changes tabs say to start one
+that fails is recorded, and the Files and Unsaved tabs say to start one
 in Navidrome by hand. The Navidrome tab lists the last 20.
 
 DAP (`src/dap.c`, `src/api_dap.c`, API under `/api/music/dap`): a digital
@@ -491,12 +573,26 @@ and unmounts it, so it can be unplugged. Both are recorded in the audit
 table. A DAP can be given a name (`daps`, by its UUID). The actions use
 `blkid`, `findmnt`, `mountpoint`, `mount` and `umount` (util-linux).
 
+Sync when plugged in (`POST /api/music/dap/auto {uuid, auto}`, a named
+DAP only, `daps.auto`): udev (`/etc/udev/rules.d/90-nylm-dap.rules`,
+from `deploy/`) starts `nylm-dap-plug@UUID.service` when a USB drive with
+a FAT or exFAT file system and a `XXXX-XXXX` UUID is plugged in. As user
+`nylm`, `nylm dap-plug UUID` does nothing unless that DAP is set to sync;
+then it mounts it (`dap-mount`), waits for the library to be idle (at
+most 30 min), queues a sync and starts `nylm-dap-sync.service`
+(`job-start`), waits for it and unmounts it (`dap-umount`), without the
+password; each is in the audit table (client `udev`, `dap-autosync`).
+Any drive with that UUID gets the selection. The Sync button stays.
+
 What goes on a DAP (`dap_items`, by its UUID): albums (by album and album
 artist), tracks and Navidrome playlists, added on the DAP tab from the
 library's albums or Navidrome's starred albums and songs and playlists
 (`GET /api/music/dap/items?uuid=`, `POST .../items/add`,
-`.../items/remove`). Sync (`POST /api/music/dap/sync`, the password
-again, audited; root action `dap-sync`) starts `nylm dap-sync`
+`.../items/remove`), and recipes, worked out at each sync (`{recipe,
+count}`, one of each a DAP): `starred` (Navidrome's starred albums and
+songs then), `random` (count albums, others each sync) and `newest` (the
+count albums nylm saw last), count 1 to 200. Sync (`POST /api/music/dap/sync`, the password
+again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):
 
@@ -534,20 +630,34 @@ of `server.db` (shown as the latest actions). Status that needs no root
 comes from `/proc`, `/sys` and `statvfs()` (parsed by `src/sysinfo.c`);
 what needs root goes through a root action.
 
-System: host name, kernel, uptime, load, memory and swap, temperatures
+The app has five tabs. Overview: what needs attention, worst first (a
+service stopped or failed, a container unhealthy or exited, a reboot
+needed (a unit of `NYLM_UNITS` that is not installed shows on Services
+only), a disk or memory nearly full, a hot sensor, a backup that never
+ran, failed or is over 30 days old, an update that failed, a VPN peer
+that never connected, a source that could not be read), each with what
+fixes it (Log, Restart…, Reboot…, Back up now…); then the machine in
+figures. Services: the units and the containers. Network: WireGuard and
+the open ports. Storage: disks, their health and what takes the room.
+Maintenance: updates, reboot, backups and the latest actions. Every list
+is rows of status (a dot and a word), name, details and buttons; a log
+opens in a sheet over the page, and a root action asks for the password
+in a dialog (`public/server/server.css` has the look).
+
+Host: host name, kernel, uptime, load, memory and swap, temperatures
 (`/sys/class/hwmon`), and "reboot needed" when the running kernel's
 modules folder (`/usr/lib/modules/$(uname -r)`) is gone, i.e. a newer
 kernel was installed. Disks: each filesystem on a disk (ext4, btrfs, xfs,
 vfat, ...; each device once), its size and free space; network and pseudo
 filesystems are left out (a network mount that is gone would hang the
-server). Rose from 90 % used, peach from 80 %. Disk health: each disk's
+server). Red from 90 % used, amber from 80 %. Disk health: each disk's
 SMART data (action `smart`: `smartctl -j -a -n standby` for every disk
 `lsblk` lists, so a disk that is asleep is not woken): pass or fail,
 temperature, hours on, and the signs of wear: reallocated, pending and
 uncorrectable sectors (SATA), % used, spare and media errors (NVMe).
 
 Long work is a job: a root script in `/usr/local/lib/nylm/jobs/` (from
-`deploy/jobs/`) run by its own systemd unit, which a root action starts.
+`deploy/jobs/`) run by its own systemd unit, which `job-start` starts.
 Every job holds an exclusive flock on that folder while it runs, so only
 one runs at a time (the web app answers 409 meanwhile). The page shows the
 unit's state (`systemctl show`, no root). systemd unloads a unit that has
@@ -563,16 +673,17 @@ systemd has forgotten it). All three show only nylm's own units, those in
 its values by the same rules as nylm; nylm refuses to start when a value
 is invalid.
 
-Services: the units in `NYLM_UNITS`, then nylm's own: state, since when
-or how the last run ended (rose: failed, or a service that is stopped),
-and Log (the last 100 lines of its journal). A name without a unit type is a service,
+Services: the units in `NYLM_UNITS` and nylm itself (nylm's jobs are in
+the Jobs panel and on their own tabs): state, since when or how the last
+run ended (failed, or a service that is stopped, is wrong), and Log (the
+last 100 lines of its journal). A name without a unit type is a service,
 as systemd reads it (`docker` is `docker.service`).
 
 Disk usage (`nylm-disk-usage.service`): Measure (password) sizes nylm's
 data, the music, the backups, `/var/lib/docker` and each backup entry
 with `du -sxb`, one line each in the journal, which the page reads back.
 
-Containers: every Docker container (action `docker-list`, which prints
+Containers (on Services, by compose project): every Docker container (action `docker-list`, which prints
 only the fields shown, never a container's environment): state, health,
 up since or exit code, restarts, published ports, CPU and memory; Log
 (action `docker-logs NAME`: its last 500 lines) and Restart (password,
@@ -701,7 +812,7 @@ sudo -u nylm env NYLM_DATA=/mnt/data/nylm NYLM_MUSIC=/mnt/data/music \
     nylm music-scan /mnt/data/music/Some/Album   # scan one folder or file
 journalctl -u nylm-music-scan -u nylm-music-write -u nylm-music-move -u nylm-qobuz \
     -u nylm-dap-sync -u 'nylm-musicbrainz@*'
-sudo systemctl start nylm-disk-usage    # measure the folders (see the System tab)
+sudo systemctl start nylm-disk-usage    # measure the folders (see the Storage tab)
 journalctl -u nylm-disk-usage
 sudo systemctl start nylm-updates-check # list the package updates
 sudo systemctl start nylm-update       # update every package (what Update now does)
@@ -728,9 +839,9 @@ NYLM_DATA=dev-data ./nylm-musicbrainz-debug ids      # or genres
 
 Configuration is environment variables; `nylm --help` lists them.
 Build needs `gcc`, `make` and the system libraries `sqlite` (3.44+), `cjson`,
-`openssl` (3.2+; the `openssl` command makes the certificate),
+`openssl` (4.0+; the `openssl` command makes the certificate),
 `taglib` (2.0+),
-`libjpeg-turbo` and `libpng`, linked dynamically: `pacman -Syu` brings their
+`libjpeg-turbo`, `libpng` and `zlib`, linked dynamically: `pacman -Syu` brings their
 fixes. `make` builds `nylm`, `nylm-qobuz` and `nylm-musicbrainz`. The server app's root
 actions also use `smartmontools`, `wireguard-tools`, `pacman-contrib`,
 `fakeroot`, `zstd`, and `rsync` for the copy to your PC (`install.sh`

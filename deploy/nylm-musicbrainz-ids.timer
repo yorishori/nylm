@@ -1,0 +1,15 @@
+[Unit]
+Description=nylm MusicBrainz album ids, every night
+Documentation=file:///usr/local/share/nylm/README.md
+
+# Enabled by install.sh when NYLM_MUSIC is set. After the night's scan:
+# proposes album ids for the newest albums without one, to accept or
+# dismiss in the Library.
+[Timer]
+OnCalendar=*-*-* 03:40
+# Not Persistent: missed at boot, it would run with the scan and the other
+# lookup, and fail on their locks; it runs the next night.
+Unit=nylm-musicbrainz@ids.service
+
+[Install]
+WantedBy=timers.target

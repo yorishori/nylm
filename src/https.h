@@ -33,6 +33,12 @@ int http_local_split(const char *url, char host[HTTPS_MAX_HOST + 1], int *port,
  */
 long https_dechunk(char *buf, size_t len);
 
+/* Sets what the server's certificate must name for the connection ssl to
+ * host: its address when host is an IPv4 address, else its DNS name. 1, or
+ * not 1 if OpenSSL refuses it (the connection must not go on then). */
+struct ssl_st;
+int https_expect_peer(struct ssl_st *ssl, const char *host);
+
 struct https_response {
     int status;
     char *body; /* malloc()ed, NUL-terminated (free it); NULL when sent to a file */

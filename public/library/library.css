@@ -1,0 +1,541 @@
+/*
+ * Library app. Its look is the music apps' catalogue (/catalogue.css,
+ * imported here); this adds the Library's own parts.
+ *
+ *   Layout   the album page: the cover and names, the save bar, then the
+ *            album's tags beside its tracks (one column on a phone, the
+ *            save bar fixed at the bottom); every tag folded below
+ */
+@import url("/catalogue.css");
+
+/* The tools: a second row of tabs, and the list on Tools. */
+.tool-nav { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: -0.25rem 0 1rem; }
+.tool-nav a {
+  padding: 0.2rem 0.7rem;
+  border-radius: 999px;
+  color: var(--muted);
+  text-decoration: none;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.tool-nav a[aria-current="page"] { color: var(--surface); background: var(--text); box-shadow: none; }
+.tools { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; max-width: 40rem; }
+.tool {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  text-decoration: none;
+}
+.tool:hover { border-color: var(--muted); }
+
+/* A finder (Albums, Names): a search, chips to filter and order. */
+.finder { display: grid; gap: 0.6rem; margin-bottom: 0.75rem; }
+.finder > input[type="search"] { max-width: 36rem; }
+.finder-order { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.pick-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.pick-chip {
+  padding: 0.2rem 0.7rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.88rem;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  cursor: pointer;
+}
+.pick-chip:hover { color: var(--text); }
+.pick-chip[aria-pressed="true"] { background: var(--text); color: var(--surface); box-shadow: none; }
+.pick-chip .count { opacity: 0.7; }
+
+/* Names: a row each, its buttons at the end; its albums open under it. */
+.name-list { list-style: none; margin: 0.4rem 0 0; padding: 0; border-top: 1px solid var(--line); }
+.name-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.4rem 1rem;
+  align-items: center;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.name-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.75rem; min-width: 0; }
+.name-text > strong { overflow-wrap: anywhere; }
+.name-row .actions { gap: 0.35rem; }
+.name-more { grid-column: 1 / -1; padding: 0.25rem 0 0.4rem; }
+@media (max-width: 40rem) {
+  .name-row { grid-template-columns: 1fr; }
+}
+
+/* Duplicates: a chip per list, with its count; an empty one dimmed. */
+.dupe-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.dupe-chip {
+  padding: 0.25rem 0.75rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  cursor: pointer;
+}
+.dupe-chip.none { color: var(--muted); }
+.dupe-chip[aria-pressed="true"] { background: var(--text); color: var(--surface); box-shadow: none; }
+.dupe-chip .count { opacity: 0.7; }
+.fix-result { border-top: 1px solid var(--line); padding-top: 0.75rem; }
+
+/* ---- inbox ------------------------------------------------------------------ */
+
+.scan-line { margin-bottom: 1rem; color: var(--muted); font-size: 0.9rem; }
+.scan-line > summary { cursor: pointer; width: fit-content; }
+.scan-line[open] > summary { margin-bottom: 0.5rem; }
+.scan-card { max-width: 40rem; }
+
+.inbox-group { display: grid; gap: 0.5rem; margin-bottom: 1.75rem; }
+.inbox-group > header { display: grid; gap: 0.1rem; }
+.inbox-group h2 .count { color: var(--muted); font-weight: 500; }
+.inbox-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+  border-top: 1px solid var(--line);
+}
+.inbox-item {
+  display: grid;
+  grid-template-columns: 3.5rem 1fr;
+  gap: 0.75rem;
+  align-items: start;
+  padding: 0.6rem 0.25rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  text-decoration: none;
+}
+.inbox-item:hover { background: var(--panel); }
+.inbox-item .thumb { width: 3.5rem; height: 3.5rem; }
+.inbox-text { display: grid; gap: 0.2rem; min-width: 0; }
+.inbox-text > strong, .inbox-text > span { overflow-wrap: anywhere; }
+.inbox-text > .muted { font-size: 0.85rem; }
+.all-done { color: var(--green); font-weight: 600; }
+
+/* A suggestion: like an inbox album, with what it sets and its buttons. */
+.proposal {
+  display: grid;
+  grid-template-columns: 3.5rem 1fr;
+  gap: 0.75rem;
+  align-items: start;
+  padding: 0.6rem 0.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.proposal .thumb { width: 3.5rem; height: 3.5rem; }
+.proposal-text { display: grid; gap: 0.25rem; min-width: 0; grid-column: 2; }
+.proposal-text > strong, .proposal-text > span { overflow-wrap: anywhere; }
+.proposal-text > .muted { font-size: 0.85rem; }
+.proposal-value { font-weight: 600; overflow-wrap: anywhere; }
+.proposal-value .mbid { font-family: ui-monospace, Menlo, monospace; font-weight: 400; font-size: 0.85rem; }
+.proposal .actions { gap: 0.4rem; }
+.proposal .actions .btn { padding: 0.3rem 0.8rem; }
+.album-suggestions { margin-bottom: 1rem; }
+.album-suggestions .proposal { grid-template-columns: 1fr; padding-inline: 1rem; border: 1px solid var(--violet-bg); border-radius: 10px; }
+.album-suggestions .proposal-text { grid-column: 1; }
+.done-line { font-size: 0.9rem; }
+
+/* ---- the album page ----------------------------------------------------------- */
+
+.album-nav { margin-bottom: 1rem; }
+.album-nav .btn { background: none; box-shadow: none; padding-inline: 0; color: var(--muted); }
+.album-nav .btn:hover { color: var(--text); }
+.album-nav .btn + .btn { margin-left: auto; }
+.album-top {
+  display: grid;
+  grid-template-columns: minmax(7rem, 12rem) 1fr;
+  gap: 1.25rem;
+  align-items: start;
+  margin-bottom: 1rem;
+}
+.big-cover {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 8px;
+  background: var(--soft-bg);
+}
+.big-cover.none { color: var(--red); font-size: 0.85rem; border: 1px dashed var(--red); }
+.album-title { display: grid; gap: 0.4rem; min-width: 0; }
+.album-title h2 { font-size: 1.6rem; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.album-title .by { font-size: 1.1rem; overflow-wrap: anywhere; }
+.album-title .actions { gap: 0.4rem; margin-top: 0.25rem; }
+.album-title .actions .btn { font-size: 0.8rem; padding: 0.2rem 0.6rem; color: var(--muted); }
+
+/* What is not in the files yet: amber, with Save. */
+.save-bar {
+  display: grid;
+  gap: 0.5rem;
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  background: var(--amber-bg);
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+}
+.save-bar strong { color: var(--amber); }
+.save-bar.busy { background: var(--blue-bg); border-color: color-mix(in srgb, var(--blue) 35%, transparent); }
+.save-bar .raised { background: var(--panel); }
+
+.album-body {
+  display: grid;
+  grid-template-columns: minmax(0, 27rem) minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+  margin-bottom: 1.5rem;
+}
+.album-body h3 { margin-bottom: 0.5rem; }
+/* A wide table scrolls inside its column, never widens the page. */
+.album-body > * { min-width: 0; }
+.album-body h3 .count { color: var(--muted); font-weight: 500; }
+
+/* The album's tags: label, value, Copy and Paste. */
+.fields { width: 100%; border-collapse: collapse; }
+.fields th, .fields td { padding: 0.25rem 0; vertical-align: middle; }
+.fields th {
+  width: 7.5rem;
+  padding-right: 0.5rem;
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.fields .encouraged { display: block; font-size: 0.7rem; font-weight: 400; }
+.fields td.copy { width: 1%; white-space: nowrap; padding-left: 0.3rem; }
+.fields td.copy .btn + .btn { margin-left: 0.2rem; }
+.shared .hint { margin-top: 0.4rem; }
+
+.every-tag { margin-top: 1.5rem; }
+.every-tag > summary { cursor: pointer; font-weight: 650; margin-bottom: 0.75rem; }
+.every-tag .legend { margin-bottom: 0.5rem; }
+
+/* Saved before: each save of the album, with Undo, then its changes. */
+.runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
+.run > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; }
+.run > header .btn { margin-left: auto; padding: 0.25rem 0.8rem; }
+.run-changes {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0 0 0 0.75rem;
+  border-left: 2px solid var(--line);
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.9rem;
+}
+.run-changes li { display: flex; flex-wrap: wrap; gap: 0 0.25rem; }
+.was { overflow-wrap: anywhere; }
+
+@media (max-width: 56rem) {
+  .album-body { grid-template-columns: 1fr; }
+}
+@media (max-width: 40rem) {
+  .album-top { grid-template-columns: 6rem 1fr; gap: 0.9rem; }
+  .album-title h2 { font-size: 1.25rem; }
+  /* The album's tags: the label above its value. */
+  .fields, .fields tbody { display: block; }
+  .fields tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.15rem 0.4rem;
+    padding: 0.3rem 0;
+  }
+  .fields th { grid-column: 1 / -1; width: auto; padding: 0; }
+  .fields td, .fields td.copy { padding: 0; width: auto; }
+  .fields td[colspan] { grid-column: 1 / -1; }
+  /* The save bar stays in reach at the bottom of the screen. */
+  .save-bar:not(.busy) {
+    position: sticky;
+    bottom: 0.5rem;
+    z-index: 5;
+    box-shadow: 0 6px 24px var(--shade);
+  }
+}
+
+/* ---- the tables (from the old Music app) -------------------------------------- */
+
+/* ---- filters ------------------------------------------------------------- */
+
+.filters { margin-bottom: 0.5rem; }
+
+/* ---- the switch ---------------------------------------------------------- */
+
+/* A raised track with a knob; on: the knob right, lavender. */
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  padding: 0.2rem 0;
+  cursor: pointer;
+}
+.switch .track {
+  position: relative;
+  flex: none;
+  width: 2.4rem;
+  height: 1.3rem;
+  border-radius: 999px;
+  background: var(--soft-bg);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.switch .knob {
+  position: absolute;
+  top: 0.15rem;
+  left: 0.15rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  background: var(--muted);
+  transition: left 0.15s, background 0.15s;
+}
+.switch[aria-checked="true"] .knob { left: 1.25rem; background: var(--lavender); }
+.switch[aria-checked="mixed"] .knob { left: 0.7rem; background: var(--peach); }
+.switch:disabled { cursor: default; opacity: 0.6; }
+.switch:focus-visible { outline: 2px solid var(--lavender); outline-offset: 3px; border-radius: 8px; }
+
+/* ---- tables -------------------------------------------------------------- */
+
+.grid .col-album, .grid .col-title { min-width: 12rem; }
+.grid .col-albumartist, .grid .col-artist, .grid .col-genre, .grid .col-composer,
+.grid .col-copyright, .grid .col-label { min-width: 10rem; }
+.grid .col-date, .grid .col-bpm { min-width: 5.5rem; }
+.grid .col-discnumber, .grid .col-tracknumber { min-width: 4.5rem; }
+.grid .col-musicbrainz_trackid, .grid .col-musicbrainz_albumid { min-width: 18rem; }
+.grid .col-isrc, .grid .col-asin, .grid .col-encodedby, .grid .col-mood, .grid .col-media,
+.grid .col-catalognumber, .grid .col-barcode { min-width: 8rem; }
+.grid.tracks td.path { min-width: 14rem; font-size: 0.8rem; }
+
+/* A row with changes: a stripe on its first cell. */
+.grid tr.pending > :first-child { box-shadow: inset 5px 0 0 var(--lavender); }
+
+/* A cell: pressed into the surface, like an input; pressing it edits. */
+.cell, .cell-input {
+  display: block;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 10px;
+}
+.cell {
+  border: 0;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.cell:disabled { cursor: default; opacity: 0.75; }
+.cell.empty, .cell-input::placeholder { color: var(--muted); font-style: italic; }
+td.edited .cell, td.edited .cell-input, td.edited .switch .track, .mark.edited {
+  box-shadow: inset 0 0 0 2px var(--lavender);
+}
+td.differs .cell, td.differs .cell-input, td.differs .switch .track, .mark.differs {
+  box-shadow: inset 0 0 0 2px var(--rose);
+}
+td.edited.differs .cell, td.edited.differs .cell-input {
+  box-shadow: inset 0 0 0 2px var(--lavender), inset 0 0 0 4px var(--rose);
+}
+td.bad .cell, td.bad .cell-input, td.bad .switch .track, .mark.bad {
+  background: color-mix(in srgb, var(--rose) 18%, var(--surface));
+}
+.missing-art { color: var(--rose); }
+
+
+/* What the colours mean. */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.mark { padding: 0.1rem 0.6rem; border-radius: 8px; }
+
+/* ---- album art ----------------------------------------------------------- */
+
+/* A thumbnail in a table; "none" (rose) where there is no picture. */
+.thumb {
+  display: block;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--surface);
+}
+.thumb.small { width: 2rem; height: 2rem; }
+.no-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rose);
+  font-size: 0.7rem;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.thumbs { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.grid .col-cover { width: 3.2rem; }
+td.col-cover.edited .thumb { box-shadow: 0 0 0 2px var(--lavender); }
+td.col-cover.differs .thumb { box-shadow: 0 0 0 2px var(--rose); }
+td.col-cover.edited.differs .thumb { box-shadow: 0 0 0 2px var(--lavender), 0 0 0 4px var(--rose); }
+.differs-text { color: var(--rose); }
+
+/* The album's pictures: flat cards, the new cover ringed lavender. */
+.pictures {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: var(--gap);
+}
+.picture { align-content: start; }
+.picture.new { box-shadow: inset 0 0 0 2px var(--lavender); }
+.picture-image, .picture-none, .cover-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--surface);
+  text-align: center;
+}
+.cover-preview { max-width: 20rem; }
+
+/* ---- popups -------------------------------------------------------------- */
+
+/* An editing popup: in the middle of the screen over the dimmed page,
+ * scrolling inside when taller than the screen. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 0.5rem;
+  background: rgb(0 0 0 / 0.55);
+}
+.modal-backdrop > .popover.modal {
+  position: static;
+  width: min(26rem, 100%);
+  min-width: 0;
+  max-width: none;
+  max-height: calc(100dvh - 1rem);
+  overflow-y: auto;
+  display: grid;
+  gap: 0.6rem;
+}
+.suggestions { max-height: 12rem; }
+.suggestions:empty { display: none; }
+/* A table cell's suggestions, placed under (or over) its input. */
+.cell-suggestions {
+  position: fixed;
+  z-index: 10;
+  max-width: calc(100vw - 1rem);
+  padding: 0.4rem;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+}
+
+/* An ordered list of values: each with up, down, remove. */
+.ordered { margin: 0; padding-left: 1.6rem; display: grid; gap: 0.3rem; }
+.ordered li { display: flex; align-items: center; gap: 0.3rem; }
+.ordered .value { flex: 1; overflow-wrap: anywhere; }
+.btn.mini { padding: 0.15rem 0.5rem; min-height: 0; }
+
+.number-pair { display: flex; align-items: center; gap: 0.5rem; }
+.number-pair input { width: 6rem; }
+
+/* ---- changes and history ------------------------------------------------- */
+
+/* The album line: the first row of the tracks, apart from them. */
+.album-line > * { border-bottom: 2px solid var(--edge); background: var(--surface); }
+.album-line > th { text-align: left; white-space: nowrap; }
+
+.old { color: var(--muted); text-decoration: line-through; overflow-wrap: anywhere; }
+.edited-text { color: var(--lavender); overflow-wrap: anywhere; }
+.history > header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+}
+.note { overflow-wrap: anywhere; color: var(--muted); }
+
+/* The written changes: day, album and track groups (foldGroup). */
+.fold-list > .history { border-top: 1px solid var(--edge); padding-top: 0.5rem; }
+/* A name's albums (names tab): a button each, wrapping. */
+.name-albums { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.name-albums .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; font-size: 0.85rem; }
+.rules { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.3rem; }
+
+@media (max-width: 21rem) {
+  .grid { font-size: 0.8rem; }
+  .grid .col-album, .grid .col-title { min-width: 9rem; }
+}
+
+/* ---- charts (Info) -------------------------------------------------------- */
+
+/* Twelve slice colours: the eight pastels in an order that keeps
+ * neighbours apart, then four more; never rose or peach. "other" is grey. */
+.donut-chart, .chart-legend { --c0: var(--sky); --c1: var(--butter); --c2: var(--orchid);
+  --c3: var(--mint); --c4: var(--periwinkle); --c5: var(--lime); --c6: #b39ddb;
+  --c7: var(--teal); --c8: #d8c3a5; --c9: #9fb59a; --c10: #b7a0c9; --c11: #8fa9c0; }
+.donut-chart {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 2rem;
+}
+.donut { width: min(15rem, 100%); flex: none; }
+.slice { fill: none; stroke-width: 18; }
+.chart-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.3rem;
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.chart-legend li { display: flex; align-items: center; gap: 0.5rem; }
+.legend-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.swatch { flex: none; width: 0.8rem; height: 0.8rem; border-radius: 3px; }
+.slice.c0 { stroke: var(--c0); }   .swatch.c0 { background: var(--c0); }
+.slice.c1 { stroke: var(--c1); }   .swatch.c1 { background: var(--c1); }
+.slice.c2 { stroke: var(--c2); }   .swatch.c2 { background: var(--c2); }
+.slice.c3 { stroke: var(--c3); }   .swatch.c3 { background: var(--c3); }
+.slice.c4 { stroke: var(--c4); }   .swatch.c4 { background: var(--c4); }
+.slice.c5 { stroke: var(--c5); }   .swatch.c5 { background: var(--c5); }
+.slice.c6 { stroke: var(--c6); }   .swatch.c6 { background: var(--c6); }
+.slice.c7 { stroke: var(--c7); }   .swatch.c7 { background: var(--c7); }
+.slice.c8 { stroke: var(--c8); }   .swatch.c8 { background: var(--c8); }
+.slice.c9 { stroke: var(--c9); }   .swatch.c9 { background: var(--c9); }
+.slice.c10 { stroke: var(--c10); } .swatch.c10 { background: var(--c10); }
+.slice.c11 { stroke: var(--c11); } .swatch.c11 { background: var(--c11); }
+.slice.other { stroke: var(--edge); } .swatch.other { background: var(--edge); }
+
+/* The years chart is as wide as it needs and scrolls inside the card. */
+.chart-scroll { overflow-x: auto; padding-bottom: 0.3rem; }
+.years { display: block; }
+.years .bar { fill: var(--sky); }
+.years .axis, .years .tick { stroke: var(--muted); stroke-width: 1; }
+.years .tick-label { fill: var(--muted); font: 10px var(--font); }
+
+/* Duplicates: one track, album or name of a group each, with its buttons. */
+.dupe { display: grid; gap: 0.5rem; }
+.dupe + .dupe { border-top: 1px solid var(--edge); padding-top: 0.75rem; }
+.dupe-text { display: grid; gap: 0.15rem; min-width: 0; }
+.dupe-text p { margin: 0; }
+/* The text area that copies to the clipboard over plain HTTP. */
+.offscreen { position: fixed; top: 0; left: -100vw; width: 1px; height: 1px; opacity: 0; }

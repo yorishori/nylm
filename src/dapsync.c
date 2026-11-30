@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "action.h"
 #include "arena.h"
 #include "conn.h"
 #include "dap.h"
@@ -744,20 +745,81 @@ static int add_playlist(struct builder *b, sqlite3_stmt *known, const char *id,
 }
 
 /*
+ * Adds what is starred in Navidrome: each starred album (the library's
+ * album with that name and album artist, through album) and each starred
+ * song the library has. 0, or -1 with why in err (Navidrome does not
+ * answer: nothing must change).
+ */
+static int add_starred(struct builder *b, sqlite3_stmt *album, sqlite3_stmt *known, char *err,
+                       size_t errlen)
+{
+    char why[512];
+    cJSON *r = navidrome_call("getStarred2", "", NULL, NULL, NULL, why, sizeof why);
+    if (r == NULL) {
+        snprintf(err, errlen, "starred: %s", why);
+        return -1;
+    }
+    const cJSON *starred = cJSON_GetObjectItemCaseSensitive(r, "starred2");
+    const cJSON *a;
+    cJSON_ArrayForEach(a, cJSON_GetObjectItemCaseSensitive(starred, "album")) {
+        const char *name = text_of(a, "name"), *artist = text_of(a, "artist");
+        size_t files = b->plan->nfiles;
+        int rc = name != NULL && artist != NULL &&
+                         sqlite3_bind_text(album, 1, name, -1, SQLITE_STATIC) == SQLITE_OK &&
+                         sqlite3_bind_text(album, 2, artist, -1, SQLITE_STATIC) == SQLITE_OK
+                     ? add_rows(b, album, err, errlen)
+                     : 0;
+        sqlite3_reset(album);
+        if (rc != 0)
+            return -1;
+        if (b->plan->nfiles == files)
+            b->missing++; /* an album the library does not have */
+    }
+    const cJSON *s;
+    cJSON_ArrayForEach(s, cJSON_GetObjectItemCaseSensitive(starred, "song")) {
+        const char *path = text_of(s, "path");
+        char local[TAGS_MAX_PATH];
+        int rc = path != NULL && navidrome_local_path(navidrome_music(), music_root(), path,
+                                                      local, sizeof local) == 0
+                     ? sqlite3_bind_text(known, 1, local, -1, SQLITE_STATIC)
+                     : SQLITE_MISUSE;
+        rc = rc == SQLITE_OK ? sqlite3_step(known) : rc;
+        sqlite3_reset(known);
+        if (rc != SQLITE_ROW)
+            b->missing++;
+        else if (add_file(b, local, err, errlen) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* The files of count albums, random ones (others each time) or the
+ * newest (by their newest track's first scan). */
+#define RECIPE_ALBUMS(order)                                                          \
+    "SELECT t.path FROM tracks t JOIN (SELECT album, albumartist FROM tracks"         \
+    " GROUP BY album, albumartist ORDER BY " order " LIMIT ?) a"                       \
+    " ON t.album IS a.album AND t.albumartist IS a.albumartist ORDER BY t.path"
+
+/*
  * The plan for the DAP uuid from its selection (dap_items): each album's
- * and track's file, each playlist's songs and its M3U8, the pictures of
- * their folders. 0, or -1 with why in err.
+ * and track's file, each playlist's songs and its M3U8, the recipes'
+ * files (starred, random, newest), the pictures of their folders. 0, or
+ * -1 with why in err.
  */
 static int build_plan(const char *uuid, struct builder *b, char *err, size_t errlen)
 {
     sqlite3_stmt *items = db_prepare(music_db,
-        "SELECT kind, album, albumartist, track_id, playlist, name FROM dap_items"
+        "SELECT kind, album, albumartist, track_id, playlist, name, count FROM dap_items"
         " WHERE uuid = ? ORDER BY id");
     sqlite3_stmt *album = db_prepare(music_db,
         "SELECT path FROM tracks WHERE album IS ? AND albumartist IS ? ORDER BY path");
     sqlite3_stmt *track = db_prepare(music_db, "SELECT path FROM tracks WHERE id = ?");
     sqlite3_stmt *known = db_prepare(music_db, "SELECT 1 FROM tracks WHERE path = ?");
+    sqlite3_stmt *random = db_prepare(music_db, RECIPE_ALBUMS("random()"));
+    sqlite3_stmt *newest = db_prepare(music_db,
+        RECIPE_ALBUMS("max(added) DESC, album, albumartist"));
     int rc = items != NULL && album != NULL && track != NULL && known != NULL &&
+                     random != NULL && newest != NULL &&
                      sqlite3_bind_text(items, 1, uuid, -1, SQLITE_STATIC) == SQLITE_OK
                  ? 0
                  : -1;
@@ -781,9 +843,18 @@ static int build_plan(const char *uuid, struct builder *b, char *err, size_t err
             if (rc == 0 && b->plan->nfiles == files && b->missing == before)
                 b->missing++; /* no longer in the library */
             sqlite3_reset(track);
+        } else if (strcmp(kind, "random") == 0 || strcmp(kind, "newest") == 0) {
+            sqlite3_stmt *st = kind[0] == 'r' ? random : newest;
+            rc = sqlite3_bind_int64(st, 1, sqlite3_column_int64(items, 6)) == SQLITE_OK
+                     ? add_rows(b, st, err, errlen)
+                     : -1;
+            sqlite3_reset(st);
         } else if (navidrome_url() == NULL) {
-            snprintf(err, errlen, "the selection has a playlist, but Navidrome is not set up");
+            snprintf(err, errlen, "the selection has a playlist or starred music, but Navidrome "
+                                  "is not set up");
             rc = -1;
+        } else if (strcmp(kind, "starred") == 0) {
+            rc = add_starred(b, album, known, err, errlen);
         } else {
             rc = add_playlist(b, known, (const char *)sqlite3_column_text(items, 4),
                               (const char *)sqlite3_column_text(items, 5), err, errlen);
@@ -798,7 +869,18 @@ static int build_plan(const char *uuid, struct builder *b, char *err, size_t err
     sqlite3_finalize(album);
     sqlite3_finalize(track);
     sqlite3_finalize(known);
+    sqlite3_finalize(random);
+    sqlite3_finalize(newest);
     return rc == 0 ? add_pictures(b, err, errlen) : -1;
+}
+
+int dap_build_plan(const char *uuid, struct dap_plan *plan, size_t max_texts,
+                   long long *missing, char *err, size_t errlen)
+{
+    struct builder b = { plan, max_texts, 0 };
+    int rc = build_plan(uuid, &b, err, errlen);
+    *missing = b.missing;
+    return rc;
 }
 
 /* ---- the service ------------------------------------------------------------ */
@@ -927,13 +1009,14 @@ static int run_sync(long long id, const char *uuid)
     int dir = open_dap(uuid, &fat, err, sizeof err);
     struct dap_plan plan = { arena_alloc(DAP_MAX_FILES * sizeof *plan.files), 0,
                              arena_alloc(DAP_MAX_FILES * sizeof *plan.texts), 0 };
-    struct builder b = { &plan, DAP_MAX_FILES, 0 };
+    long long missing = 0;
     if (dir >= 0 && (plan.files == NULL || plan.texts == NULL)) {
         snprintf(err, sizeof err, "out of memory");
         close(dir);
         dir = -1;
     }
-    if (dir >= 0 && build_plan(uuid, &b, err, sizeof err) != 0) {
+    if (dir >= 0 &&
+        dap_build_plan(uuid, &plan, DAP_MAX_FILES, &missing, err, sizeof err) != 0) {
         size_t len = strlen(err);
         snprintf(err + len, sizeof err - len, ": nothing on the DAP was changed");
         close(dir);
@@ -948,12 +1031,12 @@ static int run_sync(long long id, const char *uuid)
                                             " WHERE id = ?");
     if (st == NULL ||
         sqlite3_bind_int64(st, 1, (long long)(plan.nfiles + plan.ntexts)) != SQLITE_OK ||
-        sqlite3_bind_int64(st, 2, b.missing) != SQLITE_OK ||
+        sqlite3_bind_int64(st, 2, missing) != SQLITE_OK ||
         sqlite3_bind_int64(st, 3, id) != SQLITE_OK || sqlite3_step(st) != SQLITE_DONE)
         db_log_error(music_db, "dap: plan");
     sqlite3_finalize(st);
     printf("dap: sync %lld: %zu files and %zu playlists for %s; %lld selected files are not "
-           "in the library\n", id, plan.nfiles, plan.ntexts, uuid, b.missing);
+           "in the library\n", id, plan.nfiles, plan.ntexts, uuid, missing);
     fflush(stdout);
 
     struct run r = { id, now_seconds(), "" };
@@ -1026,4 +1109,166 @@ int dap_sync(void)
     music_unlock(library);
     music_unlock(lock);
     return rc == 0 ? 0 : 1;
+}
+
+/* ---- plugged in -------------------------------------------------------------- */
+
+#define PLUG_IDLE_WAIT  (30 * 60)      /* seconds to wait for the library to be idle */
+#define PLUG_START_WAIT 120            /* seconds for a queued sync to start */
+#define PLUG_SYNC_WAIT  (12 * 60 * 60) /* seconds a sync may take */
+#define PLUG_POLL       5              /* seconds between looks */
+
+/* A number from sql (?1 bound to text); -1 if it gives none or fails
+ * (logged). */
+static long long number_of(const char *sql, const char *text)
+{
+    sqlite3_stmt *st = db_prepare(music_db, sql);
+    long long v = -1;
+    int rc = st != NULL && sqlite3_bind_text(st, 1, text, -1, SQLITE_STATIC) == SQLITE_OK
+                 ? sqlite3_step(st)
+                 : SQLITE_ERROR;
+    if (rc == SQLITE_ROW)
+        v = sqlite3_column_int64(st, 0);
+    else if (rc != SQLITE_DONE)
+        db_log_error(music_db, "dap: plugged in");
+    sqlite3_finalize(st);
+    return v;
+}
+
+/* The state of sync id into out (8 bytes or more). 0, or -1 (logged). */
+static int sync_state(long long id, char *out, size_t size)
+{
+    sqlite3_stmt *st = db_prepare(music_db, "SELECT state FROM dap_syncs WHERE id = ?");
+    int ok = st != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_ROW;
+    if (ok)
+        snprintf(out, size, "%s", (const char *)sqlite3_column_text(st, 0));
+    else
+        db_log_error(music_db, "dap: a sync's state");
+    sqlite3_finalize(st);
+    return ok ? 0 : -1;
+}
+
+/* Records an autosync in the audit table (client "udev"): its row id, or
+ * -1 (logged). With id > 0, sets that row's result instead. */
+static long long plug_audit(long long id, const char *uuid, const char *result)
+{
+    sqlite3_stmt *st = db_prepare(music_db, id > 0
+        ? "UPDATE audit SET result = ?2 WHERE id = ?3"
+        : "INSERT INTO audit (client, action, detail, result)"
+          " VALUES ('udev', 'dap-autosync', json_object('uuid', ?1), ?2)");
+    int ok = st != NULL &&
+             (id > 0 ? sqlite3_bind_int64(st, 3, id) : sqlite3_bind_text(st, 1, uuid, -1,
+                                                                        SQLITE_STATIC)) ==
+                 SQLITE_OK &&
+             sqlite3_bind_text(st, 2, result, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_DONE;
+    if (!ok)
+        db_log_error(music_db, "dap: audit");
+    sqlite3_finalize(st);
+    if (strncmp(result, "ok", 2) != 0 && strcmp(result, "started") != 0)
+        fprintf(stderr, "dap: autosync of %s: %s\n", uuid, result);
+    return ok ? (id > 0 ? id : (long long)sqlite3_last_insert_rowid(music_db)) : -1;
+}
+
+/*
+ * Queues a sync of uuid (mounted now) and starts nylm-dap-sync.service
+ * (root action job-start), once the library is idle; waits for it. The
+ * result for the audit table (static text or in buf).
+ */
+static const char *plug_sync(const char *uuid, char *buf, size_t size)
+{
+    const struct timespec poll = { PLUG_POLL, 0 };
+    int error = 0, waited = 0;
+    while (music_busy(&error) != NULL && !error && waited < PLUG_IDLE_WAIT) {
+        nanosleep(&poll, NULL);
+        waited += PLUG_POLL;
+    }
+    if (error)
+        return "failed: can not tell whether the library is busy";
+    if (waited >= PLUG_IDLE_WAIT)
+        return "failed: the library stayed busy (a scan, write or move)";
+    /* Held while the sync is queued and started, as the server does. */
+    int lock = music_dap_lock(0);
+    if (lock < 0)
+        return lock == MUSIC_BUSY ? "failed: a DAP sync is running" : "failed: the DAP lock";
+    sqlite3_stmt *st = db_exec(music_db,
+        "UPDATE dap_syncs SET state = 'failed', finished = unixepoch(),"
+        " note = 'it did not start; a newer sync took its place' WHERE state = 'queued'") == 0
+        ? db_prepare(music_db, "INSERT INTO dap_syncs (uuid) VALUES (?)") : NULL;
+    int ok = st != NULL && sqlite3_bind_text(st, 1, uuid, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_DONE;
+    if (!ok)
+        db_log_error(music_db, "dap: queue a sync");
+    sqlite3_finalize(st);
+    long long id = ok ? (long long)sqlite3_last_insert_rowid(music_db) : -1;
+    ok = ok && action_run("job-start", "nylm-dap-sync.service") == 0;
+    music_unlock(lock);
+    if (!ok) {
+        if (id > 0)
+            db_exec(music_db, "UPDATE dap_syncs SET state = 'failed', finished = unixepoch(),"
+                              " note = 'the service did not start' WHERE state = 'queued'");
+        return "failed: the sync did not start (see the log)";
+    }
+    char state[16] = "";
+    for (waited = 0; waited < PLUG_SYNC_WAIT; waited += PLUG_POLL) {
+        nanosleep(&poll, NULL);
+        if (sync_state(id, state, sizeof state) != 0)
+            return "failed: the sync's state can not be read";
+        if (strcmp(state, "queued") != 0 && strcmp(state, "running") != 0)
+            break;
+        if (strcmp(state, "queued") == 0 && waited >= PLUG_START_WAIT) {
+            db_exec(music_db, "UPDATE dap_syncs SET state = 'failed', finished = unixepoch(),"
+                              " note = 'it did not start' WHERE state = 'queued'");
+            return "failed: the sync did not start";
+        }
+    }
+    if (waited >= PLUG_SYNC_WAIT)
+        return "failed: the sync took too long; unmounted anyway";
+    sqlite3_stmt *how = db_prepare(music_db, "SELECT note FROM dap_syncs WHERE id = ?");
+    if (how != NULL && sqlite3_bind_int64(how, 1, id) == SQLITE_OK &&
+        sqlite3_step(how) == SQLITE_ROW) {
+        const char *note = (const char *)sqlite3_column_text(how, 0);
+        snprintf(buf, size, "%s: sync %lld %s%s%s",
+                 strcmp(state, "failed") == 0 ? "failed" : "ok", id, state,
+                 note != NULL && note[0] != '\0' ? ": " : "", note != NULL ? note : "");
+    } else {
+        snprintf(buf, size, "failed: sync %lld can not be read", id);
+    }
+    sqlite3_finalize(how);
+    return buf;
+}
+
+int dap_plug(const char *uuid)
+{
+    if (!dap_uuid_valid(uuid)) {
+        fprintf(stderr, "dap: not a FAT or exFAT file system UUID (XXXX-XXXX)\n");
+        return 1;
+    }
+    if (music_root() == NULL) {
+        fprintf(stderr, "dap: NYLM_MUSIC is not set\n");
+        return 1;
+    }
+    long long on = number_of("SELECT auto FROM daps WHERE uuid = ?1", uuid);
+    if (on != 1) {
+        printf("dap: %s is not a DAP set to sync when plugged in\n", uuid);
+        return 0;
+    }
+    long long audit = plug_audit(0, uuid, "started");
+    if (audit < 0)
+        return 1; /* nothing happens without its record */
+    printf("dap: %s plugged in: mounting it and syncing\n", uuid);
+    fflush(stdout);
+    char buf[MAX_NOTE + 64];
+    const char *result;
+    if (action_run("dap-mount", uuid) != 0) {
+        result = "failed: could not mount it (see the log)";
+    } else {
+        result = plug_sync(uuid, buf, sizeof buf);
+        if (action_run("dap-umount", NULL) != 0)
+            result = "failed: synced, but could not unmount it: unmount it in nylm";
+    }
+    plug_audit(audit, uuid, result);
+    printf("dap: %s: %s\n", uuid, result);
+    return strncmp(result, "ok", 2) == 0 ? 0 : 1;
 }

@@ -7,8 +7,33 @@ static const char *safe(const char *url_path)
     return static_safe_path(url_path, out, sizeof out) == 0 ? out : NULL;
 }
 
+static void test_etag_matches(void)
+{
+    const char *e = "\"1a-2b-3c.4d\"";
+    CHECK(static_etag_matches(NULL, e) == 0);
+    CHECK(static_etag_matches("", e) == 0);
+    CHECK(static_etag_matches("\"1a-2b-3c.4d\"", e) == 1);
+    CHECK(static_etag_matches("W/\"1a-2b-3c.4d\"", e) == 1);
+    CHECK(static_etag_matches("*", e) == 1);
+    CHECK(static_etag_matches(" * ", e) == 1);
+    CHECK(static_etag_matches("\"x\", \"1a-2b-3c.4d\"", e) == 1);
+    CHECK(static_etag_matches("\"x\",W/\"1a-2b-3c.4d\"", e) == 1);
+    CHECK(static_etag_matches("  \"x\" ,\t\"1a-2b-3c.4d\"  ", e) == 1);
+
+    CHECK(static_etag_matches("\"x\"", e) == 0);
+    CHECK(static_etag_matches("\"1a-2b-3c.4\"", e) == 0);         /* shorter */
+    CHECK(static_etag_matches("\"1a-2b-3c.4dd\"", e) == 0);       /* longer */
+    CHECK(static_etag_matches("1a-2b-3c.4d", e) == 0);            /* not quoted */
+    CHECK(static_etag_matches("\"1a-2b-3c.4d", e) == 0);          /* no closing quote */
+    CHECK(static_etag_matches("w/\"1a-2b-3c.4d\"", e) == 0);      /* W is upper case */
+    CHECK(static_etag_matches("\"x\"junk, \"1a-2b-3c.4d\"", e) == 0); /* unreadable list */
+    CHECK(static_etag_matches("*x", e) == 0);
+    CHECK(static_etag_matches(",,,", e) == 0);
+}
+
 int main(void)
 {
+    test_etag_matches();
     CHECK_STR(safe("/"), "index.html");
     CHECK_STR(safe("/app.js"), "app.js");
     CHECK_STR(safe("/css/site.css"), "css/site.css");

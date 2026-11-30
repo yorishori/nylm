@@ -1,10 +1,11 @@
-"use strict";
-
 /*
- * Notes app (/notes/). Sections by URL hash:
- *   #/notes   quick reminders, then the notes, shown by tag and found by text
- *   #/tags    the tags: add, rename, recolour, delete
- *   #/stats   a few numbers about it all
+ * Notes app, a module of nylm's one page (public/common.js). Sections, after #/notes:
+ *   #/notes           the reminders, then the notes (found by text and tag);
+ *                     on a wide screen the newest (or last opened) note
+ *                     shows beside them
+ *   #/note/ID         one note: its Markdown, ticked off in place; Edit
+ *   #/new             a new note
+ *   #/tags            the tags: rename, recolour, delete, add
  *
  * Everything is kept on this device first (localGet / localSet, key
  * "notes"), so the app works without the server. Each change waits in
@@ -12,7 +13,8 @@
  * sync brings what changed elsewhere. It runs when a page is shown (soon
  * after each change), when the device is back online and when the app
  * comes back to the screen. src/api_notes.c says what happens when two
- * devices changed the same thing.
+ * devices changed the same thing. The look: notes.css (paper, and its
+ * night side when the device is dark).
  */
 
 const REMINDER_MAX = 200;        /* bytes, as on the server */
@@ -46,12 +48,6 @@ async function loadState() {
 async function saveState() {
   state.unsynced = Object.keys(state.pending).length;
   await localSet("notes", state);
-}
-
-/* A new id, made here: 32 random lowercase hex characters. */
-function newId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function nowSeconds() {
@@ -100,6 +96,14 @@ async function removeReminder(id) {
   await record("reminder", id, { deleted: true });
 }
 
+/* Brings back a reminder ticked off: as a new one (the server keeps a
+ * removed reminder removed), with its text and when it was made. */
+async function restoreReminder(r) {
+  const again = { id: newId(), text: r.text, created: r.created, rev: 0 };
+  state.reminders[again.id] = again;
+  await record("reminder", again.id, { deleted: false, text: r.text, created: r.created });
+}
+
 /* Saves a note: a new one (id null) or a change to one. */
 async function saveNote(id, text, tags) {
   const old = id ? state.notes[id] : null;
@@ -110,6 +114,7 @@ async function saveNote(id, text, tags) {
   state.notes[note.id] = note;
   await record("note", note.id, { base, deleted: false, text, tags, created: note.created,
                                   updated: t });
+  return note.id;
 }
 
 async function deleteNote(id) {
@@ -215,6 +220,11 @@ function waitingText() {
  * any other field, it waits for the next redraw.
  */
 async function showChanges() {
+  /* Another app shows: notes are shown again when it is opened. */
+  if (currentApp !== "notes") {
+    staleView = true;
+    return;
+  }
   const a = document.activeElement;
   const field = a && app.contains(a) && (a.tagName === "TEXTAREA" || a.tagName === "INPUT");
   if (field && !a.hasAttribute("data-draft") && a.value) {
@@ -255,16 +265,18 @@ async function sync() {
   })();
   try {
     await syncRun;
-    setStatus(`Synced ${showTime(state.synced / 1000)}.${waitingText()}`);
+    if (currentApp === "notes") setStatus(`Synced ${showTime(state.synced / 1000)}.${waitingText()}`);
   } catch (err) {
     if (err instanceof ApiError && err.status === 0) {
-      setStatus(`Offline: working on this device.${waitingText()}`);
+      if (currentApp === "notes") setStatus(`Offline: working on this device.${waitingText()}`);
     } else {
       handleError(err);
     }
   } finally {
     syncRun = null;
   }
+  const line = app.querySelector(".sync-note");
+  if (line && currentApp === "notes") line.textContent = syncText();
   if (changed || staleView) showChanges();
   if (syncAgain) {
     syncAgain = false;
@@ -350,21 +362,14 @@ function markdown(text, onTask) {
 
 /* ---- shared parts ----------------------------------------------------- */
 
-const TABS = [
-  ["notes", "Notes"],
-  ["tags", "Tags"],
-  ["stats", "Stats"],
-];
+function shell(...content) {
+  const page = appPage("Notes", [], null, ...content);
+  page.classList.add("paper");
+  return page;
+}
 
-function shell(active, ...content) {
-  return el("section", { class: "page" },
-    el("header", { class: "app-head" },
-      el("h1", {}, "Notes"),
-      el("nav", { class: "tabs", "aria-label": "Notes sections" },
-        TABS.map(([key, label]) =>
-          el("a", { href: `#/${key}`, "aria-current": key === active ? "page" : null },
-             label)))),
-    ...content);
+function button(label, onclick, variant) {
+  return el("button", { class: variant ? `btn ${variant}` : "btn", type: "button", onclick }, label);
 }
 
 function liveTags() {
@@ -416,25 +421,102 @@ function focusLater(selector) {
   }, 0);
 }
 
-/* ---- notes page: reminders -------------------------------------------- */
+/* The ids in tags (a Set or a list) of tags that still exist. */
+function liveIds(tags) {
+  return [...tags].filter((id) => state.tags[id]);
+}
+
+/* A note's title: its first line without Markdown marks. */
+function titleOf(note) {
+  const line = note.text.split("\n").find((l) => l.trim() && !/^```/.test(l)) || "";
+  return line.replace(/^\s*(#{1,3} |[-*] \[[ xX]\] ?|[-*] |\d{1,9}[.)] |> ?)/, "")
+             .replace(/[*_`]/g, "").trim() || "Untitled";
+}
+
+/* What follows the title, as plain text on one line. */
+function snippetOf(note) {
+  const lines = note.text.split("\n");
+  const first = lines.findIndex((l) => l.trim() && !/^```/.test(l));
+  return lines.slice(first + 1).filter((l) => !/^```/.test(l))
+    .map((l) => l.replace(/^\s*(#{1,3} |[-*] \[[ xX]\] ?|[-*] |\d{1,9}[.)] |> ?)/, "").replace(/[*_`]/g, "").trim())
+    .filter(Boolean).join(" · ");
+}
+
+/* "29 Nov", or "29 Nov 2025" for another year. */
+function dayOf(ts) {
+  return showDate(isoDate(...(() => {
+    const d = new Date(ts * 1000);
+    return [d.getFullYear(), d.getMonth() + 1, d.getDate()];
+  })()));
+}
+
+/* ---- reminders ------------------------------------------------------- */
+
+const UNDO_MS = 6000;
+const REMINDERS_SHOWN = 4;
 
 /* What is being typed, kept when the page is drawn again (a sync may). */
-const draft = { reminder: "", note: "", tags: new Set() };
-/* The note open for editing: {id, text, tags: Set}, or null. */
+const draft = { reminder: "" };
+/* The note being written: {id: null for a new one, text, tags: Set}, or null. */
 let editing = null;
 /* Which notes are shown. */
 const filter = { text: "", tags: new Set(), untagged: false };
+/* Every reminder shows (else the first REMINDERS_SHOWN). */
+let allReminders = false;
+/* The note shown beside the list on a wide screen. */
+let lastOpen = null;
 
-function remindersSection() {
+/* The bar with Undo after a reminder was ticked off. */
+let undoBar = null;
+
+function showUndo(text, undo) {
+  if (undoBar) {
+    clearTimeout(undoBar.timer);
+    undoBar.remove();
+  }
+  const bar = el("div", { class: "undo-bar", role: "status" }, el("span", {}, text));
+  const close = () => {
+    clearTimeout(bar.timer);
+    bar.remove();
+    if (undoBar === bar) undoBar = null;
+  };
+  bar.append(button("Undo", () => {
+    close();
+    undo().catch(handleError);
+  }, "quiet"));
+  bar.timer = setTimeout(close, UNDO_MS);
+  undoBar = bar;
+  document.body.append(bar);
+}
+
+function remindersBox() {
   const reminders = Object.values(state.reminders)
     .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+  const shown = allReminders ? reminders : reminders.slice(0, REMINDERS_SHOWN);
   const input = el("input", { maxlength: REMINDER_MAX, "aria-label": "New reminder",
-                              "data-draft": true, placeholder: "Something to do now",
+                              "data-draft": true, placeholder: "Add a reminder",
                               value: draft.reminder,
                               oninput: () => { draft.reminder = input.value; } });
-  return el("section", { class: "section" },
-    el("header", {},
-      el("h2", {}, "Reminders ", el("span", { class: "count" }, reminders.length))),
+  return el("section", { class: "reminders" },
+    el("h2", {}, "Reminders", el("span", { class: "count" }, String(reminders.length))),
+    reminders.length ? el("ul", {}, shown.map((r) =>
+      el("li", {},
+        el("button", { class: "tick", type: "button", "aria-label": `Done: ${r.text}`,
+                       onclick: async () => {
+          try {
+            await removeReminder(r.id);
+            showUndo(`Done: ${r.text}`, () => restoreReminder(r));
+          } catch (err) {
+            handleError(err);
+          }
+        } }, el("span", { class: "ring", "aria-hidden": "true" }), el("span", {}, r.text)))))
+      : null,
+    reminders.length > REMINDERS_SHOWN
+      ? button(allReminders ? "Show fewer" : `${reminders.length - REMINDERS_SHOWN} more`, () => {
+          allReminders = !allReminders;
+          refresh();
+        }, "quiet")
+      : null,
     form({ class: "reminder-add" }, async () => {
       const text = cleanText(input.value, false).trim();
       if (!text) throw invalid("Write the reminder first.");
@@ -444,19 +526,10 @@ function remindersSection() {
       draft.reminder = "";
       await addReminder(text);
       focusLater(".reminder-add input");
-    },
-      input,
-      el("button", { class: "btn go", type: "submit" }, "Add")),
-    reminders.length
-      ? el("ul", { class: "list reminders" }, reminders.map((r) =>
-          el("li", { class: "card reminder" },
-            el("button", { class: "btn tick", type: "button", "aria-label": `Done: ${r.text}`,
-                           onclick: () => removeReminder(r.id).catch(handleError) }, "✓"),
-            el("span", {}, r.text))))
-      : el("p", { class: "empty" }, "Nothing to do right now."));
+    }, input));
 }
 
-/* ---- notes page: notes ------------------------------------------------ */
+/* ---- the list -------------------------------------------------------- */
 
 /* The note's text as the server takes it, or throws why not. */
 function checkNote(raw, tags) {
@@ -467,97 +540,6 @@ function checkNote(raw, tags) {
   return text;
 }
 
-/* The ids in tags (a Set or a list) of tags that still exist. */
-function liveIds(tags) {
-  return [...tags].filter((id) => state.tags[id]);
-}
-
-function composer() {
-  const text = el("textarea", { "aria-label": "New note", "data-draft": true,
-                                placeholder: "Take a note… # heading, **bold**, *italic*, " +
-                                             "`code`, - list, - [ ] task",
-                                oninput: () => { draft.note = text.value; } }, draft.note);
-  return form({ class: "raised composer" }, async () => {
-    const tags = liveIds(draft.tags);
-    const body = checkNote(text.value, tags);
-    const kept = { ...draft };
-    draft.note = "";
-    draft.tags = new Set();
-    try {
-      await saveNote(null, body, tags);
-    } catch (err) {
-      Object.assign(draft, kept);
-      throw err;
-    }
-  },
-    text,
-    tagToggles("Tags of the new note", draft.tags),
-    el("div", { class: "actions" }, el("button", { class: "btn go", type: "submit" }, "Add note")));
-}
-
-/* Ticks or unticks the task on line `line` of a note. */
-async function toggleTask(note, line) {
-  const lines = note.text.split("\n");
-  lines[line] = lines[line].replace(/^(\s*[-*] \[)([ xX])\]/,
-                                    (all, start, mark) => `${start}${mark === " " ? "x" : " "}]`);
-  try {
-    await saveNote(note.id, lines.join("\n"), liveIds(note.tags));
-  } catch (err) {
-    handleError(err);
-  }
-}
-
-function noteEditor(note) {
-  const text = el("textarea", { "aria-label": "Note", "data-draft": true,
-                                oninput: () => { editing.text = text.value; } }, editing.text);
-  const close = () => {
-    editing = null;
-    refresh();
-  };
-  return el("article", { class: "note-card" }, form({ class: "raised note-editor" }, async () => {
-    const tags = liveIds(editing.tags);
-    const body = checkNote(text.value, tags);
-    if (body === note.text && tags.join() === liveIds(note.tags).join()) {
-      close();
-      return;
-    }
-    editing = null;
-    await saveNote(note.id, body, tags);
-  },
-    text,
-    tagToggles("Tags of this note", editing.tags),
-    el("div", { class: "actions" },
-      el("button", { class: "btn go", type: "submit" }, "Save"),
-      el("button", { class: "btn", type: "button", onclick: close }, "Cancel"),
-      el("button", { class: "btn danger", type: "button", onclick: async () => {
-        if (!sure("Delete this note?")) return;
-        editing = null;
-        try {
-          await deleteNote(note.id);
-          setStatus("Deleted the note");
-        } catch (err) {
-          handleError(err);
-        }
-      } }, "Delete"))));
-}
-
-function noteCard(note) {
-  if (editing && editing.id === note.id) return noteEditor(note);
-  const tags = note.tags.map((id) => state.tags[id]).filter(Boolean);
-  const waiting = state.pending[`note:${note.id}`];
-  return el("article", { class: "card note-card" },
-    el("div", { class: "md" }, markdown(note.text, (line) => toggleTask(note, line))),
-    tags.length ? el("div", { class: "tag-list" }, tags.map(tagChip)) : null,
-    el("footer", {},
-      el("span", { class: "muted small" },
-         showTime(note.updated) + (waiting ? " · not synced yet" : "")),
-      el("button", { class: "btn", type: "button", onclick: () => {
-        editing = { id: note.id, text: note.text, tags: new Set(liveIds(note.tags)) };
-        refresh();
-        focusLater(".note-editor textarea");
-      } }, "Edit")));
-}
-
 function matches(note) {
   const tags = liveIds(note.tags);
   if (filter.untagged && tags.length) return false;
@@ -565,11 +547,18 @@ function matches(note) {
   return !filter.text || note.text.toLowerCase().includes(filter.text.toLowerCase());
 }
 
-/* Search and tag buttons; onchange() shows the notes again. */
+function sortedNotes() {
+  return Object.values(state.notes)
+    .sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
+}
+
+/* Search, the tags to show (and Untagged), and Edit tags; onchange()
+ * shows the list again. */
 function filterBar(onchange) {
   for (const id of [...filter.tags]) if (!state.tags[id]) filter.tags.delete(id);
   const search = el("input", { type: "search", "aria-label": "Search the notes",
-                               "data-draft": true, placeholder: "Search the notes",
+                               "data-draft": true,
+                               placeholder: `Search ${plural(Object.keys(state.notes).length, "note", "notes")}`,
                                value: filter.text,
                                oninput: () => { filter.text = search.value; onchange(); } });
   const chips = el("div");
@@ -583,40 +572,169 @@ function filterBar(onchange) {
         drawChips();
         onchange();
       },
-    }, "Untagged");
+    }, "untagged");
     chips.replaceChildren(tagToggles("Show the notes with", filter.tags, () => {
       filter.untagged = false;
       drawChips();
       onchange();
-    }, untagged));
+    }, untagged, el("a", { class: "edit-tags", href: appHref("#/tags") }, "Edit tags")));
   };
   drawChips();
-  return el("div", { class: "filters stack" }, search, chips);
+  return el("div", { class: "filters" },
+    el("div", { class: "find" }, search,
+      el("a", { class: "btn go", href: appHref("#/new") }, "New note")),
+    chips);
 }
 
-function notesSection() {
-  const notes = Object.values(state.notes)
-    .sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
-  const count = el("span", { class: "count" });
-  const list = el("div", { class: "notes-grid" });
+/* A line of the list: title, what follows, when, tags. */
+function listItem(note, current) {
+  const tags = liveIds(note.tags).map((id) => state.tags[id]);
+  const waiting = state.pending[`note:${note.id}`];
+  return el("li", {},
+    el("a", { class: "item", href: appHref(`#/note/${note.id}`),
+              "aria-current": current ? "true" : null },
+      el("strong", {}, titleOf(note)),
+      snippetOf(note) ? el("span", { class: "snip" }, snippetOf(note)) : null,
+      el("span", { class: "meta" }, dayOf(note.updated), waiting ? " · not synced" : null,
+         tags.map(tagChip))));
+}
+
+/* The left side: reminders, the filters, the notes. */
+function listSide(currentId) {
+  const notes = sortedNotes();
+  const list = el("ul", { class: "note-list" });
   const show = () => {
     const shown = notes.filter(matches);
-    count.textContent = shown.length === notes.length ? String(notes.length)
-                                                      : `${shown.length} of ${notes.length}`;
     list.replaceChildren(...(shown.length
-      ? shown.map(noteCard)
-      : [el("p", { class: "empty" }, notes.length ? "No note matches." : "No notes yet.")]));
+      ? shown.map((n) => listItem(n, n.id === currentId))
+      : [el("li", { class: "empty" }, notes.length ? "No note matches." : "No notes yet.")]));
   };
   show();
-  return el("section", { class: "section" },
-    el("header", {}, el("h2", {}, "Notes ", count)),
-    composer(),
-    notes.length ? filterBar(show) : null,
-    list);
+  return el("aside", { class: "side" },
+    filterBar(show),
+    remindersBox(),
+    list,
+    el("p", { class: "sync-note" }, syncText()));
 }
 
-function notesPage() {
-  return shell("notes", remindersSection(), notesSection());
+/* When this device last synced, and what waits on it. */
+function syncText() {
+  return (state.synced ? `Synced ${showTime(state.synced / 1000)}.` : "Not synced yet.") +
+         waitingText();
+}
+
+/* ---- one note -------------------------------------------------------- */
+
+/* Ticks or unticks the task on line `line` of a note. */
+async function toggleTask(note, line) {
+  const lines = note.text.split("\n");
+  lines[line] = lines[line].replace(/^(\s*[-*] \[)([ xX])\]/,
+                                    (all, start, mark) => `${start}${mark === " " ? "x" : " "}]`);
+  try {
+    await saveNote(note.id, lines.join("\n"), liveIds(note.tags));
+  } catch (err) {
+    handleError(err);
+  }
+}
+
+/* A note as you read it: when, its tags, Edit and Delete, its Markdown. */
+function noteView(note) {
+  const tags = liveIds(note.tags).map((id) => state.tags[id]);
+  const more = el("div", { class: "note-more", hidden: true },
+    button("Delete this note", async () => {
+      if (!sure("Delete this note?")) return;
+      try {
+        await deleteNote(note.id);
+        setStatus("Deleted the note");
+        lastOpen = null;
+        go("#/notes");
+      } catch (err) {
+        handleError(err);
+      }
+    }, "danger"));
+  return el("article", { class: "note" },
+    el("header", { class: "note-bar" },
+      el("a", { class: "back", href: appHref("#/notes") }, "‹ Notes"),
+      el("span", { class: "meta" }, `Edited ${showTime(note.updated)}`,
+         state.pending[`note:${note.id}`] ? " · not synced yet" : null, tags.map(tagChip)),
+      el("span", { class: "acts" },
+        button("Edit", () => {
+          editing = { id: note.id, text: note.text, tags: new Set(liveIds(note.tags)) };
+          refresh();
+          focusLater(".editor textarea");
+        }),
+        button("⋯", () => { more.hidden = !more.hidden; }, "menu"))),
+    more,
+    el("div", { class: "md" }, markdown(note.text, (line) => toggleTask(note, line))));
+}
+
+/* The note being written (editing): its text, its tags, Done. */
+function noteEditor(note) {
+  const text = el("textarea", { "aria-label": "Note", "data-draft": true,
+                                placeholder: "# A title\n\nWrite… **bold**, *italic*, `code`, " +
+                                             "- a list, - [ ] a task, > a quote",
+                                oninput: () => { editing.text = text.value; } }, editing.text);
+  const leave = () => {
+    editing = null;
+    if (note) refresh();
+    else go("#/notes");
+  };
+  return el("article", { class: "note" }, form({ class: "editor" }, async () => {
+    const tags = liveIds(editing.tags);
+    const body = checkNote(text.value, tags);
+    if (note && body === note.text && tags.join() === liveIds(note.tags).join()) {
+      leave();
+      return;
+    }
+    editing = null;
+    const id = await saveNote(note ? note.id : null, body, tags);
+    lastOpen = id;
+    if (!note) go(`#/note/${id}`);
+  },
+    el("header", { class: "note-bar" },
+      el("span", { class: "meta" }, note ? "Editing" : "New note"),
+      el("span", { class: "acts" },
+        button("Cancel", leave),
+        el("button", { class: "btn go", type: "submit" }, "Done"))),
+    text,
+    tagToggles("Tags of this note", editing.tags)));
+}
+
+/* The right side: the note asked for (id), else the last one opened or
+ * the newest; null when there is none. */
+function notePane(id) {
+  const note = state.notes[id] || state.notes[lastOpen] || sortedNotes()[0];
+  if (editing && (editing.id === null ? id === "new" : note && editing.id === note.id)) {
+    return noteEditor(editing.id === null ? null : note);
+  }
+  if (!note) return el("article", { class: "note empty" }, el("p", {}, "No notes yet."));
+  lastOpen = note.id;
+  return noteView(note);
+}
+
+/* Where the list was scrolled (its side, and the page on a phone), so a
+ * new drawing (a note opened, a sync) shows the same place. */
+const listScroll = { side: 0, page: 0 };
+
+/* The page: the list and a note. shown: "list" (a phone shows the list)
+ * or "note" (a phone shows the note, from its top). */
+function notesPage(id, shown) {
+  if (id === "new" && !(editing && editing.id === null)) {
+    editing = { id: null, text: "", tags: new Set(filter.tags) };
+    focusLater(".editor textarea");
+  }
+  const old = app.querySelector(".notes-layout .side");
+  if (old) {
+    listScroll.side = old.scrollTop;
+    if (old.offsetParent && app.querySelector(".show-list")) listScroll.page = window.scrollY;
+  }
+  const side = listSide(state.notes[id] ? id : shown === "list" ? lastOpen : null);
+  const page = shell(el("div", { class: `notes-layout show-${shown}` }, side, notePane(id)));
+  requestAnimationFrame(() => {
+    side.scrollTop = listScroll.side;
+    window.scrollTo(0, shown === "list" ? listScroll.page : 0);
+  });
+  return page;
 }
 
 /* ---- tags page -------------------------------------------------------- */
@@ -634,35 +752,27 @@ function checkTagName(raw, id) {
   return name;
 }
 
+/* A tag: its chip and how many notes have it; Edit opens its name, its
+ * colour, Delete. */
 function tagRow(tag, count) {
-  const name = el("input", { value: tag.name, required: true, maxlength: TAG_MAX,
-                             "aria-label": "Name" });
-  const color = colorPicker(tag.color);
-  color.hidden = true;
-  const showColors = el("button", { class: "btn", type: "button", onclick: () => {
-    color.hidden = false;
-    showColors.hidden = true;
-  } }, "Change colour");
-  return el("li", { class: "card tag-row" },
-    form({}, async () => {
+  const body = el("div", { class: "tag-edit", hidden: true });
+  const edit = button("Edit", () => {
+    if (!body.hidden) {
+      body.hidden = true;
+      return;
+    }
+    const name = el("input", { value: tag.name, required: true, maxlength: TAG_MAX,
+                               "aria-label": "Name" });
+    const color = colorPicker(tag.color);
+    body.replaceChildren(form({}, async () => {
       const n = checkTagName(name.value, tag.id);
       await saveTag(tag.id, n, color.value);
       setStatus(`Saved ${n}`);
     },
-      el("div", { class: "item" }, tagChip(tag),
-         el("span", { class: "muted" }, plural(count, "note", "notes"))),
-      name,
+      field("Name", name),
       color,
       el("div", { class: "actions" },
-        el("button", { class: "btn", type: "submit" }, "Save"),
-        showColors,
-        count ? el("button", { class: "btn", type: "button", onclick: () => {
-          filter.tags = new Set([tag.id]);
-          filter.untagged = false;
-          filter.text = "";
-          go("#/notes");
-        } }, "Show notes") : null,
-        el("button", { class: "btn danger", type: "button", onclick: async () => {
+        button("Delete", async () => {
           if (!sure(`Delete the tag ${tag.name}?` +
                     (count ? ` ${plural(count, "note loses", "notes lose")} it; ` +
                              "their text stays." : ""))) return;
@@ -672,7 +782,21 @@ function tagRow(tag, count) {
           } catch (err) {
             handleError(err);
           }
-        } }, "Delete"))));
+        }, "danger"),
+        el("span", { class: "grow" }),
+        button("Cancel", () => { body.hidden = true; }),
+        el("button", { class: "btn go", type: "submit" }, "Save"))));
+    body.hidden = false;
+  }, "quiet");
+  return el("li", { class: "tag-row" },
+    tagChip(tag),
+    count ? el("a", { class: "muted", href: appHref("#/notes"), onclick: () => {
+      filter.tags = new Set([tag.id]);
+      filter.untagged = false;
+      filter.text = "";
+    } }, plural(count, "note", "notes")) : el("span", { class: "muted" }, "no notes"),
+    edit,
+    body);
 }
 
 function tagsPage() {
@@ -681,88 +805,36 @@ function tagsPage() {
   const name = el("input", { required: true, maxlength: TAG_MAX, "aria-label": "New tag",
                              placeholder: "e.g. Shopping" });
   const color = colorPicker(nextColor(tags.map((t) => t.color)));
-  return shell("tags",
-    el("section", { class: "section" },
-      el("p", { class: "hint" },
-         "Tags sort the notes: give notes tags, then show only the notes with a tag."),
-      form({ class: "raised" }, async () => {
-        const n = checkTagName(name.value, null);
-        await saveTag(null, n, color.value);
-        setStatus(`Added ${n}`);
-      },
-        name,
-        color,
-        el("div", { class: "actions" },
-          el("button", { class: "btn go", type: "submit" }, "Add tag")))),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Tags ", el("span", { class: "count" }, tags.length))),
-      tags.length
-        ? el("ul", { class: "list cols" }, tags.map((t) => tagRow(t, counts.get(t.id) || 0)))
-        : el("p", { class: "empty" }, "No tags yet.")));
-}
-
-/* ---- stats page ------------------------------------------------------- */
-
-function stat(label, value) {
-  return el("div", {}, el("dt", {}, label), el("dd", {}, String(value)));
-}
-
-/* A labelled bar: n of max. */
-function bar(label, n, max) {
-  return el("li", { class: "count-bar" },
-    el("span", {}, label),
-    el("meter", { min: 0, max, value: n, "aria-hidden": "true" }),
-    el("span", { class: "num" }, String(n)));
-}
-
-function statsPage() {
-  const notes = Object.values(state.notes);
-  const reminders = Object.values(state.reminders);
-  const tags = liveTags();
-  const counts = noteCountByTag();
-  const now = nowSeconds();
-  const words = notes.reduce((n, x) => n + (x.text.match(/\S+/g) || []).length, 0);
-  const since = (days) => notes.filter((n) => now - n.created < days * 86400).length;
-  const untagged = notes.filter((n) => !liveIds(n.tags).length).length;
-  const oldest = reminders.reduce((a, r) => (!a || r.created < a.created ? r : a), null);
-  const byTag = tags.map((t) => ({ tag: t, n: counts.get(t.id) || 0 })).sort((a, b) => b.n - a.n);
-  const tagMax = Math.max(1, ...byTag.map((x) => x.n));
-
-  return shell("stats",
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "At a glance")),
-      el("dl", { class: "stats" },
-        stat("Notes", notes.length),
-        stat("Words in them", words),
-        stat("Added in 7 days", since(7)),
-        stat("Added in 30 days", since(30)),
-        stat("Without tags", untagged),
-        stat("Tags", tags.length),
-        stat("Reminders to do", reminders.length),
-        stat("Oldest reminder", oldest ? showTime(oldest.created) : "—"))),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Notes by tag")),
-      byTag.length
-        ? el("ul", { class: "count-bars" }, byTag.map((x) => bar(tagChip(x.tag), x.n, tagMax)))
-        : el("p", { class: "empty" }, "No tags yet.")),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "This device")),
-      el("dl", { class: "stats" },
-        stat("Last synced", state.synced ? showTime(state.synced / 1000) : "Never"),
-        stat("Changes waiting", Object.keys(state.pending).length))));
+  return shell(el("div", { class: "tags-page" },
+    el("a", { class: "back", href: appHref("#/notes") }, "‹ Notes"),
+    el("h2", {}, "Tags"),
+    tags.length ? el("ul", { class: "tag-rows" }, tags.map((t) => tagRow(t, counts.get(t.id) || 0)))
+                : el("p", { class: "empty" }, "No tags yet."),
+    el("h3", {}, "New tag"),
+    form({ class: "tag-new" }, async () => {
+      const n = checkTagName(name.value, null);
+      await saveTag(null, n, color.value);
+      setStatus(`Added ${n}`);
+    },
+      name,
+      color,
+      el("div", { class: "actions" },
+        el("button", { class: "btn go", type: "submit" }, "Add tag")))));
 }
 
 /* ---- routing ---------------------------------------------------------- */
 
-/* ["tags"] -> the tags page, etc. Unknown hashes go to Notes. Each page
+/* ["note", id] -> that note, etc. Unknown hashes go to the list. Each page
  * shown syncs (soon, to gather quick changes into one request). */
-function route(parts) {
-  const [section, extra] = parts;
-  const page = extra !== undefined ? null
-             : section === "notes" ? notesPage
-             : section === "tags" ? tagsPage
-             : section === "stats" ? statsPage
-             : null;
+export function route(parts) {
+  const [section, id, extra] = parts;
+  let page = null;
+  if (extra === undefined) {
+    if (section === "notes" && id === undefined) page = () => notesPage(null, "list");
+    else if (section === "note" && id && state.notes[id]) page = () => notesPage(id, "note");
+    else if (section === "new" && id === undefined) page = () => notesPage("new", "note");
+    else if (section === "tags" && id === undefined) page = tagsPage;
+  }
   if (!page) {
     go("#/notes");
     return null;
@@ -776,7 +848,7 @@ function route(parts) {
   return page();
 }
 
-async function start() {
+export async function start() {
   try {
     await loadState();
   } catch (err) {
@@ -795,7 +867,4 @@ async function start() {
     staleView = true;
     sync();
   });
-  startApp(route);
 }
-
-start();

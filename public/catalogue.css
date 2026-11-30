@@ -1,0 +1,110 @@
+/*
+ * The catalogue look of the music apps, Library and Music: each app's
+ * stylesheet imports it first (so it is on only while one of them shows).
+ *
+ *   Colour   graphite, always dark; the covers bring the colour. States,
+ *            each its own colour, on chips and on the tables' cells:
+ *              amber  = changed here, not in the files yet
+ *              red    = breaks the minimum: missing, invalid, differs;
+ *                       failed
+ *              grey   = encouraged only (a genre)
+ *              blue   = new, or running; green = complete, done
+ *              violet = suggested by MusicBrainz, until accepted
+ *   Shape    flat: thin rules and 8px corners, no shadows; the one thing
+ *            to do is filled ink
+ */
+
+:root {
+  color-scheme: dark;
+  --surface: #121211;
+  --panel: #1b1b19;
+  --edge: #31302c;
+  --line: #262522;
+  --text: #ecebe7;
+  --muted: #a09d96;
+  --ink: #ecebe7;
+  --amber: #f0aa45;
+  --amber-bg: #3a2a10;
+  --red: #f2836b;
+  --red-bg: #3d1c15;
+  --blue: #86b4ee;
+  --blue-bg: #18283c;
+  --green: #74cf98;
+  --green-bg: #15301f;
+  --soft-bg: #282724;
+  --violet: #b9a3f5;
+  --violet-bg: #2a2140;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --raised: none;
+  --raised-small: none;
+  --pressed: inset 0 0 0 1px var(--edge);
+  --shade: rgb(0 0 0 / 0.55);
+  --light: transparent;
+  --lavender: var(--amber);
+  --rose: var(--red);
+  --peach: var(--amber);
+  --mint: var(--green);
+}
+
+html { font-size: 15px; }
+body { font-variant-numeric: tabular-nums; }
+
+/* ---- the shared parts, flat ----------------------------------------------- */
+
+.bar .btn { background: none; color: var(--muted); padding: 0.3rem 0.5rem; }
+.bar .btn:hover { color: var(--text); }
+.btn {
+  border-radius: 8px;
+  padding: 0.45rem 0.9rem;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  font-weight: 500;
+}
+.btn:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+.btn:active { background: var(--soft-bg); box-shadow: inset 0 0 0 1px var(--muted); }
+.btn.go { background: var(--ink); color: var(--surface); box-shadow: none; font-weight: 650; }
+.btn.go:hover { opacity: 0.88; }
+.btn.danger { color: var(--red); }
+input, textarea { border-radius: 8px; background: var(--panel); }
+.card { border-radius: 10px; }
+.raised { background: var(--panel); border: 1px solid var(--edge); border-radius: 10px; }
+.popover, .cell-suggestions { border-radius: 10px; box-shadow: 0 10px 30px var(--shade); }
+.grid-wrap { border-radius: 10px; }
+.warn { color: var(--amber); }
+
+h1 { font-size: 1.9rem; letter-spacing: -0.02em; }
+.app-head { gap: 0.75rem; margin-bottom: 1rem; }
+.tabs {
+  display: flex;
+  gap: 1.5rem;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  border-bottom: 1px solid var(--edge);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs a { flex: none; padding: 0.4rem 0; border-radius: 0; margin-bottom: -1px; }
+.tabs a:hover { color: var(--text); }
+.tabs a[aria-current="page"] {
+  background: none;
+  box-shadow: inset 0 -2px 0 var(--text);
+  font-weight: 650;
+}
+
+/* ---- chips ------------------------------------------------------------------ */
+
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.chip {
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.chip.bad { color: var(--red); background: var(--red-bg); }
+.chip.soft { color: var(--muted); background: var(--soft-bg); }
+.chip.edit { color: var(--amber); background: var(--amber-bg); }
+.chip.new { color: var(--blue); background: var(--blue-bg); }
+.chip.ok { color: var(--green); background: var(--green-bg); }
+.chip.suggest { color: var(--violet); background: var(--violet-bg); }

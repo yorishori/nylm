@@ -26,6 +26,10 @@ struct request {
     char *body;        /* NUL-terminated, NULL if no body */
     size_t body_len;
     const char *client; /* the client's IP address, for audit logs */
+    int keep_alive;     /* HTTP/1.1 without "Connection: close": the client
+                         * may send another request on the connection */
+    int pipelined;      /* bytes came after the request: the connection must
+                         * close after the answer (they are not read) */
 };
 
 struct response {
@@ -72,7 +76,26 @@ void http_response_init(struct response *res);
 int http_add_header(struct response *res, const char *name, const char *value);
 void http_text(struct response *res, int status, const char *text);
 
-/* Writes the response; returns bytes of body sent, or -1 on error. */
-long http_send(struct conn *c, const struct response *res);
+/* Writes the response, saying whether the connection stays open
+ * (keep_alive) or closes; returns bytes of body sent, or -1 on error. */
+long http_send(struct conn *c, const struct response *res, int keep_alive);
+
+#define HTTP_IDLE_SECONDS 60 /* an open connection waits this long for a request */
+
+#define HTTP_GZIP_MIN 1024               /* smaller bodies go as they are... */
+#define HTTP_GZIP_MAX (32 * 1024 * 1024) /* ...and larger ones too */
+
+/* 1 if the request's Accept-Encoding takes gzip (or x-gzip, or "*") with a
+ * q above 0, else 0 (also when absent). */
+int http_accepts_gzip(const struct request *req);
+
+/* 1 if a body of this type and length is worth compressing: text, JSON or
+ * SVG, of HTTP_GZIP_MIN to HTTP_GZIP_MAX bytes. */
+int http_compressible(const char *content_type, size_t len);
+
+/* Replaces res's body (or file, which it reads and closes) with its gzip,
+ * in the arena, and adds Content-Encoding. 0, or -1 (logged; res may be
+ * half changed: answer 500). */
+int http_gzip(struct response *res);
 
 #endif

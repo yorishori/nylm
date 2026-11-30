@@ -44,7 +44,7 @@ iface_cidr() {
 }
 
 step "packages"
-pacman -S --needed --noconfirm gcc make openssl sqlite cjson taglib libjpeg-turbo libpng \
+pacman -S --needed --noconfirm gcc make openssl sqlite cjson taglib libjpeg-turbo libpng zlib \
     smartmontools wireguard-tools pacman-contrib fakeroot zstd rsync \
     sudo curl iproute2 util-linux
 
@@ -72,6 +72,14 @@ install -d -m 755 "$SHARE"
 cp -r public "$SHARE/public"
 cp README.md "$SHARE/README.md"
 chmod -R a+rX,go-w "$SHARE"
+# An action or job no longer in deploy/ goes: sudo must not run it.
+for f in "$ACTIONS"/* "$JOBS"/*; do
+    [ -e "$f" ] || continue
+    case $f in
+        "$ACTIONS"/*) [ -e "deploy/actions/${f##*/}" ] || rm -f -- "$f" ;;
+        *) [ -e "deploy/jobs/${f##*/}" ] || rm -f -- "$f" ;;
+    esac
+done
 for f in deploy/actions/*; do
     install -m 755 -o root -g root "$f" "$ACTIONS/"
 done
@@ -79,9 +87,12 @@ for f in deploy/jobs/*; do
     install -m 755 -o root -g root "$f" "$JOBS/"
 done
 install -m 644 -o root -g root deploy/lib.sh /usr/local/lib/nylm/lib.sh
-for f in deploy/*.service; do
+for f in deploy/*.service deploy/*.timer; do
     install -m 644 "$f" /etc/systemd/system/
 done
+# A DAP set to sync when plugged in (nylm-dap-plug@.service).
+install -m 644 -o root -g root deploy/90-nylm-dap.rules /etc/udev/rules.d/90-nylm-dap.rules
+udevadm control --reload || echo "warning: udev did not reload its rules: a DAP syncs when plugged in after a reboot"
 
 step "sudo rule"
 tmp=$(mktemp)
@@ -209,6 +220,15 @@ fi
 
 step "service"
 systemctl daemon-reload
+# The nightly music scan and MusicBrainz lookups, only with a music folder.
+MUSIC_TIMERS="nylm-music-scan.timer nylm-musicbrainz-ids.timer nylm-musicbrainz-genres.timer"
+if [ -n "$NYLM_MUSIC" ]; then
+    # shellcheck disable=SC2086
+    systemctl enable --now $MUSIC_TIMERS
+else
+    # shellcheck disable=SC2086
+    systemctl disable --now $MUSIC_TIMERS
+fi
 systemctl enable nylm.service
 systemctl restart nylm.service
 sleep 1

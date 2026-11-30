@@ -10,6 +10,9 @@ void session_login(struct request *req, struct response *res);
 void session_logout(struct request *req, struct response *res);
 void session_check(struct request *req, struct response *res);
 
+/* api_jobs.c */
+void jobs_overview(struct request *req, struct response *res);
+
 /* api_plants.c */
 void plants_list(struct request *req, struct response *res);
 void plants_due(struct request *req, struct response *res);
@@ -57,6 +60,14 @@ void music_musicbrainz_start(struct request *req, struct response *res);
 void music_cover(struct request *req, struct response *res);
 void music_discard(struct request *req, struct response *res);
 void music_scan_start(struct request *req, struct response *res);
+void music_save_start(struct request *req, struct response *res);
+void music_proposals(struct request *req, struct response *res);
+void music_proposal_decide(struct request *req, struct response *res);
+void music_history(struct request *req, struct response *res);
+void music_undo(struct request *req, struct response *res);
+void music_upload_start(struct request *req, struct response *res);
+void music_upload_chunk(struct request *req, struct response *res);
+void music_uploads_list(struct request *req, struct response *res);
 void music_write_start(struct request *req, struct response *res);
 void music_moves(struct request *req, struct response *res);
 void music_move_start(struct request *req, struct response *res);
@@ -75,6 +86,7 @@ void music_dap(struct request *req, struct response *res);
 void music_dap_mount(struct request *req, struct response *res);
 void music_dap_unmount(struct request *req, struct response *res);
 void music_dap_name(struct request *req, struct response *res);
+void music_dap_auto(struct request *req, struct response *res);
 void music_dap_items(struct request *req, struct response *res);
 void music_dap_item_add(struct request *req, struct response *res);
 void music_dap_item_remove(struct request *req, struct response *res);

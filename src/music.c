@@ -27,6 +27,7 @@
 #include "db.h"
 #include "image.h"
 #include "json.h"
+#include "move.h"
 #include "navidrome.h"
 
 static char root[MUSIC_MAX_ROOT + 1];
@@ -35,6 +36,7 @@ static char lock_path[DB_MAX_PATH];
 static char qobuz_lock_path[DB_MAX_PATH];
 static char musicbrainz_lock_path[DB_MAX_PATH];
 static char dap_lock_path[DB_MAX_PATH];
+static char uploads_path[DB_MAX_PATH];
 
 int music_configure(const char *dir, const char *data_dir)
 {
@@ -45,9 +47,11 @@ int music_configure(const char *dir, const char *data_dir)
     int b = snprintf(musicbrainz_lock_path, sizeof musicbrainz_lock_path,
                      "%s/music/musicbrainz.lock", data_dir);
     int d = snprintf(dap_lock_path, sizeof dap_lock_path, "%s/music/dap.lock", data_dir);
+    int u = snprintf(uploads_path, sizeof uploads_path, "%s/music/uploads", data_dir);
     if (n < 0 || (size_t)n >= sizeof lock_path || q < 0 || (size_t)q >= sizeof qobuz_lock_path ||
         b < 0 || (size_t)b >= sizeof musicbrainz_lock_path || d < 0 ||
-        (size_t)d >= sizeof dap_lock_path || art_configure(data_dir) != 0) {
+        (size_t)d >= sizeof dap_lock_path || u < 0 || (size_t)u >= sizeof uploads_path ||
+        art_configure(data_dir) != 0) {
         fprintf(stderr, "music: data folder path is too long\n");
         return -1;
     }
@@ -65,6 +69,11 @@ int music_configure(const char *dir, const char *data_dir)
     root[len] = '\0';
     root_len = len;
     return 0;
+}
+
+const char *music_uploads(void)
+{
+    return uploads_path;
 }
 
 const char *music_root(void)
@@ -167,6 +176,26 @@ const char *music_values_json(const struct tag_values *v)
             list = NULL; /* the arena frees what was built */
     }
     return list != NULL ? cJSON_PrintUnformatted(list) : NULL;
+}
+
+const char *music_field_text(const struct tags *t, const char *name)
+{
+    if (strcmp(name, MUSIC_STRAYS_FIELD) == 0)
+        return "";
+    if (strcmp(name, MUSIC_COVER_FIELD) == 0) {
+        const char *hashes[TAGS_MAX_PICTURES];
+        struct tag_values v = { 0, hashes };
+        for (size_t i = 0; i < t->npictures && i < TAGS_MAX_PICTURES; i++)
+            hashes[v.n++] = t->pictures[i].hash;
+        return music_values_json(&v);
+    }
+    int f = tags_field_of(name);
+    if (f < 0)
+        return NULL;
+    const struct tag_values *v = &t->value[f];
+    if (tags_is_multi((enum tag_field)f))
+        return music_values_json(v);
+    return v->n > 0 ? v->v[0] : "";
 }
 
 /* A JSON array of {hash, type, description} (MUSIC_TAG_COLUMNS) into out's
@@ -278,9 +307,9 @@ static int scan_prepare(struct scan *s)
         "  albumartist, tracknumber, discnumber, date, compilation, isrc, asin, bpm,"
         "  copyright, encodedby, mood, media, label, catalognumber, barcode, titlesort,"
         "  albumsort, artistsort, albumartistsort, composersort, musicbrainz_trackid,"
-        "  musicbrainz_albumid, navidrome_id, strays)"
+        "  musicbrainz_albumid, navidrome_id, strays, added)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-        "  ?, ?, ?, ?, ?)"
+        "  ?, ?, ?, ?, ?, unixepoch())"
         " ON CONFLICT (path) DO UPDATE SET size = excluded.size, ext = excluded.ext,"
         "  scanned = excluded.scanned, title = excluded.title,"
         "  album = excluded.album, artist = excluded.artist,"
@@ -972,6 +1001,131 @@ static int queue_scan(const char *path)
     return rc;
 }
 
+/* ---- uploads ---------------------------------------------------------------- */
+
+#define UPLOAD_FOLDER "Uploads" /* below the music folder */
+#define UPLOAD_TRIES  100       /* names tried for one file: "name.ext", "name (2).ext", ... */
+
+/* Copies the open file in to a new file at dest (never over one). 0, or
+ * -1 with errno set (a partial copy is removed). */
+static int copy_new(int in, const char *dest)
+{
+    int out = open(dest, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (out < 0)
+        return -1;
+    char buf[65536];
+    ssize_t n;
+    int ok = 1;
+    while (ok && (n = read(in, buf, sizeof buf)) != 0) {
+        if (n < 0) {
+            ok = errno == EINTR;
+            continue;
+        }
+        for (ssize_t done = 0; ok && done < n;) {
+            ssize_t w = write(out, buf + done, (size_t)(n - done));
+            if (w < 0)
+                ok = errno == EINTR;
+            else
+                done += w;
+        }
+    }
+    if (ok && fsync(out) != 0)
+        ok = 0;
+    int saved = errno;
+    if (close(out) != 0 && ok) {
+        ok = 0;
+        saved = errno;
+    }
+    if (!ok) {
+        unlink(dest);
+        errno = saved;
+    }
+    return ok ? 0 : -1;
+}
+
+/*
+ * Places one ready upload (id, its name and extension) in the music
+ * folder's Uploads folder, under its name made safe (" (2)" and on if it is
+ * taken), never over a file, then deletes it from the uploads folder and
+ * queues a scan of it. 0, or -1 on a database error; a file that can not
+ * be placed is marked failed with why.
+ */
+static int place_upload(long long id, const char *name, const char *ext)
+{
+    char src[DB_MAX_PATH + 32], folder[MUSIC_MAX_ROOT + 16], dest[TAGS_MAX_PATH];
+    char stem[MOVE_MAX_NAME + 1];
+    snprintf(src, sizeof src, "%s/%lld.%s", uploads_path, id, ext);
+    snprintf(folder, sizeof folder, "%s/" UPLOAD_FOLDER, root);
+    size_t len = strlen(name) > strlen(ext) + 1 ? strlen(name) - strlen(ext) - 1 : 0;
+    char base[MOVE_MAX_NAME + 1];
+    snprintf(base, sizeof base, "%.*s", (int)(len < MOVE_MAX_NAME ? len : MOVE_MAX_NAME), name);
+    move_safe_name(base[0] != '\0' ? base : "upload", stem, MOVE_MAX_NAME - TAGS_MAX_EXT - 8);
+    const char *why = NULL;
+    int in = open(src, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (in < 0)
+        why = strerror(errno);
+    else if (mkdir(folder, 0755) != 0 && errno != EEXIST)
+        why = strerror(errno);
+    int placed = 0;
+    for (int i = 1; why == NULL && !placed && i <= UPLOAD_TRIES; i++) {
+        int w = i == 1 ? snprintf(dest, sizeof dest, "%s/%s.%s", folder, stem, ext)
+                       : snprintf(dest, sizeof dest, "%s/%s (%d).%s", folder, stem, i, ext);
+        if (w < 0 || (size_t)w >= sizeof dest || lseek(in, 0, SEEK_SET) != 0) {
+            why = "the name does not fit";
+            break;
+        }
+        if (copy_new(in, dest) == 0)
+            placed = 1;
+        else if (errno != EEXIST)
+            why = strerror(errno);
+    }
+    if (in >= 0)
+        close(in);
+    if (why == NULL && !placed)
+        why = "every name tried is taken";
+    if (placed && unlink(src) != 0)
+        fprintf(stderr, "music: upload %lld: %s stays: %s\n", id, src, strerror(errno));
+    sqlite3_stmt *st = db_prepare(music_db, placed
+        ? "UPDATE uploads SET state = 'placed', path = ?2, finished = unixepoch() WHERE id = ?1"
+        : "UPDATE uploads SET state = 'failed', note = ?2, finished = unixepoch() WHERE id = ?1");
+    int rc = st != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK &&
+                     sqlite3_bind_text(st, 2, placed ? dest : why, -1, SQLITE_STATIC) == SQLITE_OK
+                 ? step_once(st)
+                 : -1;
+    sqlite3_finalize(st);
+    if (placed) {
+        printf("music: upload %lld placed at %s\n", id, dest);
+        if (rc == 0)
+            rc = queue_scan(dest);
+    } else {
+        fprintf(stderr, "music: upload %lld (%s) not placed: %s\n", id, name, why);
+    }
+    return rc;
+}
+
+/* Places every ready upload (place_upload()). 0, or -1 on a database
+ * error. */
+static int place_uploads(void)
+{
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT id, name, ext FROM uploads WHERE state = 'ready' ORDER BY id");
+    int rc = st != NULL ? 0 : -1, step = SQLITE_DONE;
+    while (rc == 0 && (step = sqlite3_step(st)) == SQLITE_ROW) {
+        const char *name = (const char *)sqlite3_column_text(st, 1);
+        const char *ext = (const char *)sqlite3_column_text(st, 2);
+        char n[MOVE_MAX_NAME + TAGS_MAX_EXT + 2], e[TAGS_MAX_EXT + 1];
+        snprintf(n, sizeof n, "%s", name != NULL ? name : "");
+        snprintf(e, sizeof e, "%s", ext != NULL ? ext : "");
+        rc = tags_is_music(e) ? place_upload(sqlite3_column_int64(st, 0), n, e) : 0;
+    }
+    if (rc == 0 && step != SQLITE_DONE)
+        rc = -1;
+    if (rc != 0)
+        db_log_error(music_db, "music: uploads");
+    sqlite3_finalize(st);
+    return rc;
+}
+
 /* The oldest queued scan: 1 with its id and path ("" for the whole
  * library), 0 if none, -1 on error. */
 static int next_scan(long long *id, char *path)
@@ -1015,6 +1169,9 @@ int music_scan(const char *arg)
     }
     if (rc == 0 && (arg != NULL || queued == 0))
         rc = queue_scan(arg != NULL && strcmp(arg, root) != 0 ? arg : NULL);
+    /* The uploaded files go into the library first, each queued to scan. */
+    if (rc == 0 && arg == NULL)
+        rc = place_uploads();
 
     struct scan s;
     memset(&s, 0, sizeof s);
@@ -1051,6 +1208,7 @@ int music_scan(const char *arg)
 
 struct write_counts {
     long tracks, done, warnings, failed;
+    long long run; /* this write's number (changes.run) */
 };
 
 /* Records the result of the track's running changes. 0 or -1 (logged). */
@@ -1087,32 +1245,48 @@ static int load_track(long long track_id, const char **path, struct tags *now)
 }
 
 /*
- * Applies the track's pending changes to want and marks them running.
- * *changed: their fields' bits; *rows: how many. 0, or -1 on a database
- * error; a change whose value can not be read leaves *bad set.
+ * Applies the track's pending changes to want (the file's tags) and marks
+ * them running in run, each with the value it replaces (old). *changed:
+ * their fields' bits; *rows: how many. 0, or -1 on a database error; a
+ * change whose value can not be read leaves *bad set.
  */
-static int apply_pending(long long track_id, struct tags *want, unsigned *changed, long *rows,
-                         int *bad)
+static int apply_pending(long long track_id, long long run, struct tags *want,
+                         unsigned *changed, long *rows, int *bad)
 {
     *changed = 0;
     *rows = 0;
     *bad = 0;
-    if (run_with_id("UPDATE changes SET state = 'running', started = unixepoch()"
-                    " WHERE state = 'pending' AND track_id = ?", track_id) != 0)
-        return -1;
     sqlite3_stmt *st = db_prepare(music_db,
-        "SELECT field, value FROM changes WHERE state = 'running' AND track_id = ?");
+        "UPDATE changes SET state = 'running', started = unixepoch(), run = ?2"
+        " WHERE state = 'pending' AND track_id = ?1");
+    int rc = st != NULL && sqlite3_bind_int64(st, 1, track_id) == SQLITE_OK &&
+                     sqlite3_bind_int64(st, 2, run) == SQLITE_OK
+                 ? step_once(st)
+                 : -1;
+    sqlite3_finalize(st);
+    sqlite3_stmt *old = rc == 0 ? db_prepare(music_db, "UPDATE changes SET old = ? WHERE id = ?")
+                                : NULL;
+    st = old != NULL ? db_prepare(music_db,
+        "SELECT field, value, id FROM changes WHERE state = 'running' AND track_id = ?") : NULL;
     if (st == NULL || sqlite3_bind_int64(st, 1, track_id) != SQLITE_OK) {
         sqlite3_finalize(st);
+        sqlite3_finalize(old);
         return -1;
     }
-    int rc;
     while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         (*rows)++;
         const char *name = (const char *)sqlite3_column_text(st, 0);
         int f = tags_field_of(name);
         const char *value = arena_strndup((const char *)sqlite3_column_text(st, 1),
                                           (size_t)sqlite3_column_bytes(st, 1));
+        /* What the file has: the changes of one track are distinct fields. */
+        const char *was = name != NULL ? music_field_text(want, name) : NULL;
+        if (was == NULL || sqlite3_bind_text(old, 1, was, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+            sqlite3_bind_int64(old, 2, sqlite3_column_int64(st, 2)) != SQLITE_OK ||
+            step_once(old) != 0) {
+            rc = SQLITE_ERROR;
+            break;
+        }
         if (strcmp(name, MUSIC_COVER_FIELD) == 0) {
             if (value == NULL || music_set_cover(want, value) != 0)
                 *bad = 1;
@@ -1137,6 +1311,7 @@ static int apply_pending(long long track_id, struct tags *want, unsigned *change
     if (rc != SQLITE_DONE)
         db_log_error(music_db, "write: changes");
     sqlite3_finalize(st);
+    sqlite3_finalize(old);
     return rc == SQLITE_DONE ? 0 : -1;
 }
 
@@ -1231,7 +1406,7 @@ static int write_track(struct scan *s, long long track_id, struct write_counts *
     if (load_track(track_id, &path, &now) != 0)
         return -1;
     want = now;
-    if (apply_pending(track_id, &want, &changed, &rows, &bad) != 0)
+    if (apply_pending(track_id, n->run, &want, &changed, &rows, &bad) != 0)
         return -1;
 
     char note[TAGS_MAX_NOTE] = "", warning[TAGS_MAX_NOTE] = "";
@@ -1303,6 +1478,15 @@ int music_write(void)
             " finished = unixepoch(), note = 'the track is no longer in the library'"
             " WHERE state = 'pending' AND track_id IS NULL");
     n.failed += rc == 0 ? sqlite3_changes(music_db) : 0;
+    sqlite3_stmt *next = rc == 0 ? db_prepare(music_db,
+        "SELECT coalesce(max(run), 0) + 1 FROM changes") : NULL;
+    if (next != NULL && sqlite3_step(next) == SQLITE_ROW)
+        n.run = sqlite3_column_int64(next, 0);
+    else
+        rc = -1;
+    if (rc != 0)
+        db_log_error(music_db, "write: run number");
+    sqlite3_finalize(next);
 
     struct scan s;
     memset(&s, 0, sizeof s);
@@ -1312,7 +1496,10 @@ int music_write(void)
     while (rc == 0) {
         arena_reset();
         sqlite3_stmt *st = db_prepare(music_db,
-            "SELECT track_id FROM changes WHERE state = 'pending' ORDER BY batch, id LIMIT 1");
+            "SELECT track_id FROM changes WHERE state = 'pending'"
+            "  AND (NOT EXISTS (SELECT 1 FROM write_scope)"
+            "       OR track_id IN (SELECT track_id FROM write_scope))"
+            " ORDER BY batch, id LIMIT 1");
         int step = st != NULL ? sqlite3_step(st) : SQLITE_ERROR;
         long long track_id = step == SQLITE_ROW ? sqlite3_column_int64(st, 0) : 0;
         if (step != SQLITE_ROW && step != SQLITE_DONE)
@@ -1323,6 +1510,9 @@ int music_write(void)
         rc = step == SQLITE_ROW ? write_track(&s, track_id, &n) : -1;
     }
     scan_finalize(&s);
+    /* The scope was this write's: the next one starts from none. */
+    if (rc == 0)
+        rc = db_exec(music_db, "DELETE FROM write_scope");
     if (rc == 0)
         printf("music: %ld tracks written; %ld changes done, %ld with warnings, %ld failed\n",
                n.tracks, n.done, n.warnings, n.failed);

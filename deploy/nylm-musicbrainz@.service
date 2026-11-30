@@ -7,9 +7,10 @@ After=network-online.target
 # Started from the web app (action musicbrainz JOB) or by hand:
 #   sudo systemctl start nylm-musicbrainz@ids      # album ids by their names
 #   sudo systemctl start nylm-musicbrainz@genres   # genres by the album ids
-# Each run looks up 10 albums on musicbrainz.org and queues what it found
-# as changes; it never touches the music files. Links libssl, like
-# nylm-qobuz; the server does not.
+# Each run looks up 10 albums on musicbrainz.org (the newest first) and
+# proposes what it found, to accept in the Library; it never touches the
+# music files. Links libssl, like nylm-qobuz; the server does not. Runs
+# every night too (nylm-musicbrainz-ids.timer, nylm-musicbrainz-genres.timer).
 [Service]
 Type=oneshot
 User=nylm

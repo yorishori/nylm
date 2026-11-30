@@ -1,17 +1,15 @@
-"use strict";
-
 /*
- * Plants app (/plants/). Sections by URL hash:
- *   #/due            what to do, soonest first
- *   #/plants[/ID]    plants, or one plant with its care rules and its
- *                    journal (care log, notes and photos)
- *   #/year           the last 52 weeks of care, one square per week
- *   #/types          care types
+ * Plants app, a module of nylm's one page (public/common.js). Sections, after #/plants:
+ *   #/today          what to do this week, by care type: one tap marks it
+ *                    done today (Undo for a few seconds)
+ *   #/plants[/ID]    the plants, or one plant: its schedule and its journal
+ *                    (care log, notes and photos), month by month
+ *   #/types          care types (from Plants)
+ *   #/history        the last 52 weeks of care, one square per week
  *
- * Colour has three jobs, each with its own shape:
- *   a plant's colour      = stripe on its card's left edge, dot before its name
- *   a care type's colour  = filled chip with its name
- *   urgency               = the due label's text: rose late, peach today
+ * Colour: a plant's colour is the edge of its row, a care type's colour is
+ * its pill; only lateness is red (late) or amber (today). The look:
+ * plants.css (light: the app is used in daylight).
  *
  * Offline: every read is kept on this device (plantsGet), and when the
  * server is out of reach the page is built from what was kept, its due
@@ -24,16 +22,16 @@
 
 /* How soon something is due, in words. */
 function dueText(daysLeft, due) {
-  if (daysLeft == null) return "Paused";
+  if (daysLeft == null) return "paused";
   if (daysLeft < -1) return `${-daysLeft} days late`;
   if (daysLeft === -1) return "1 day late";
-  if (daysLeft === 0) return "Today";
-  if (daysLeft === 1) return "Tomorrow";
-  if (daysLeft <= 7) return `In ${daysLeft} days`;
+  if (daysLeft === 0) return "today";
+  if (daysLeft === 1) return "tomorrow";
+  if (daysLeft <= 7) return `in ${daysLeft} days`;
   return showDate(due);
 }
 
-/* Urgency colours only late and today; everything else is plain text. */
+/* Only late and today stand out. */
 function dueTone(daysLeft) {
   if (daysLeft == null) return "paused";
   if (daysLeft < 0) return "late";
@@ -114,7 +112,8 @@ async function keepAll() {
  * Journal entries made while the server was out of reach: {unsynced,
  * entries: [{key, plant_id, care_type_id, date, note, photos: [{image,
  * thumb}], log_id: set once the entry is on the server, error: why the
- * server refused it}]}, kept on this device until sent.
+ * server refused it}]}, kept on this device until sent. key (newId()) goes
+ * with the entry each time it is sent: the server adds it once.
  */
 let queue = { unsynced: 0, entries: [] };
 let sending = false;
@@ -130,18 +129,35 @@ function queuedFor(plantId, typeId) {
 }
 
 /* Adds a journal entry {plant_id, care_type_id, date, note}; when the
- * server is out of reach, keeps it on this device. true if it was sent. */
+ * server is out of reach, keeps it on this device. -> {sent: true, id} or
+ * {sent: false, key} (the key finds it in the queue). */
 async function addEntry(entry) {
+  const key = newId();
   try {
-    await api("POST", "/api/plants/log/add", entry);
-    return true;
+    const created = await api("POST", "/api/plants/log/add", { key, ...entry });
+    return { sent: true, id: created.id };
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 0)) throw err;
   }
-  queue.entries.push({ key: `${Date.now()}-${Math.random()}`, ...entry, photos: [],
-                       log_id: null, error: null });
+  /* The server may have it already (its answer lost): the key says so. */
+  queue.entries.push({ key, ...entry, photos: [], log_id: null, error: null });
   await saveQueue();
-  return false;
+  return { sent: false, key };
+}
+
+/* Takes back an entry addEntry() made (r: what it answered). */
+async function removeEntry(r) {
+  if (r.sent) {
+    await api("POST", "/api/plants/log/delete", { id: r.id });
+    return;
+  }
+  const waiting = queue.entries.find((e) => e.key === r.key);
+  if (!waiting) {
+    throw new Error("It was sent meanwhile: delete it from the plant's journal.");
+  }
+  if (waiting.log_id) await api("POST", "/api/plants/log/delete", { id: waiting.log_id });
+  queue.entries.splice(queue.entries.indexOf(waiting), 1);
+  await saveQueue();
 }
 
 /* What the status line adds for an entry that was not sent. */
@@ -168,7 +184,8 @@ async function sendQueue() {
       try {
         if (!e.log_id) {
           const created = await api("POST", "/api/plants/log/add", {
-            plant_id: e.plant_id, care_type_id: e.care_type_id, date: e.date, note: e.note,
+            key: e.key, plant_id: e.plant_id, care_type_id: e.care_type_id, date: e.date,
+            note: e.note,
           });
           e.log_id = created.id;
           await saveQueue();
@@ -197,17 +214,18 @@ async function sendQueue() {
   } finally {
     sending = false;
   }
+  /* Only the plants app shows them again (another may show meanwhile). */
   if (sent) {
     setStatus(`Sent ${plural(sent, "entry", "entries")} logged on this device`);
-    refresh();
-  } else if (queue.entries.some((e) => e.error)) {
+    if (currentApp === "plants") refresh();
+  } else if (queue.entries.some((e) => e.error) && currentApp === "plants") {
     refresh();
   }
 }
 
 /* ---- identity ---------------------------------------------------------- */
 
-/* A plant's name with its colour dot. */
+/* A plant's name, its colour as a dot. */
 function plantName(name, color, tag) {
   return el(tag || "span", { class: "plant-name" },
     el("span", { class: `dot c-${color}`, "aria-hidden": "true" }), name);
@@ -230,130 +248,192 @@ function careTypeDropdown(label, types, selected, noteOption) {
 
 /* ---- shell ------------------------------------------------------------- */
 
-const TABS = [
-  ["due", "Due"],
-  ["plants", "Plants"],
-  ["year", "Year"],
-  ["types", "Care types"],
-];
+const TABS = [["today", "Today"], ["plants", "Plants"], ["history", "History"]];
+
+/* Where the sections of before went. */
+const OLD_SECTIONS = { due: "#/today", year: "#/history" };
 
 function shell(active, ...content) {
-  return el("section", { class: "page" },
-    el("header", { class: "app-head" },
-      el("h1", {}, "Plants"),
-      el("nav", { class: "tabs", "aria-label": "Plants sections" },
-        TABS.map(([key, label]) =>
-          el("a", { href: `#/${key}`, "aria-current": key === active ? "page" : null },
-             label)))),
+  const page = appPage("Plants", TABS, active, ...content);
+  page.classList.add("greenhouse");
+  return page;
+}
+
+/* A section: its title (and a count), what goes on the right, content. */
+function sec(title, count, aside, ...content) {
+  return el("section", { class: "sec" },
+    el("header", {},
+      el("h2", {}, title, count != null ? el("span", { class: "count" }, String(count)) : null),
+      aside || null),
     ...content);
 }
 
-/* Logs care done on a date, then shows the page again. */
-async function logCare(plantId, plantName, typeId, typeName, date) {
-  const sent = await addEntry({ plant_id: plantId, care_type_id: typeId, date, note: "" });
-  setStatus(`Logged ${typeName.toLowerCase()} for ${plantName}${keptText(sent)}`);
-  refresh();
+function button(label, onclick, variant) {
+  return el("button", { class: variant ? `btn ${variant}` : "btn", type: "button", onclick }, label);
 }
 
-/* What shows instead of the done buttons for care logged on this device. */
+/* ---- done, with Undo --------------------------------------------------- */
+
+const UNDO_MS = 6000;
+
+/* The Undo bar of the last care marked done; the page shows again when it
+ * goes (another Done replaces it, and its own wait). */
+let undoBar = null;
+
+function showUndo(text, undo) {
+  if (undoBar) {
+    clearTimeout(undoBar.timer);
+    undoBar.remove();
+  }
+  const bar = el("div", { class: "undo-bar", role: "status" }, el("span", {}, text));
+  const close = () => {
+    clearTimeout(bar.timer);
+    bar.remove();
+    if (undoBar === bar) undoBar = null;
+  };
+  bar.append(button("Undo", async () => {
+    close();
+    try {
+      await undo();
+      setStatus("Undone");
+    } catch (err) {
+      handleError(err);
+    }
+    if (currentApp === "plants") refresh();
+  }, "quiet"));
+  bar.timer = setTimeout(() => {
+    close();
+    if (currentApp === "plants") refresh();
+  }, UNDO_MS);
+  undoBar = bar;
+  document.body.append(bar);
+}
+
+/* Logs care done on date (today: one tap), with Undo. */
+async function markDone(plantId, plantName, typeId, typeName, date) {
+  const r = await addEntry({ plant_id: plantId, care_type_id: typeId, date, note: "" });
+  const when = date === today() ? "" : ` on ${showDate(date)}`;
+  showUndo(`${typeName} done for ${plantName}${when}${r.sent ? "" : " (kept on this device)"}`,
+           () => removeEntry(r));
+}
+
+/* What shows instead of Done for care logged on this device. */
 function waitingLabel() {
-  return el("span", { class: "due paused" }, "Logged, waiting to sync");
+  return el("span", { class: "due paused" }, "logged, waiting to sync");
+}
+
+/* A form to log care on an earlier day: a calendar and Log. */
+function earlierForm(plantId, plantName, typeId, typeName, onCancel) {
+  const date = datePicker({ label: "Done on", value: today(), max: today() });
+  return form({ class: "inline-form" }, async () => {
+    await markDone(plantId, plantName, typeId, typeName, date.value);
+  },
+    field("Done on", date),
+    el("div", { class: "actions" },
+      button("Cancel", onCancel),
+      el("button", { class: "btn go", type: "submit" }, "Log")));
 }
 
 /*
- * The two ways to mark care as done: today, or on an earlier date (which
- * opens a small form with a calendar).
+ * A row to tick off: a round button (tap: done today), what it is, when,
+ * and "⋯" (done on another day, open the plant). label: the plant's name
+ * (Today) or the care type's (a plant's page).
  */
-function doneButtons(plantId, plantName, typeId, typeName, ...extra) {
-  const date = datePicker({ label: "Done on", value: today(), max: today() });
-  const later = form({ hidden: true }, async () => {
-    await logCare(plantId, plantName, typeId, typeName, date.value);
-  },
-    el("div", { class: "row" },
-      field("Done on", date),
-      el("button", { class: "btn go", type: "submit" }, "Log"),
-      el("button", { class: "btn", type: "button",
-                     onclick: () => { later.hidden = true; } }, "Cancel")));
-  const nowButton = el("button", {
-    class: "btn go", type: "button",
-    onclick: async () => {
-      nowButton.disabled = true;
-      try {
-        await logCare(plantId, plantName, typeId, typeName, today());
-      } catch (err) {
-        handleError(err);
-        nowButton.disabled = false;
-      }
-    },
-  }, "Done today");
-  return [
-    el("div", { class: "actions" },
-      nowButton,
-      el("button", { class: "btn", type: "button", onclick: () => { later.hidden = false; } },
-         "Done on a date…"),
-      ...extra),
-    later,
-  ];
-}
-
-/* ---- due --------------------------------------------------------------- */
-
-const DUE_GROUPS = [
-  ["Late", (d) => d < 0],
-  ["Today", (d) => d === 0],
-  ["This week", (d) => d > 0 && d <= 7],
-  ["Later", (d) => d > 7],
-];
-
-/* One care due; showPlant: false inside its plant's group. */
-function dueRow(item, showPlant = true) {
+function tickRow(item, label, detail) {
   const waiting = queuedFor(item.plant_id, item.care_type_id);
-  const open = navButton("Open plant", `#/plants/${item.plant_id}`);
-  return el("li", { class: `card marked due-row c-${item.plant_color}` },
-    el("div", { class: "what" },
-      showPlant ? plantName(item.plant, item.plant_color, "strong") : null,
-      el("span", {}, careChip(item.care_type, item.care_type_color))),
-    el("span", { class: "when" }, waiting ? waitingLabel() : dueLabel(item.days_left, item.due)),
-    el("div", { class: "done" },
-      waiting ? el("div", { class: "actions" }, open)
-              : doneButtons(item.plant_id, item.plant, item.care_type_id, item.care_type, open)));
+  const more = el("div", { class: "more", hidden: true });
+  const row = el("li", { class: `tick c-${item.plant_color}` });
+  const done = async () => {
+    row.classList.add("done");
+    tick.disabled = true;
+    try {
+      await markDone(item.plant_id, item.plant, item.care_type_id, item.care_type, today());
+    } catch (err) {
+      row.classList.remove("done");
+      tick.disabled = false;
+      handleError(err);
+    }
+  };
+  const tick = el("button", { class: "tick-box", type: "button", disabled: Boolean(waiting),
+                              "aria-label": `${item.care_type} done today for ${item.plant}`,
+                              onclick: done },
+    el("span", { class: `ring c-${item.care_type_color}`, "aria-hidden": "true" }),
+    el("span", { class: "tick-text" }, label,
+      detail ? el("span", { class: "tick-detail" }, detail) : null),
+    waiting ? waitingLabel() : dueLabel(item.days_left, item.due));
+  const menu = button("⋯", () => {
+    if (!more.hidden) {
+      more.hidden = true;
+      return;
+    }
+    more.replaceChildren(
+      el("div", { class: "actions" },
+        button("Done on another day…", () => more.replaceChildren(earlierForm(
+          item.plant_id, item.plant, item.care_type_id, item.care_type,
+          () => { more.hidden = true; }))),
+        navButton("Open plant", `#/plants/${item.plant_id}`)));
+    more.hidden = false;
+  }, "menu");
+  menu.setAttribute("aria-label", "More");
+  row.append(tick, menu, more);
+  return row;
 }
 
-/* Later: one group per plant (by its soonest care), which opens on its
- * care and their dates. items: soonest first. */
-function plantGroups(items) {
-  const plants = new Map();
-  for (const item of items) {
-    if (!plants.has(item.plant_id)) plants.set(item.plant_id, []);
-    plants.get(item.plant_id).push(item);
-  }
-  return el("ul", { class: "fold-list" }, [...plants.values()].map((list) => foldGroup([
-    plantName(list[0].plant, list[0].plant_color), " ",
-    el("span", { class: "count" }, String(list.length)),
-    el("span", { class: "muted" }, ` · next ${showDate(list[0].due)}`),
-  ], () => el("ul", { class: "list cols" }, list.map((item) => dueRow(item, false))))));
-}
+/* ---- today ------------------------------------------------------------- */
 
-async function duePage() {
-  const due = await plantsGet("/api/plants/due");
+/* Due within this many days shows on Today; the rest is "later". */
+const WEEK = 7;
+
+async function todayPage() {
+  const due = (await plantsGet("/api/plants/due")).filter((d) => d.days_left != null);
   if (due.length === 0) {
-    return shell("due",
+    return shell("today",
       el("div", { class: "empty" },
-        el("p", {}, "Nothing is scheduled yet. Add a care rule to a plant."),
-        el("div", { class: "actions" }, navButton("Go to Plants", "#/plants"))));
+        el("p", {}, "Nothing is scheduled yet. Give a plant a care rule."),
+        el("div", { class: "actions" }, navButton("Plants", "#/plants"))));
   }
-  return shell("due",
-    DUE_GROUPS.map(([title, test]) => {
-      const items = due.filter((d) => test(d.days_left));
-      if (items.length === 0) return null;
-      return el("section", { class: "section" },
-        el("header", {}, el("h2", {}, title, " ", el("span", { class: "count" }, items.length))),
-        title === "Later" ? plantGroups(items)
-                          : el("ul", { class: "list cols" }, items.map((item) => dueRow(item))));
-    }));
+  const soon = due.filter((d) => d.days_left <= WEEK);
+  const later = due.filter((d) => d.days_left > WEEK);
+  /* One group per care type, the most urgent first. */
+  const groups = new Map();
+  for (const d of soon) {
+    if (!groups.has(d.care_type_id)) groups.set(d.care_type_id, []);
+    groups.get(d.care_type_id).push(d);
+  }
+  const ordered = [...groups.values()]
+    .map((list) => list.sort((a, b) => a.days_left - b.days_left || a.plant.localeCompare(b.plant)))
+    .sort((a, b) => a[0].days_left - b[0].days_left || a[0].care_type.localeCompare(b[0].care_type));
+  const now = soon.filter((d) => d.days_left <= 0).length;
+  return shell("today",
+    el("p", { class: "summary" },
+      now ? `${plural(now, "thing", "things")} to do now` : "Nothing to do today",
+      soon.length > now ? `, ${soon.length - now} more this week.` : "."),
+    ordered.map((list) => {
+      const t = list[0];
+      const nowCount = list.filter((d) => d.days_left <= 0).length;
+      return el("section", { class: "sec round" },
+        el("header", {},
+          el("h2", {}, el("span", { class: `pill c-${t.care_type_color}` }, t.care_type)),
+          el("span", { class: "aside" },
+            nowCount ? el("span", { class: "due late" }, `${nowCount} now`) : null,
+            nowCount && list.length > nowCount ? " · " : null,
+            list.length > nowCount ? `${list.length - nowCount} this week` : null)),
+        el("ul", { class: "ticks" }, list.map((d) => tickRow(d, plantName(d.plant, d.plant_color)))));
+    }),
+    later.length
+      ? el("details", { class: "later" },
+          el("summary", {}, `Later: ${plural(later.length, "more", "more")}`),
+          el("ul", { class: "plain" }, later.sort((a, b) => a.days_left - b.days_left).map((d) =>
+            el("li", {}, el("a", { href: appHref(`#/plants/${d.plant_id}`) },
+              plantName(d.plant, d.plant_color)), " ",
+              el("span", { class: `pill small c-${d.care_type_color}` }, d.care_type), " ",
+              el("span", { class: "due" }, showDate(d.due))))))
+      : null);
 }
 
 /* ---- plants ------------------------------------------------------------ */
+
+/* ---- a plant's details -------------------------------------------------- */
 
 const PLANT_LIMITS = { name: 100, species: 100, location: 100, notes: 4000 };
 
@@ -406,33 +486,32 @@ function mostUrgent(due) {
   return first;
 }
 
-function plantCard(plant, urgent) {
-  const where = [plant.species, plant.location].filter(Boolean).join(", ");
-  return el("li", { class: `card marked plant-card c-${plant.color}` },
-    plantName(plant.name, plant.color, "h3"),
-    urgent
-      ? el("span", { class: "when" }, dueLabel(urgent.days_left, urgent.due))
-      : el("span", { class: "when due paused" }, "Nothing scheduled"),
-    urgent ? el("span", { class: "next" }, careChip(urgent.care_type, urgent.care_type_color))
-           : null,
-    where ? el("span", { class: "muted" }, where) : null,
-    el("div", { class: "actions" }, navButton("Open", `#/plants/${plant.id}`)));
+/* One plant in the list: the whole row opens it. */
+function plantRow(plant, urgent) {
+  return el("li", {},
+    el("a", { class: `plant-row c-${plant.color}`, href: appHref(`#/plants/${plant.id}`) },
+      el("span", { class: "plant-main" },
+        el("strong", {}, plant.name),
+        el("span", { class: "muted" }, [plant.species, plant.location].filter(Boolean).join(" · "))),
+      urgent
+        ? el("span", { class: "plant-next" },
+            el("span", { class: `pill small c-${urgent.care_type_color}` }, urgent.care_type),
+            dueLabel(urgent.days_left, urgent.due))
+        : el("span", { class: "plant-next due paused" }, "nothing scheduled")));
 }
 
-function addPlantForm(color) {
+function addPlantForm(color, onCancel) {
   const inputs = plantInputs(null, color);
-  const node = form({ class: "raised", hidden: true }, async () => {
+  return form({ class: "panel" }, async () => {
     const created = await api("POST", "/api/plants/add", plantBody(inputs));
     setStatus(`Added ${inputs.name.value.trim()}`);
     go(`#/plants/${created.id}`);
   },
-    el("h2", {}, "New plant"),
+    el("h3", {}, "New plant"),
     plantFields(inputs),
     el("div", { class: "actions" },
-      el("button", { class: "btn go", type: "submit" }, "Add plant"),
-      el("button", { class: "btn", type: "button",
-                     onclick: () => { node.hidden = true; } }, "Cancel")));
-  return node;
+      button("Cancel", onCancel),
+      el("button", { class: "btn go", type: "submit" }, "Add plant")));
 }
 
 async function setPlantArchived(plant, archived) {
@@ -444,37 +523,33 @@ async function setPlantArchived(plant, archived) {
 async function plantsPage() {
   const [data, due] = await Promise.all([plantsGet("/api/plants"),
                                          plantsGet("/api/plants/due")]);
-  const urgent = mostUrgent(due);
-  const active = data.plants.filter((p) => !p.archived);
+  const urgent = mostUrgent(due.filter((d) => d.days_left != null));
+  const active = data.plants.filter((p) => !p.archived)
+    .sort((a, b) => a.name.localeCompare(b.name));
   const archived = data.plants.filter((p) => p.archived);
-  const addForm = addPlantForm(nextColor(data.plants.map((p) => p.color)));
-
+  const adding = el("div", { hidden: true });
+  const add = button("Add plant", () => {
+    adding.replaceChildren(addPlantForm(nextColor(data.plants.map((p) => p.color)),
+                                        () => { adding.hidden = true; }));
+    adding.hidden = false;
+    adding.querySelector("input").focus();
+  }, "go");
   return shell("plants",
-    el("section", { class: "section" },
-      el("header", {},
-        el("h2", {}, "Plants ", el("span", { class: "count" }, active.length)),
-        el("button", { class: "btn go", type: "button",
-                       onclick: () => { addForm.hidden = false; addForm.querySelector("input").focus(); } },
-           "Add plant")),
-      addForm,
+    sec("Plants", active.length, add,
+      adding,
       active.length
-        ? el("ul", { class: "list cols" }, active.map((p) => plantCard(p, urgent.get(p.id))))
+        ? el("ul", { class: "plants" }, active.map((p) => plantRow(p, urgent.get(p.id))))
         : el("p", { class: "empty" }, "No plants yet. Add your first one.")),
+    el("p", { class: "links" }, el("a", { href: appHref("#/types") }, "Care types"),
+       ` · ${plural(data.care_types.filter((t) => !t.archived).length, "type", "types")}: what you do to plants`),
     archived.length
-      ? el("section", { class: "section" },
-          el("header", {}, el("h2", {}, "Archived ", el("span", { class: "count" }, archived.length))),
-          el("ul", { class: "list cols" }, archived.map((p) =>
-            el("li", { class: `card marked item c-${p.color}` },
-              plantName(p.name, p.color, "strong"),
-              el("div", { class: "actions" },
-                navButton("Open", `#/plants/${p.id}`),
-                el("button", { class: "btn", type: "button",
-                               onclick: () => setPlantArchived(p, false).catch(handleError) },
-                   "Restore"))))))
+      ? el("details", { class: "later" },
+          el("summary", {}, `Archived: ${archived.length}`),
+          el("ul", { class: "plain" }, archived.map((p) => el("li", {},
+            el("a", { href: appHref(`#/plants/${p.id}`) }, plantName(p.name, p.color)), " ",
+            button("Restore", () => setPlantArchived(p, false).catch(handleError), "quiet")))))
       : null);
 }
-
-/* ---- one plant and its rules ------------------------------------------- */
 
 /* "Every 4 days", "Once a year on 1 Mar", "Only in seasons". */
 function scheduleText(rule) {
@@ -486,51 +561,6 @@ function scheduleText(rule) {
 function seasonText(p) {
   const span = `${showMonthDay(p.start_month, p.start_day)} – ${showMonthDay(p.end_month, p.end_day)}`;
   return `${span}: ${p.interval_days ? "every " + plural(p.interval_days, "day", "days") : "paused"}`;
-}
-
-function ruleCard(plant, rule, types) {
-  const type = types.find((t) => t.id === rule.care_type_id);
-  const typeArchived = Boolean(type && type.archived);
-  const waiting = queuedFor(plant.id, rule.care_type_id);
-  const editor = el("div", { hidden: true });
-  const view = el("div", { class: "rule" },
-    el("header", {},
-      el("h3", {}, careChip(rule.care_type, rule.care_type_color)),
-      waiting ? waitingLabel() : dueLabel(rule.days_left, rule.due)),
-    el("p", {}, scheduleText(rule)),
-    rule.periods.length
-      ? el("ul", { class: "seasons" }, rule.periods.map((p) => el("li", {}, seasonText(p))))
-      : null,
-    el("p", { class: "muted" },
-       rule.last_done ? `Last done ${showDate(rule.last_done)}` : "Not done yet"),
-    typeArchived
-      ? el("div", { class: "stack" },
-          el("p", { class: "hint" }, `${rule.care_type} is archived. Restore it to log it.`),
-          el("div", { class: "actions" }, navButton("Go to Care types", "#/types")))
-      : waiting ? null
-      : rule.due ? doneButtons(plant.id, plant.name, rule.care_type_id, rule.care_type) : null,
-    el("div", { class: "actions" },
-      el("button", { class: "btn", type: "button", onclick: () => {
-        editor.replaceChildren(ruleForm(plant, rule, types, () => {
-          editor.hidden = true;
-          view.hidden = false;
-        }));
-        view.hidden = true;
-        editor.hidden = false;
-      } }, "Edit rule"),
-      el("button", { class: "btn danger", type: "button", onclick: async () => {
-        if (!sure(`Delete the ${rule.care_type.toLowerCase()} rule for ${plant.name}? ` +
-                  "Its log entries stay in the journal.")) return;
-        try {
-          await api("POST", "/api/plants/rules/delete",
-                    { plant_id: plant.id, care_type_id: rule.care_type_id });
-          setStatus(`Deleted the ${rule.care_type.toLowerCase()} rule`);
-          refresh();
-        } catch (err) {
-          handleError(err);
-        }
-      } }, "Delete rule")));
-  return el("li", { class: "card" }, view, editor);
 }
 
 /* One editable season: a range of days of the year and its interval or "paused". */
@@ -643,64 +673,113 @@ function ruleForm(plant, rule, types, onCancel) {
   return node;
 }
 
+/* ---- one plant ---------------------------------------------------------- */
+
+/* A rule of the schedule: tick it off like on Today; Edit and Delete in
+ * its menu, with the season and when it was last done. */
+function ruleRow(plant, rule, types) {
+  const type = types.find((t) => t.id === rule.care_type_id);
+  const item = { plant_id: plant.id, plant: plant.name, plant_color: plant.color,
+                 care_type_id: rule.care_type_id, care_type: rule.care_type,
+                 care_type_color: rule.care_type_color, days_left: rule.days_left, due: rule.due };
+  const detail = [scheduleText(rule), ...rule.periods.map(seasonText),
+                  rule.last_done ? `last done ${showDate(rule.last_done)}` : "not done yet"].join(" · ");
+  const editor = el("div", { hidden: true });
+  const tools = el("div", { class: "actions rule-tools" },
+    button("Edit rule", () => {
+      editor.replaceChildren(el("div", { class: "panel" },
+        ruleForm(plant, rule, types, () => { editor.hidden = true; })));
+      editor.hidden = false;
+    }, "quiet"),
+    button("Delete rule", async () => {
+      if (!sure(`Delete the ${rule.care_type.toLowerCase()} rule for ${plant.name}? ` +
+                "Its log entries stay in the journal.")) return;
+      try {
+        await api("POST", "/api/plants/rules/delete",
+                  { plant_id: plant.id, care_type_id: rule.care_type_id });
+        setStatus(`Deleted the ${rule.care_type.toLowerCase()} rule`);
+        refresh();
+      } catch (err) {
+        handleError(err);
+      }
+    }, "quiet danger"));
+  /* An archived type can not be logged: say so instead of the tick. */
+  if (type && type.archived) {
+    return el("li", { class: "tick" },
+      el("div", { class: "tick-box" },
+        el("span", { class: `ring c-${rule.care_type_color}`, "aria-hidden": "true" }),
+        el("span", { class: "tick-text" }, el("span", { class: `pill c-${rule.care_type_color}` }, rule.care_type),
+          el("span", { class: "tick-detail" }, `${rule.care_type} is archived: restore it in Care types to log it.`))),
+      tools, editor);
+  }
+  const row = tickRow(item, el("span", { class: `pill c-${rule.care_type_color}` }, rule.care_type),
+                      detail);
+  if (!rule.due) row.querySelector(".tick-box").disabled = true;
+  row.append(tools, editor);
+  return row;
+}
+
+/* The newest photo of the entries given (hash), or null. */
+function newestPhoto(entries) {
+  const e = entries.find((x) => x.photos.length);
+  return e ? e.photos[0] : null;
+}
+
 async function plantPage(id) {
   const [plant, data, log] = await Promise.all([plantsGet(`/api/plants/plant?id=${id}`),
                                                 plantsGet("/api/plants"),
                                                 plantsGet(`/api/plants/log?plant_id=${id}`)]);
   const ruled = new Set(plant.rules.map((r) => r.care_type_id));
   const freeTypes = data.care_types.filter((t) => !t.archived && !ruled.has(t.id));
+  const photo = newestPhoto(log.entries);
 
-  const addRule = el("div", { hidden: true });
+  const editing = el("div", { hidden: true });
   const inputs = plantInputs(plant);
-  const details = form({ class: "raised" }, async () => {
-    await api("POST", "/api/plants/update", { id: plant.id, ...plantBody(inputs) });
-    setStatus(`Saved ${inputs.name.value.trim()}`);
-    refresh();
-  },
-    plantFields(inputs),
-    el("div", { class: "actions" },
-      el("button", { class: "btn go", type: "submit" }, "Save details")));
+  const edit = button("Edit details", () => {
+    editing.replaceChildren(form({ class: "panel" }, async () => {
+      await api("POST", "/api/plants/update", { id: plant.id, ...plantBody(inputs) });
+      setStatus(`Saved ${inputs.name.value.trim()}`);
+      refresh();
+    },
+      plantFields(inputs),
+      el("div", { class: "actions" },
+        plant.archived
+          ? button("Restore plant", () => setPlantArchived(plant, false).catch(handleError))
+          : button("Archive plant", () => setPlantArchived(plant, true).catch(handleError), "danger"),
+        el("span", { class: "grow" }),
+        button("Cancel", () => { editing.hidden = true; }),
+        el("button", { class: "btn go", type: "submit" }, "Save"))));
+    editing.hidden = false;
+  }, "quiet");
+
+  const adding = el("div", { hidden: true });
+  const addRule = freeTypes.length
+    ? button("Add care rule", () => {
+        adding.replaceChildren(el("div", { class: "panel" },
+          ruleForm(plant, null, freeTypes, () => { adding.hidden = true; })));
+        adding.hidden = false;
+      }, "quiet")
+    : null;
 
   return shell("plants",
-    el("div", { class: "actions" }, navButton("All plants", "#/plants")),
-    el("header", { class: "section" },
-      plantName(plant.name, plant.color, "h2"),
-      plant.archived ? el("p", { class: "muted" }, "Archived: not shown in Due.") : null),
-
-    el("div", { class: "split" },
-      el("section", { class: "section" },
-        el("header", {},
-          el("h2", {}, "Care rules ", el("span", { class: "count" }, plant.rules.length)),
-          freeTypes.length
-            ? el("button", { class: "btn go", type: "button", onclick: () => {
-                addRule.replaceChildren(el("div", { class: "raised" },
-                  ruleForm(plant, null, freeTypes, () => { addRule.hidden = true; })));
-                addRule.hidden = false;
-              } }, "Add care rule")
-            : null),
-        freeTypes.length === 0
-          ? el("div", { class: "stack" },
-              el("p", { class: "hint" }, "Every care type has a rule here."),
-              el("div", { class: "actions" }, navButton("Add care types", "#/types")))
-          : null,
-        addRule,
-        plant.rules.length
-          ? el("ul", { class: "list" }, plant.rules.map((r) => ruleCard(plant, r, data.care_types)))
-          : el("p", { class: "empty" }, "No care rules yet.")),
-
-      el("div", { class: "side" },
-        el("section", { class: "section" },
-          el("header", {}, el("h2", {}, "Details")),
-          details,
-          el("div", { class: "actions" },
-            plant.archived
-              ? el("button", { class: "btn", type: "button",
-                               onclick: () => setPlantArchived(plant, false).catch(handleError) },
-                   "Restore plant")
-              : el("button", { class: "btn danger", type: "button",
-                               onclick: () => setPlantArchived(plant, true).catch(handleError) },
-                   "Archive plant")))),
-    journalSection(plant, log, data.care_types)));
+    el("a", { class: "back", href: appHref("#/plants") }, "‹ All plants"),
+    el("header", { class: `plant-head c-${plant.color}` },
+      el("div", { class: "plant-id" },
+        el("h2", {}, plant.name),
+        el("p", { class: "muted" }, [plant.species, plant.location].filter(Boolean).join(" · ") ||
+                                    "No species or place yet."),
+        plant.acquired ? el("p", { class: "muted" }, `Since ${showDate(plant.acquired)}`) : null,
+        plant.notes ? el("p", { class: "plant-notes" }, plant.notes) : null,
+        plant.archived ? el("p", { class: "due paused" }, "Archived: not on Today.") : null,
+        el("div", { class: "actions" }, edit)),
+      photo ? el("img", { class: "plant-photo", src: photoUrl(photo, "thumb"), alt: "" }) : null),
+    editing,
+    sec("Schedule", null, addRule,
+      adding,
+      plant.rules.length
+        ? el("ul", { class: "ticks" }, plant.rules.map((r) => ruleRow(plant, r, data.care_types)))
+        : el("p", { class: "empty" }, "No care rules yet: add one, and it shows on Today.")),
+    journalSection(plant, log, data.care_types));
 }
 
 /* ---- journal ----------------------------------------------------------- */
@@ -821,136 +900,174 @@ function entryBody(inputs) {
   };
 }
 
-function entryCard(entry, typeById, types) {
+/* "Sun 29", the day of an entry within its month. */
+function dayText(iso) {
+  const { y, m, d } = parseDate(iso);
+  return `${DAYS[new Date(y, m - 1, d).getDay()]} ${d}`;
+}
+
+/* "November 2026" */
+function monthText(iso) {
+  const { y, m } = parseDate(iso);
+  return `${MONTH_NAMES[m - 1]} ${y}`;
+}
+
+/* An entry: one line (day, what, note, photos); pressing it opens its
+ * whole note, its photos and what can be done to it. */
+function entryRow(entry, typeById, types) {
   const type = entry.care_type_id == null ? null : typeById.get(entry.care_type_id);
   /* An entry may keep an archived type, so offer it while editing. */
   const editTypes = types.filter((t) => !t.archived || t.id === entry.care_type_id);
-  const editor = el("div", { hidden: true });
-  const viewer = el("div", { class: "photo-viewer stack", hidden: true });
-  const view = el("div", { class: "entry" });
-  view.append(
-    el("header", {},
-      el("strong", {}, showDate(entry.date)),
-      type ? careChip(type.name, type.color) : careChip(null)),
-    entry.note ? el("p", { class: "note" }, entry.note) : "",
-    photoStrip(entry, view, viewer) || "",
-    el("div", { class: "actions" },
-      el("button", { class: "btn", type: "button", onclick: () => {
-        const inputs = entryInputs(entry, editTypes);
-        editor.replaceChildren(form({}, async () => {
-          await api("POST", "/api/plants/log/update", { id: entry.id, ...entryBody(inputs) });
-          setStatus("Saved the entry");
-          refresh();
-        },
-          entryFields(inputs),
-          el("div", { class: "actions" },
-            el("button", { class: "btn go", type: "submit" }, "Save entry"),
-            el("button", { class: "btn", type: "button", onclick: () => {
-              editor.hidden = true;
-              view.hidden = false;
-            } }, "Cancel"))));
-        view.hidden = true;
-        editor.hidden = false;
-      } }, "Edit"),
-      addPhotoButton(entry, (file) => addPhoto(entry.id, file)),
-      el("button", { class: "btn danger", type: "button", onclick: async () => {
-        if (!sure(`Delete the entry of ${showDate(entry.date)}` +
-                  (entry.photos.length ? ` and its ${plural(entry.photos.length, "photo", "photos")}?`
-                                       : "?"))) return;
-        try {
-          await api("POST", "/api/plants/log/delete", { id: entry.id });
-          setStatus("Deleted the entry");
-          refresh();
-        } catch (err) {
-          handleError(err);
-        }
-      } }, "Delete")));
-  const li = el("li", { class: "card" }, view, viewer, editor);
+  const body = el("div", { class: "entry-body", hidden: true });
+  const viewer = el("div", { class: "photo-viewer", hidden: true });
+  const line = el("button", { class: "entry-line", type: "button", "aria-expanded": "false" },
+    el("span", { class: "entry-day" }, dayText(entry.date)),
+    type ? el("span", { class: `pill small c-${type.color}` }, type.name)
+         : el("span", { class: "pill small note" }, "Note"),
+    el("span", { class: "entry-note" }, entry.note),
+    entry.photos.length ? el("span", { class: "entry-photos" }, `▣ ${entry.photos.length}`) : null);
+  const view = el("div", { class: "stack" });
+  const open = () => {
+    view.replaceChildren(
+      entry.note ? el("p", { class: "note" }, entry.note) : null,
+      photoStrip(entry, view, viewer),
+      el("div", { class: "actions" },
+        button("Edit", () => {
+          const inputs = entryInputs(entry, editTypes);
+          view.replaceChildren(form({}, async () => {
+            await api("POST", "/api/plants/log/update", { id: entry.id, ...entryBody(inputs) });
+            setStatus("Saved the entry");
+            refresh();
+          },
+            entryFields(inputs),
+            el("div", { class: "actions" },
+              button("Cancel", open),
+              el("button", { class: "btn go", type: "submit" }, "Save"))));
+        }),
+        addPhotoButton(entry, (file) => addPhoto(entry.id, file)),
+        button("Delete", async () => {
+          if (!sure(`Delete the entry of ${showDate(entry.date)}` +
+                    (entry.photos.length ? ` and its ${plural(entry.photos.length, "photo", "photos")}?`
+                                         : "?"))) return;
+          try {
+            await api("POST", "/api/plants/log/delete", { id: entry.id });
+            setStatus("Deleted the entry");
+            refresh();
+          } catch (err) {
+            handleError(err);
+          }
+        }, "danger")));
+  };
+  line.addEventListener("click", () => {
+    const opening = body.hidden;
+    if (opening) open();
+    body.hidden = !opening;
+    viewer.hidden = true;
+    line.setAttribute("aria-expanded", String(opening));
+  });
+  body.append(view, viewer);
+  const li = el("li", { class: "entry" }, line, body);
   li.entryId = entry.id; /* for paging */
+  li.entryDate = entry.date;
   return li;
 }
 
 /* An entry waiting on this device: what it is, its photos, and why the
  * server refused it, if it did. */
-function queuedCard(entry, typeById) {
+function queuedRow(entry, typeById) {
   const type = entry.care_type_id == null ? null : typeById.get(entry.care_type_id);
-  return el("li", { class: "card" }, el("div", { class: "entry" },
-    el("header", {},
-      el("strong", {}, showDate(entry.date)),
-      type ? careChip(type.name, type.color) : careChip(null),
-      el("span", { class: "muted" }, "Waiting to sync")),
-    entry.note ? el("p", { class: "note" }, entry.note) : null,
-    entry.photos.length ? el("p", { class: "muted" },
-                             `${plural(entry.photos.length, "photo", "photos")} to send`) : null,
-    entry.error ? el("p", { class: "form-error" }, `nylm refused it: ${entry.error}`) : null,
-    el("div", { class: "actions" },
-      entry.log_id ? null : addPhotoButton(entry, async (file) => {
-        entry.photos.push(await photoOf(file));
-        await saveQueue();
-        setStatus("Kept the photo on this device");
-      }),
-      entry.error ? el("button", { class: "btn", type: "button", onclick: () => {
-        entry.error = null;
-        saveQueue().then(sendQueue).catch(handleError);
-      } }, "Try again") : null,
-      el("button", { class: "btn danger", type: "button", onclick: async () => {
-        if (!sure(`Discard the entry of ${showDate(entry.date)}? It never reached nylm.`)) return;
-        queue.entries.splice(queue.entries.indexOf(entry), 1);
-        try {
+  return el("li", { class: "entry waiting" },
+    el("div", { class: "entry-line" },
+      el("span", { class: "entry-day" }, dayText(entry.date)),
+      type ? el("span", { class: `pill small c-${type.color}` }, type.name)
+           : el("span", { class: "pill small note" }, "Note"),
+      el("span", { class: "entry-note" }, entry.note),
+      waitingLabel()),
+    el("div", { class: "entry-body" },
+      entry.photos.length ? el("p", { class: "muted" },
+                               `${plural(entry.photos.length, "photo", "photos")} to send`) : null,
+      entry.error ? el("p", { class: "form-error" }, `nylm refused it: ${entry.error}`) : null,
+      el("div", { class: "actions" },
+        entry.log_id ? null : addPhotoButton(entry, async (file) => {
+          entry.photos.push(await photoOf(file));
           await saveQueue();
-        } catch (err) {
-          handleError(err);
-        }
-        refresh();
-      } }, "Discard"))));
+          setStatus("Kept the photo on this device");
+        }),
+        entry.error ? button("Try again", () => {
+          entry.error = null;
+          saveQueue().then(sendQueue).catch(handleError);
+        }) : null,
+        button("Discard", async () => {
+          if (!sure(`Discard the entry of ${showDate(entry.date)}? It never reached nylm.`)) return;
+          queue.entries.splice(queue.entries.indexOf(entry), 1);
+          try {
+            await saveQueue();
+          } catch (err) {
+            handleError(err);
+          }
+          refresh();
+        }, "danger"))));
 }
 
-/* The plant's journal: its entries, newest first, with Show older entries,
- * and the form for a new one. log: its first page of entries. */
+/* Appends entries to list, with a month heading where a month starts. */
+function appendByMonth(list, rows) {
+  for (const row of rows) {
+    const last = [...list.children].reverse().find((c) => c.entryDate);
+    if (!last || monthText(last.entryDate) !== monthText(row.entryDate)) {
+      list.append(el("li", { class: "month" }, monthText(row.entryDate)));
+    }
+    list.append(row);
+  }
+}
+
+/* The plant's journal: a new entry, the entries waiting on this device,
+ * then its entries by month, newest first, with Show older entries. */
 function journalSection(plant, log, types) {
   const typeById = new Map(types.map((t) => [t.id, t]));
-  const inputs = entryInputs(null, types.filter((t) => !t.archived));
   const waiting = queue.entries.filter((e) => e.plant_id === plant.id);
-  const add = form({ class: "raised" }, async () => {
-    const sent = await addEntry({ plant_id: plant.id, ...entryBody(inputs) });
-    setStatus(`Added the entry${keptText(sent)}`);
-    refresh();
-  },
-    el("h3", {}, "New entry"),
-    entryFields(inputs),
-    el("div", { class: "actions" },
-      el("button", { class: "btn go", type: "submit" }, "Add entry")));
+  const adding = el("div", { hidden: true });
+  const write = button("Write an entry", () => {
+    const inputs = entryInputs(null, types.filter((t) => !t.archived));
+    adding.replaceChildren(form({ class: "panel" }, async () => {
+      const r = await addEntry({ plant_id: plant.id, ...entryBody(inputs) });
+      setStatus(`Added the entry${keptText(r.sent)}`);
+      refresh();
+    },
+      entryFields(inputs),
+      el("p", { class: "hint" }, "Photos: add them to the entry once it is written."),
+      el("div", { class: "actions" },
+        button("Cancel", () => { adding.hidden = true; }),
+        el("button", { class: "btn go", type: "submit" }, "Add entry"))));
+    adding.hidden = false;
+    adding.querySelector("textarea").focus();
+  }, "quiet");
 
-  const list = el("ul", { class: "list" }, log.entries.map((e) => entryCard(e, typeById, types)));
-  const olderButton = el("button", { class: "btn", type: "button", onclick: async () => {
-    olderButton.disabled = true;
+  const list = el("ul", { class: "journal" });
+  appendByMonth(list, log.entries.map((e) => entryRow(e, typeById, types)));
+  const older = button("Show older entries", async () => {
+    older.disabled = true;
     try {
-      const last = list.lastElementChild.entryId;
-      const older = await api("GET", `/api/plants/log?plant_id=${plant.id}&before=${last}`);
-      for (const e of older.entries) list.append(entryCard(e, typeById, types));
-      olderButton.hidden = !older.more;
+      const last = [...list.children].reverse().find((c) => c.entryId).entryId;
+      const more = await api("GET", `/api/plants/log?plant_id=${plant.id}&before=${last}`);
+      appendByMonth(list, more.entries.map((e) => entryRow(e, typeById, types)));
+      older.hidden = !more.more;
     } catch (err) {
       handleError(err);
     } finally {
-      olderButton.disabled = false;
+      older.disabled = false;
     }
-  } }, "Show older entries");
-  olderButton.hidden = !log.more;
+  });
+  older.hidden = !log.more;
 
-  return el("section", { class: "section" },
-    el("header", {}, el("h2", {}, "Journal")),
-    el("div", { class: "split" },
-      el("div", { class: "stack" },
-        waiting.length ? el("ul", { class: "list" }, waiting.map((e) => queuedCard(e, typeById)))
-                       : null,
-        log.entries.length ? list
-                           : waiting.length ? null
-                                            : el("p", { class: "empty" }, "Nothing written yet."),
-        el("div", { class: "actions" }, olderButton)),
-      el("div", { class: "side first" }, add)));
+  return sec("Journal", null, write,
+    adding,
+    waiting.length ? el("ul", { class: "journal" }, waiting.map((e) => queuedRow(e, typeById))) : null,
+    log.entries.length ? list
+      : waiting.length ? null : el("p", { class: "empty" }, "Nothing written yet."),
+    el("div", { class: "actions" }, older));
 }
 
-/* ---- year -------------------------------------------------------------- */
+/* ---- history ------------------------------------------------------------ */
 
 const YEAR_WEEKS = 52;   /* as the server's: this week and the 51 before */
 const DAY_MS = 86400000;
@@ -1042,30 +1159,26 @@ function countChip(type, count) {
   return careChip(`${type.name} ×${count}`, type.color);
 }
 
-/* What was logged in the week of monday, by plant. */
+/* What was logged in the week of monday: a row per plant, its care counted. */
 function weekDetail(counts, monday, data) {
   const shown = counts.filter(yearShows);
   const typeOrder = new Map(data.care_types.map((t, i) => [t.id, i]));
   const order = (c) => (c.care_type_id === null ? Infinity : typeOrder.get(c.care_type_id));
   const plants = data.plants.filter((p) => shown.some((c) => c.plant_id === p.id));
-  return el("section", { class: "section" },
-    el("header", {},
-      el("h2", {}, `${showDate(isoOf(monday))} – ${showDate(isoOf(monday + 6))} `,
-         el("span", { class: "count" }, entriesOf(shown)))),
+  return sec(`${showDate(isoOf(monday))} – ${showDate(isoOf(monday + 6))}`, entriesOf(shown), null,
     plants.length
-      ? el("ul", { class: "list cols" }, plants.map((p) =>
-          el("li", { class: `card marked week-plant c-${p.color}` },
-            plantName(p.name, p.color, "strong"),
-            el("div", { class: "chips" }, shown
+      ? el("ul", { class: "plants" }, plants.map((p) => el("li", {},
+          el("a", { class: `plant-row c-${p.color}`, href: appHref(`#/plants/${p.id}`) },
+            el("span", { class: "plant-main" }, el("strong", {}, p.name)),
+            el("span", { class: "plant-next chips" }, shown
               .filter((c) => c.plant_id === p.id)
               .sort((a, b) => order(a) - order(b))
               .map((c) => countChip(data.care_types.find((t) => t.id === c.care_type_id),
-                                    c.count))),
-            el("div", { class: "actions" }, navButton("Open", `#/plants/${p.id}`)))))
+                                    c.count)))))))
       : el("p", { class: "empty" }, "Nothing logged this week."));
 }
 
-async function yearPage() {
+async function historyPage() {
   const [data, year] = await Promise.all([plantsGet("/api/plants"),
                                           plantsGet("/api/plants/year")]);
   const first = weekStart(dayOf(today())) - (YEAR_WEEKS - 1) * 7;
@@ -1097,7 +1210,7 @@ async function yearPage() {
     onchange: (v) => { yearView.type = v; show(); },
   });
 
-  const chart = el("div", { class: "card year" });
+  const chart = el("div", { class: "year" });
   const detail = el("div");
   let squares = [];
 
@@ -1111,19 +1224,20 @@ async function yearPage() {
   function show() {
     const type = data.care_types.find((t) => String(t.id) === yearView.type);
     const plant = data.plants.find((p) => String(p.id) === yearView.plant);
-    const color = type ? type.color : plant ? plant.color : "lavender";
+    const color = type ? type.color : plant ? plant.color : "mint";
     const grid = yearGrid(weeks, first, color, pick);
     squares = [...grid.querySelectorAll("button")];
     chart.replaceChildren(grid,
       el("div", { class: "year-foot" },
-        el("span", { class: "hint" }, "One square per week, Monday to Sunday; this week last."),
+        el("span", { class: "hint" }, "One square per week, Monday to Sunday; this week last. " +
+                                      "Press one to see it."),
         yearLegend(color)));
     const i = yearView.week === null ? YEAR_WEEKS - 1 : (yearView.week - first) / 7;
     pick(i >= 0 && i < YEAR_WEEKS ? i : YEAR_WEEKS - 1);
   }
   show();
 
-  return shell("year",
+  return shell("history",
     el("div", { class: "year-filters" }, field("Plant", plantPick), field("Care", typePick)),
     chart,
     detail);
@@ -1137,31 +1251,31 @@ async function setTypeArchived(type, archived) {
   refresh();
 }
 
+/* A care type: its pill; Edit opens its name and colour, and Archive. */
 function typeRow(type) {
-  const name = el("input", { value: type.name, required: true, maxlength: 50,
-                             "aria-label": "Name" });
-  const color = colorPicker(type.color);
-  color.hidden = true;
-  const showColors = el("button", { class: "btn", type: "button", onclick: () => {
-    color.hidden = false;
-    showColors.hidden = true;
-  } }, "Change colour");
-  return el("li", { class: "card" },
-    form({}, async () => {
-      await api("POST", "/api/plants/types/update",
-                { id: type.id, name: name.value.trim(), color: color.value });
-      setStatus(`Saved ${name.value.trim()}`);
-      refresh();
-    },
-      careChip(type.name, type.color),
-      name,
-      color,
-      el("div", { class: "actions" },
-        el("button", { class: "btn", type: "submit" }, "Save"),
-        showColors,
-        el("button", { class: "btn danger", type: "button",
-                       onclick: () => setTypeArchived(type, true).catch(handleError) },
-           "Archive"))));
+  const body = el("div", { class: "panel", hidden: true });
+  return el("li", { class: "type-row" },
+    el("span", { class: `pill c-${type.color}` }, type.name),
+    button("Edit", () => {
+      const name = el("input", { value: type.name, required: true, maxlength: 50,
+                                 "aria-label": "Name" });
+      const color = colorPicker(type.color);
+      body.replaceChildren(form({}, async () => {
+        await api("POST", "/api/plants/types/update",
+                  { id: type.id, name: name.value.trim(), color: color.value });
+        setStatus(`Saved ${name.value.trim()}`);
+        refresh();
+      },
+        field("Name", name),
+        color,
+        el("div", { class: "actions" },
+          button("Archive", () => setTypeArchived(type, true).catch(handleError), "danger"),
+          el("span", { class: "grow" }),
+          button("Cancel", () => { body.hidden = true; }),
+          el("button", { class: "btn go", type: "submit" }, "Save"))));
+      body.hidden = !body.hidden;
+    }, "quiet"),
+    body);
 }
 
 async function typesPage() {
@@ -1172,42 +1286,35 @@ async function typesPage() {
                              placeholder: "e.g. Watering" });
   const color = colorPicker(nextColor(data.care_types.map((t) => t.color)));
 
-  return shell("types",
-    el("section", { class: "section" },
-      el("p", { class: "hint" },
-         "Care types are what you do to plants. Each plant gets its own rule per type."),
-      form({ class: "raised" }, async () => {
-        await api("POST", "/api/plants/types/add",
-                  { name: name.value.trim(), color: color.value });
+  return shell("plants",
+    el("a", { class: "back", href: appHref("#/plants") }, "‹ All plants"),
+    sec("Care types", active.length, null,
+      el("p", { class: "hint" }, "What you do to plants. Each plant gets its own rule per type."),
+      active.length ? el("ul", { class: "types" }, active.map(typeRow))
+                    : el("p", { class: "empty" }, "No care types yet.")),
+    sec("New care type", null, null,
+      form({ class: "panel" }, async () => {
+        await api("POST", "/api/plants/types/add", { name: name.value.trim(), color: color.value });
         setStatus(`Added ${name.value.trim()}`);
         refresh();
       },
-        name,
+        field("Name", name),
         color,
         el("div", { class: "actions" },
           el("button", { class: "btn go", type: "submit" }, "Add care type")))),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Care types ", el("span", { class: "count" }, active.length))),
-      active.length
-        ? el("ul", { class: "list cols" }, active.map(typeRow))
-        : el("p", { class: "empty" }, "No care types yet.")),
     archived.length
-      ? el("section", { class: "section" },
-          el("header", {}, el("h2", {}, "Archived ", el("span", { class: "count" }, archived.length))),
-          el("ul", { class: "list cols" }, archived.map((t) =>
-            el("li", { class: "card item" },
-              careChip(t.name, t.color),
-              el("div", { class: "actions" },
-                el("button", { class: "btn", type: "button",
-                               onclick: () => setTypeArchived(t, false).catch(handleError) },
-                   "Restore"))))))
+      ? el("details", { class: "later" },
+          el("summary", {}, `Archived: ${archived.length}`),
+          el("ul", { class: "plain" }, archived.map((t) => el("li", {},
+            el("span", { class: `pill small c-${t.color}` }, t.name), " ",
+            button("Restore", () => setTypeArchived(t, false).catch(handleError), "quiet")))))
       : null);
 }
 
 /* ---- routing ----------------------------------------------------------- */
 
 /* The page of parts; built from what this device kept when offline. */
-async function route(parts) {
+export async function route(parts) {
   keptTime = null;
   const page = await pageOf(parts);
   if (page && keptTime !== null) {
@@ -1219,31 +1326,33 @@ async function route(parts) {
   return page;
 }
 
-/* ["plants", "3"] -> the plant page, etc. Unknown hashes go to Due. */
+/* ["plants", "3"] -> the plant page, etc. Unknown hashes go to Today. */
 function pageOf(parts) {
   const [section, rawId] = parts;
   const id = rawId === undefined ? null : Number(rawId);
   if (id !== null && !(Number.isInteger(id) && id > 0)) {
-    go("#/due");
+    go("#/today");
     return null;
   }
-  if (section === "due" && id === null) return duePage();
+  if (section === "today" && id === null) return todayPage();
   if (section === "plants") return id ? plantPage(id) : plantsPage();
-  if (section === "journal") { /* the journal is on the plant's page now */
+  if (section === "journal") { /* the journal is on the plant's page */
     go(id ? `#/plants/${id}` : "#/plants");
     return null;
   }
-  if (section === "year" && id === null) return yearPage();
+  if (section === "history" && id === null) return historyPage();
   if (section === "types" && id === null) return typesPage();
-  go("#/due");
+  go(OLD_SECTIONS[section] || "#/today");
   return null;
 }
 
 /* Sends what waits, then keeps every page for offline use; again when
  * the device comes back online or the app back to the screen. */
-async function start() {
+export async function start() {
   try {
     queue = (await localGet("plants-queue")) || queue;
+    /* Entries kept before keys were the server's get one now. */
+    for (const e of queue.entries) if (!/^[0-9a-f]{32}$/.test(e.key)) e.key = newId();
   } catch (err) {
     setStatus(err.message, true);
   }
@@ -1252,8 +1361,5 @@ async function start() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") catchUp();
   });
-  await startApp(route);
   catchUp();
 }
-
-start();
