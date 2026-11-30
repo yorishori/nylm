@@ -2,7 +2,7 @@
 Description=nylm backup of %i
 Documentation=file:///usr/local/share/nylm/README.md
 
-# Started from the web app (action backup NAME, password) or by hand:
+# Started from the web app (root action job-start, password) or by hand:
 #   sudo systemctl start nylm-backup@NAME     (nylm, or a name in NYLM_BACKUP)
 # Stops the containers that use the entry's folders, archives them
 # (tar | zstd -19) into NYLM_BACKUP_DIR/NAME/, starts the containers again,

@@ -2,7 +2,8 @@
 Description=nylm DAP sync
 Documentation=file:///usr/local/share/nylm/README.md
 
-# Started from the web app (action dap-sync) or by hand:
+# Started from the web app (root action job-start), by nylm-dap-plug@ for a
+# DAP set to sync when plugged in, or by hand:
 #   sudo systemctl start nylm-dap-sync
 # Copies the queued selection to Music/ on the DAP mounted at /mnt/nylm-dap
 # and deletes from Music/ what is not in it. Never runs together with a

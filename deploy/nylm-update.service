@@ -4,7 +4,7 @@ Documentation=file:///usr/local/share/nylm/README.md
 Wants=network-online.target
 After=network-online.target
 
-# Started from the web app (action update, password) or by hand:
+# Started from the web app (root action job-start, password) or by hand:
 #   sudo systemctl start nylm-update
 # Updates the keyring, then every package. Runs on its own: closing the
 # web page or restarting nylm does not stop it. Never runs together with

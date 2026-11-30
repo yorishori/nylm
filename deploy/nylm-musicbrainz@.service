@@ -4,7 +4,7 @@ Documentation=file:///usr/local/share/nylm/README.md
 Wants=network-online.target
 After=network-online.target
 
-# Started from the web app (action musicbrainz JOB) or by hand:
+# Started from the web app (root action job-start) or by hand:
 #   sudo systemctl start nylm-musicbrainz@ids      # album ids by their names
 #   sudo systemctl start nylm-musicbrainz@genres   # genres by the album ids
 # Each run looks up 10 albums on musicbrainz.org (the newest first) and
