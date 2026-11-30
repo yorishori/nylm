@@ -30,14 +30,20 @@ const TONE = { done: "ok", placed: "ok", warning: "edit", failed: "bad", receivi
  * One line of a log (downloads, uploads, syncs, scans): the state as a
  * chip, what it is and its details, when; a note below. -> li of ul.log
  */
-function logRow(state, label, title, details, time, note) {
+function logRow(state, label, title, details, time, note, action) {
   return el("li", { class: "log-row" },
     el("span", { class: `chip ${TONE[state] || "soft"}` }, label),
     el("span", { class: "log-what" },
       el("strong", {}, title),
       details ? el("span", { class: "muted" }, details) : null),
     el("span", { class: "muted log-when" }, showTime(time)),
-    note ? el("p", { class: "note log-note" }, note) : null);
+    note ? el("p", { class: "note log-note" }, note) : null,
+    action ? el("div", { class: "log-action" }, action) : null);
+}
+
+/* A button to an album in the Library (another app: not navButton). */
+function libraryAlbum(track) {
+  return el("a", { class: "btn mini", href: `#/library/album/${track}` }, "Open album");
 }
 
 /* ---- upload ---------------------------------------------------------------- */
@@ -79,7 +85,7 @@ function uploadItem(u) {
   return logRow(u.state, UPLOAD_STATE[u.state] || u.state, u.name,
     [u.state === "receiving" ? `${showSize(u.received)} of ${showSize(u.size)}` : showSize(u.size),
      u.path ? relative(u.path) : null].filter(Boolean).join(" · "),
-    u.finished || u.created, u.note);
+    u.finished || u.created, u.note, u.track != null ? libraryAlbum(u.track) : null);
 }
 
 /* A path relative to the music folder. */
@@ -287,7 +293,7 @@ function navidromeSong(s) {
   return el("li", { class: "card stack" },
     el("strong", {}, s.title || "No title"),
     facts ? el("p", { class: "muted" }, facts) : null,
-    s.track != null ? el("div", { class: "actions" }, navButton("Open album", `#/album/${s.track}`))
+    s.track != null ? el("div", { class: "actions" }, libraryAlbum(s.track))
                     : el("p", { class: "differs-text" }, "Not found in nylm's library"));
 }
 
@@ -337,7 +343,7 @@ async function navidromeLists() {
             el("strong", {}, a.name || "No name"),
             el("p", { class: "muted" }, [a.artist, a.year, a.songs != null ? plural(a.songs, "song", "songs") : null]
                                           .filter((x) => x != null && x !== "").join(" · ")),
-            a.track != null ? el("div", { class: "actions" }, navButton("Open album", `#/album/${a.track}`))
+            a.track != null ? el("div", { class: "actions" }, libraryAlbum(a.track))
                             : el("p", { class: "differs-text" },
                                  "No album in nylm's library has this name and album artist")))
         : el("p", { class: "empty" }, "No starred albums.")),
@@ -561,8 +567,7 @@ function selectedItem(it) {
     facts ? el("p", { class: "muted" }, facts) : null,
     gone ? el("p", { class: "differs-text" }, "No longer in the library: nothing of it is copied") : null,
     el("div", { class: "actions" },
-      !gone && !recipe && it.kind !== "playlist"
-        ? navButton("Open album", `#/library/album/${it.track}`) : null,
+      !gone && !recipe && it.kind !== "playlist" ? libraryAlbum(it.track) : null,
       remove));
 }
 

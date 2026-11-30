@@ -58,10 +58,10 @@
 .log-what { display: flex; flex-wrap: wrap; gap: 0 0.6rem; min-width: 0; }
 .log-what > * { overflow-wrap: anywhere; }
 .log-when { font-size: 0.85rem; white-space: nowrap; }
-.log-note { grid-column: 2 / -1; font-size: 0.9rem; }
+.log-note, .log-action { grid-column: 2 / -1; font-size: 0.9rem; }
 @media (max-width: 40rem) {
   .log-row { grid-template-columns: 1fr auto; }
-  .log-what, .log-note { grid-column: 1 / -1; }
+  .log-what, .log-note, .log-action { grid-column: 1 / -1; }
   .log-row .chip { grid-row: 1; }
 }
 

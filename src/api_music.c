@@ -3758,15 +3758,16 @@ void music_upload_chunk(struct request *req, struct response *res)
 
 /* GET /api/music/uploads: the latest UPLOAD_LISTED uploads: id, name,
  * size, received, state, path (where it was placed), note, created,
- * finished. */
+ * finished, track (the library's track at path; null if none). */
 void music_uploads_list(struct request *req, struct response *res)
 {
     (void)req;
     cJSON *list = cJSON_CreateArray();
     sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
-        "SELECT id, name, size, received, state, path, note, created, finished FROM uploads"
-        " ORDER BY id DESC") : NULL;
-    if (st == NULL || add_rows(list, st, 9, UPLOAD_LISTED) != 0) {
+        "SELECT u.id, u.name, u.size, u.received, u.state, u.path, u.note, u.created,"
+        " u.finished, (SELECT t.id FROM tracks t WHERE t.path = u.path) AS track"
+        " FROM uploads u ORDER BY u.id DESC") : NULL;
+    if (st == NULL || add_rows(list, st, 10, UPLOAD_LISTED) != 0) {
         sqlite3_finalize(st);
         json_error(res, 500, "internal error");
         return;

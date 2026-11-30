@@ -2069,6 +2069,7 @@ cmp -s "$UPF" "$TMP/data/music/uploads/$UID_.flac" && PASSED=$((PASSED + 1)) || 
     { FAILED=$((FAILED + 1)); echo "FAIL: the uploaded file is the file"; }
 expect 200 "uploads"           -b "$JAR" "$B/api/music/uploads"
 expect_body "[{\"id\":$UID_,\"name\":\"My Song.FLAC\",\"size\":$USIZE,\"received\":$USIZE,\"state\":\"ready\",\"path\":null," "the upload listed"
+expect_body '"track":null}' "not in the library yet"
 # A file named like it is in the way: the upload gets " (2)".
 mkdir -p "$M/Uploads" && echo x > "$M/Uploads/My Song.flac"
 service 0 "music-scan places the upload" music-scan
