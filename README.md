@@ -58,7 +58,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/https.c`     | HTTP client: HTTPS (libssl) for the two services above, plain HTTP to Navidrome |
 | `src/navidrome.c` | Navidrome's Subsonic API: login, calls, song paths       |
 | `src/dap.c`       | DAPs: the USB drives with FAT or exFAT, from /sys and udev |
-| `src/dapsync.c`   | `nylm dap-sync`: the selection copied to the DAP         |
+| `src/dapsync.c`   | `nylm dap-sync`: the selection copied to the DAP; `nylm dap-plug` |
 | `src/tags.c`      | music file tags through TagLib: read, write, verify      |
 | `src/art.c`       | album art files, named by SHA-256; base64                |
 | `src/image.c`     | thumbnails (libjpeg-turbo, libpng), only in the services |
@@ -133,8 +133,8 @@ menu → Install app (or Add to home screen). It opens like an app, from its
 own icon (`manifest.json`, `icon-*.png`). Its service worker (`sw.js`)
 keeps the page, home, notes and plants on the phone: they come from the
 server when it answers (within 4 seconds) and from the phone's copy when it
-does not, so they open offline. Music and server are online only: their
-modules are never kept, and offline the page says they need the server. It never keeps API answers; notes and plants work
+does not, so they open offline. Library, music and server are online
+only: their modules are never kept, and offline the page says they need the server. It never keeps API answers; notes and plants work
 offline from their own copies (see Notes, Plants). Over plain HTTP browsers
 allow neither.
 
@@ -213,7 +213,7 @@ note next to it (nothing is lost), and removing such a note does nothing.
 A change sent twice changes nothing. Removed rows stay, emptied, so other
 devices learn of them.
 
-## Music
+## Library and Music
 
 Tag editor for the music folder `NYLM_MUSIC` (`src/api_music.c`, API under
 `/api/music`). The files are the truth: `music.db` caches their tags. A
@@ -310,7 +310,7 @@ size) with Set cover, and every track with every tag, edited in place, under an 
 that sets a tag for every track at once (not the tags each track has its
 own: disc, track, title, BPM, ISRC, MusicBrainz track; for BPM it has
 Clear all, which removes the BPM of every track);
-a value that differs from the rest of the album is ringed rose. Set
+a value that differs from the rest of the album is outlined in red. Set
 cover reads a picture file in the browser, scales it to at most 1200
 pixels on a canvas and makes it a JPEG of at most 700 KiB, shows it, and
 queues it.
@@ -808,6 +808,8 @@ sudo systemctl start nylm-qobuz        # Qobuz: what the web app queued
 sudo systemctl start nylm-dap-sync     # copy the queued selection to the mounted DAP
 sudo systemctl start nylm-musicbrainz@ids     # MusicBrainz album ids, 10 albums
 sudo systemctl start nylm-musicbrainz@genres  # genres from MusicBrainz, 10 albums
+systemctl list-timers 'nylm-*'         # the nightly scan and MusicBrainz lookups
+journalctl -u 'nylm-dap-plug@*'        # what a DAP did when it was plugged in
 sudo -u nylm env NYLM_DATA=/mnt/data/nylm NYLM_MUSIC=/mnt/data/music \
     nylm music-scan /mnt/data/music/Some/Album   # scan one folder or file
 journalctl -u nylm-music-scan -u nylm-music-write -u nylm-music-move -u nylm-qobuz \
@@ -834,6 +836,7 @@ NYLM_DATA=dev-data NYLM_MUSIC=/path/to/music ./nylm-debug music-write
 NYLM_DATA=dev-data NYLM_MUSIC=/path/to/music ./nylm-debug music-move
 NYLM_DATA=dev-data NYLM_MUSIC=/path/to/music ./nylm-qobuz-debug
 NYLM_DATA=dev-data NYLM_MUSIC=/path/to/music ./nylm-debug dap-sync  # a DAP at /mnt/nylm-dap
+NYLM_DATA=dev-data NYLM_MUSIC=/path/to/music ./nylm-debug dap-plug ABCD-1234  # as udev does
 NYLM_DATA=dev-data ./nylm-musicbrainz-debug ids      # or genres
 ```
 
