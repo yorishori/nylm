@@ -15,6 +15,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,7 @@
 #include "audit.h"
 #include "db.h"
 #include "dupes.h"
+#include "jobs.h"
 #include "json.h"
 #include "move.h"
 #include "music.h"
@@ -3519,4 +3521,256 @@ void music_undo(struct request *req, struct response *res)
         return;
     }
     json_reply(res, 200, out);
+}
+
+/* ---- uploads ----------------------------------------------------------------- */
+
+#define UPLOAD_MAX      (200L * 1024 * 1024)  /* bytes in one uploaded file */
+#define UPLOAD_WAITING  (1024L * 1024 * 1024) /* bytes being received or waiting, in all */
+#define UPLOAD_CHUNK    (512 * 1024)          /* bytes in one chunk (its base64 fits a body) */
+#define UPLOAD_STALE    (24 * 60 * 60)        /* seconds a half-received upload is kept */
+#define UPLOAD_LISTED   50
+
+/* The path of upload id's file: ID.part while received, else ID.EXT. */
+static int upload_file(long long id, const char *ext, char *out, size_t size)
+{
+    int n = snprintf(out, size, "%s/%lld.%s", music_uploads(), id, ext != NULL ? ext : "part");
+    return n > 0 && (size_t)n < size ? 0 : -1;
+}
+
+/* Gives up on uploads half-received for more than UPLOAD_STALE: their
+ * files go, they are marked failed. */
+static void drop_stale_uploads(void)
+{
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT id FROM uploads WHERE state = 'receiving' AND created < unixepoch() - ?");
+    int rc = st != NULL && sqlite3_bind_int(st, 1, UPLOAD_STALE) == SQLITE_OK ? SQLITE_ROW
+                                                                               : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        char path[DB_MAX_PATH + 32];
+        if (upload_file(sqlite3_column_int64(st, 0), NULL, path, sizeof path) == 0 &&
+            unlink(path) != 0 && errno != ENOENT)
+            fprintf(stderr, "music: %s: %s\n", path, strerror(errno));
+    }
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "uploads: stale");
+    sqlite3_finalize(st);
+    st = db_prepare(music_db, "UPDATE uploads SET state = 'failed', finished = unixepoch(),"
+                              " note = 'not finished within a day' WHERE state = 'receiving'"
+                              " AND created < unixepoch() - ?");
+    if (st == NULL || sqlite3_bind_int(st, 1, UPLOAD_STALE) != SQLITE_OK || run_once(st) != 0)
+        db_log_error(music_db, "uploads: stale");
+}
+
+/*
+ * POST /api/music/upload/start {name, size}: a music file to upload in
+ * chunks: name (its file name, 1..255 bytes of text, no '/', not starting
+ * with '.', a music extension) and size (1 byte to UPLOAD_MAX). The files
+ * received or waiting may hold UPLOAD_WAITING bytes in all (409). -> 200
+ * {id}
+ */
+void music_upload_start(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL || !library_ready(res))
+        return;
+    const char *name = NULL;
+    long size = 0;
+    if (json_get_text(body, "name", 1, MOVE_MAX_NAME, 0, &name) != NULL || strchr(name, '/') ||
+        name[0] == '.') {
+        json_error(res, 400, "'name' must be a file name: 1 to 255 bytes, no '/', not starting "
+                             "with '.'");
+        return;
+    }
+    const char *dot = strrchr(name, '.');
+    char ext[TAGS_MAX_EXT + 1];
+    size_t n = dot != NULL ? strlen(dot + 1) : 0;
+    for (size_t i = 0; i < n && i < TAGS_MAX_EXT; i++)
+        ext[i] = (char)(dot[1 + i] >= 'A' && dot[1 + i] <= 'Z' ? dot[1 + i] - 'A' + 'a' : dot[1 + i]);
+    ext[n <= TAGS_MAX_EXT ? n : 0] = '\0';
+    if (n == 0 || n > TAGS_MAX_EXT || !tags_is_music(ext)) {
+        json_error(res, 400, "'name' must end in a music file's extension (flac, mp3, ...)");
+        return;
+    }
+    if (json_get_int(body, "size", 1, UPLOAD_MAX, &size) != NULL) {
+        json_error(res, 400, "'size' must be the file's bytes: 1 to 200 MiB");
+        return;
+    }
+    drop_stale_uploads();
+    long long waiting = single_number(
+        "SELECT coalesce(sum(size), 0) FROM uploads WHERE state IN ('receiving', 'ready')", 0);
+    if (waiting < 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (waiting + size > UPLOAD_WAITING) {
+        json_error(res, 409, "1 GiB of uploads is waiting already: let a scan place them first");
+        return;
+    }
+    if (mkdir(music_uploads(), 0700) != 0 && errno != EEXIST) {
+        fprintf(stderr, "music: %s: %s\n", music_uploads(), strerror(errno));
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db,
+        "INSERT INTO uploads (name, ext, size) VALUES (?, ?, ?)");
+    int ok = st != NULL && sqlite3_bind_text(st, 1, name, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_bind_text(st, 2, ext, -1, SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_bind_int64(st, 3, size) == SQLITE_OK && run_once(st) == 0;
+    if (!ok && st == NULL)
+        db_log_error(music_db, "uploads: start");
+    long long id = ok ? (long long)sqlite3_last_insert_rowid(music_db) : -1;
+    char path[DB_MAX_PATH + 32];
+    int fd = ok && upload_file(id, NULL, path, sizeof path) == 0
+                 ? open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)
+                 : -1;
+    if (ok && fd < 0)
+        fprintf(stderr, "music: upload %lld: %s\n", id, strerror(errno));
+    if (fd < 0 || close(fd) != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "id", (double)id) == NULL) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
+/*
+ * POST /api/music/upload/chunk {id, offset, data}: the next bytes of
+ * upload id (data: base64, 1 to UPLOAD_CHUNK bytes), at offset: the bytes
+ * received so far (409 with them otherwise, to go on from there). The last
+ * chunk makes it ready, and starts the scan that places it in the library
+ * (nylm-music-scan.service; audited) unless a service runs: then the next
+ * scan does. -> 200 {received, state, scanning}
+ */
+void music_upload_chunk(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    if (body == NULL || !library_ready(res))
+        return;
+    long long id = 0;
+    long offset = 0;
+    const char *data = NULL;
+    const char *err = get_id(body, "id", &id);
+    if (err == NULL && json_get_int(body, "offset", 0, UPLOAD_MAX, &offset) != NULL)
+        err = "'offset' must be the bytes received so far";
+    if (err == NULL &&
+        json_get_string(body, "data", 4, (UPLOAD_CHUNK + 2) / 3 * 4, &data) != NULL)
+        err = "'data' must be base64 of 1 to 512 KiB";
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT ext, size, received, state FROM uploads WHERE id = ?");
+    int rc = st != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK ? sqlite3_step(st)
+                                                                       : SQLITE_ERROR;
+    char ext[TAGS_MAX_EXT + 1] = "", state[16] = "";
+    long long size = 0, received = 0;
+    if (rc == SQLITE_ROW) {
+        snprintf(ext, sizeof ext, "%s", (const char *)sqlite3_column_text(st, 0));
+        size = sqlite3_column_int64(st, 1);
+        received = sqlite3_column_int64(st, 2);
+        snprintf(state, sizeof state, "%s", (const char *)sqlite3_column_text(st, 3));
+    } else if (rc != SQLITE_DONE) {
+        db_log_error(music_db, "uploads: chunk");
+    }
+    sqlite3_finalize(st);
+    if (rc != SQLITE_ROW) {
+        json_error(res, rc == SQLITE_DONE ? 404 : 500,
+                   rc == SQLITE_DONE ? "no such upload" : "internal error");
+        return;
+    }
+    if (strcmp(state, "receiving") != 0) {
+        json_error(res, 409, "this upload is not being received any more");
+        return;
+    }
+    if (offset != received) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "go on from byte %lld", received);
+        json_error(res, 409, msg);
+        return;
+    }
+    unsigned char *bytes = arena_alloc(UPLOAD_CHUNK);
+    long n = bytes != NULL ? art_base64_decode(data, strlen(data), bytes, UPLOAD_CHUNK) : -3;
+    if (n == -3) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    if (n <= 0 || received + n > size) {
+        json_error(res, 400, n <= 0 ? "'data' must be base64 of 1 to 512 KiB"
+                                    : "more bytes than the size given at the start");
+        return;
+    }
+    char part[DB_MAX_PATH + 32], ready[DB_MAX_PATH + 32];
+    int fd = upload_file(id, NULL, part, sizeof part) == 0
+                 ? open(part, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC)
+                 : -1;
+    int ok = fd >= 0;
+    for (long done = 0; ok && done < n;) {
+        ssize_t w = write(fd, bytes + done, (size_t)(n - done));
+        if (w < 0 && errno != EINTR)
+            ok = 0;
+        else if (w > 0)
+            done += w;
+    }
+    if (fd >= 0 && close(fd) != 0)
+        ok = 0;
+    if (!ok) {
+        fprintf(stderr, "music: upload %lld: %s: %s\n", id, part, strerror(errno));
+        json_error(res, 500, "internal error");
+        return;
+    }
+    received += n;
+    int done = received == size;
+    if (done && (upload_file(id, ext, ready, sizeof ready) != 0 || rename(part, ready) != 0)) {
+        fprintf(stderr, "music: upload %lld: %s: %s\n", id, part, strerror(errno));
+        json_error(res, 500, "internal error");
+        return;
+    }
+    st = db_prepare(music_db, "UPDATE uploads SET received = ?2,"
+                              " state = CASE WHEN ?3 THEN 'ready' ELSE state END WHERE id = ?1");
+    if (st == NULL || sqlite3_bind_int64(st, 1, id) != SQLITE_OK ||
+        sqlite3_bind_int64(st, 2, received) != SQLITE_OK ||
+        sqlite3_bind_int(st, 3, done) != SQLITE_OK || run_once(st) != 0) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    int scanning = 0, error = 0;
+    if (done && music_busy(&error) == NULL && !error) {
+        char detail[64];
+        snprintf(detail, sizeof detail, "{\"upload\":%lld}", id);
+        scanning = jobs_start(music_db, req, "music-upload", detail,
+                              "nylm-music-scan.service") == JOB_STARTED;
+    }
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL || cJSON_AddNumberToObject(out, "received", (double)received) == NULL ||
+        cJSON_AddStringToObject(out, "state", done ? "ready" : "receiving") == NULL ||
+        cJSON_AddBoolToObject(out, "scanning", scanning) == NULL) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, done && scanning ? 202 : 200, out);
+}
+
+/* GET /api/music/uploads: the latest UPLOAD_LISTED uploads: id, name,
+ * size, received, state, path (where it was placed), note, created,
+ * finished. */
+void music_uploads_list(struct request *req, struct response *res)
+{
+    (void)req;
+    cJSON *list = cJSON_CreateArray();
+    sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
+        "SELECT id, name, size, received, state, path, note, created, finished FROM uploads"
+        " ORDER BY id DESC") : NULL;
+    if (st == NULL || add_rows(list, st, 9, UPLOAD_LISTED) != 0) {
+        sqlite3_finalize(st);
+        json_error(res, 500, "internal error");
+        return;
+    }
+    sqlite3_finalize(st);
+    json_reply(res, 200, list);
 }

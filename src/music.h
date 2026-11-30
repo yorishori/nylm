@@ -39,6 +39,10 @@ int music_configure(const char *root, const char *data_dir);
 /* The library folder without a trailing slash; NULL if not configured. */
 const char *music_root(void);
 
+/* Where uploaded files wait: <NYLM_DATA>/music/uploads (it may not exist
+ * yet). */
+const char *music_uploads(void);
+
 /* 1 if the library folder is an existing folder, 0 if not (logged). */
 int music_available(void);
 

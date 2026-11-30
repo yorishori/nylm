@@ -551,6 +551,23 @@ const char *const music_migrations[] = {
     "    coalesce(albumartist, ''), coalesce(track_id, 0), coalesce(playlist, ''));",
     /* 18: a DAP synced when it is plugged in (nylm-dap-plug@.service). */
     "ALTER TABLE daps ADD COLUMN auto INTEGER NOT NULL DEFAULT 0 CHECK (auto IN (0, 1));",
+    /* 19: music files uploaded from the web app, in chunks, into
+     * <NYLM_DATA>/music/uploads/ (ID.part while it is received, ID.EXT
+     * when ready); the scan service places a ready one in the music
+     * folder's Uploads/ folder (path) and scans it. */
+    "CREATE TABLE uploads ("
+    "    id       INTEGER PRIMARY KEY,"
+    "    name     TEXT    NOT NULL,"
+    "    ext      TEXT    NOT NULL,"
+    "    size     INTEGER NOT NULL CHECK (size > 0),"
+    "    received INTEGER NOT NULL DEFAULT 0 CHECK (received BETWEEN 0 AND size),"
+    "    state    TEXT    NOT NULL DEFAULT 'receiving'"
+    "             CHECK (state IN ('receiving', 'ready', 'placed', 'failed')),"
+    "    path     TEXT,"
+    "    note     TEXT    NOT NULL DEFAULT '',"
+    "    created  INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    finished INTEGER"
+    ") STRICT;",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

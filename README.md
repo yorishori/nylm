@@ -249,6 +249,19 @@ only starts its unit:
   file always; tracks no longer there leave the cache. A scan of the whole
   library also counts the other files by extension (`[blank]`: none), and
   removes the stored pictures no track has.
+  Without a path it first places the uploads that are ready (below) in
+  the music folder's `Uploads` folder, each under its name made safe
+  (`" (2)"` and on when it is taken, never over a file), and scans them.
+
+  Upload (Music's Upload tab): `POST /api/music/upload/start {name, size}`
+  (a music extension, 1 byte to 200 MiB; at most 1 GiB received or
+  waiting) -> `{id}`, then `POST /api/music/upload/chunk {id, offset,
+  data}` (base64 of at most 512 KiB, at the bytes received so far, else
+  409 says where to go on) into `$NYLM_DATA/music/uploads/ID.part`; the
+  last makes it `ID.EXT`, ready, and starts the scan (audited as
+  `music-upload`) unless a service runs. `GET /api/music/uploads`: the
+  latest 50 (`uploads` table). The server never opens an uploaded file;
+  one half-received for a day is dropped.
 - `nylm music-write` (`nylm-music-write.service`): writes the pending
   changes, track by track, then reads each track back into the cache.
   An album's Save (`POST /api/music/save {track}`) lists its tracks in

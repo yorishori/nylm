@@ -880,7 +880,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/dap/items/add" "POST /api/music/dap/items/remove" \
              "POST /api/music/dap/sync" "GET /api/music/proposals" \
              "POST /api/music/proposals/decide" "GET /api/music/history?track=1" \
-             "POST /api/music/undo"; do
+             "POST /api/music/undo" "POST /api/music/upload/start" \
+             "POST /api/music/upload/chunk" "GET /api/music/uploads"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
@@ -2018,6 +2019,75 @@ expect_body '[]' "a proposal the track no longer needs is not listed"
 post "accept not needed"      200 $PD "{\"track\":$TP,\"field\":\"musicbrainz_albumid\",\"accept\":true}"
 expect_body "{\"decided\":$NTP,\"queued\":0}" "decided, nothing more queued"
 sqlite3 "$MDB" "DELETE FROM changes WHERE state = 'pending' AND field = 'musicbrainz_albumid'"
+
+# Uploads: a music file in chunks into the data folder; the next scan
+# places it in the music folder's Uploads folder and reads it.
+US=/api/music/upload/start
+UC=/api/music/upload/chunk
+UPF=tests/data/tagged.flac
+USIZE=$(stat -c %s "$UPF")
+post "upload no name"          400 $US "{\"size\":$USIZE}"
+expect_body "'name' must be a file name" "upload name message"
+post "upload name with /"      400 $US "{\"name\":\"a/b.flac\",\"size\":$USIZE}"
+post "upload hidden name"      400 $US "{\"name\":\".b.flac\",\"size\":$USIZE}"
+post "upload no extension"     400 $US "{\"name\":\"song\",\"size\":$USIZE}"
+post "upload not music"        400 $US "{\"name\":\"notes.txt\",\"size\":$USIZE}"
+expect_body "music file's extension" "upload extension message"
+post "upload name too long"    400 $US "{\"name\":\"$(printf '%0252d' 0).flac\",\"size\":$USIZE}"
+post "upload size 0"           400 $US '{"name":"a.flac","size":0}'
+post "upload size over 200 MiB" 400 $US "{\"name\":\"a.flac\",\"size\":$((200 * 1024 * 1024 + 1))}"
+expect_body "'size' must be the file's bytes" "upload size message"
+expect 415 "upload needs json" -b "$JAR" -d '{"name":"a.flac","size":5}' "$B$US"
+sqlite3 "$MDB" "INSERT INTO uploads (name, ext, size, state) VALUES ('big.flac', 'flac', 1073741824, 'ready')"
+post "upload, 1 GiB waiting"   409 $US "{\"name\":\"a.flac\",\"size\":$USIZE}"
+expect_body "1 GiB of uploads is waiting" "waiting message"
+sqlite3 "$MDB" "DELETE FROM uploads"
+post "upload start"            200 $US "{\"name\":\"My Song.FLAC\",\"size\":$USIZE}"
+UID_=$(sqlite3 "$MDB" "SELECT max(id) FROM uploads")
+expect_body "{\"id\":$UID_}" "an upload's id"
+[ -f "$TMP/data/music/uploads/$UID_.part" ] && PASSED=$((PASSED + 1)) || \
+    { FAILED=$((FAILED + 1)); echo "FAIL: the upload's file waits in the data folder"; }
+HALF=$((USIZE / 2))
+B1=$(head -c $HALF "$UPF" | base64 -w0)
+B2=$(tail -c +$((HALF + 1)) "$UPF" | base64 -w0)
+post "chunk no id"             400 $UC "{\"offset\":0,\"data\":\"$B1\"}"
+post "chunk no offset"         400 $UC "{\"id\":$UID_,\"data\":\"$B1\"}"
+post "chunk offset text"       400 $UC "{\"id\":$UID_,\"offset\":\"0\",\"data\":\"$B1\"}"
+post "chunk no data"           400 $UC "{\"id\":$UID_,\"offset\":0}"
+post "chunk not base64"        400 $UC "{\"id\":$UID_,\"offset\":0,\"data\":\"!!!!\"}"
+post "chunk unknown upload"    404 $UC "{\"id\":999999,\"offset\":0,\"data\":\"$B1\"}"
+post "chunk at the wrong byte" 409 $UC "{\"id\":$UID_,\"offset\":5,\"data\":\"$B1\"}"
+expect_body "go on from byte 0" "where to go on"
+post "chunk too big"           400 $UC "{\"id\":$UID_,\"offset\":0,\"data\":\"$(head -c $((USIZE + 1)) /dev/zero | base64 -w0)\"}"
+expect_body "more bytes than the size" "too big message"
+post "chunk 1"                 200 $UC "{\"id\":$UID_,\"offset\":0,\"data\":\"$B1\"}"
+expect_body "{\"received\":$HALF,\"state\":\"receiving\",\"scanning\":false}" "half received"
+post "chunk 2"                 200 $UC "{\"id\":$UID_,\"offset\":$HALF,\"data\":\"$B2\"}"
+expect_body "{\"received\":$USIZE,\"state\":\"ready\"," "received, ready"
+post "chunk after the end"     409 $UC "{\"id\":$UID_,\"offset\":$USIZE,\"data\":\"$B1\"}"
+cmp -s "$UPF" "$TMP/data/music/uploads/$UID_.flac" && PASSED=$((PASSED + 1)) || \
+    { FAILED=$((FAILED + 1)); echo "FAIL: the uploaded file is the file"; }
+expect 200 "uploads"           -b "$JAR" "$B/api/music/uploads"
+expect_body "[{\"id\":$UID_,\"name\":\"My Song.FLAC\",\"size\":$USIZE,\"received\":$USIZE,\"state\":\"ready\",\"path\":null," "the upload listed"
+# A file named like it is in the way: the upload gets " (2)".
+mkdir -p "$M/Uploads" && echo x > "$M/Uploads/My Song.flac"
+service 0 "music-scan places the upload" music-scan
+logged "placed at $M/Uploads/My Song (2).flac" "placed beside the one in the way"
+query "placed|$M/Uploads/My Song (2).flac" "the upload is placed" \
+    "SELECT state, path FROM uploads WHERE id = $UID_"
+[ ! -e "$TMP/data/music/uploads/$UID_.flac" ] && cmp -s "$UPF" "$M/Uploads/My Song (2).flac" \
+    && PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: the upload moved, as it was"; }
+query "1" "and scanned into the library" \
+    "SELECT count(*) FROM tracks WHERE path = '$M/Uploads/My Song (2).flac'"
+# Half-received for over a day: given up on the next start.
+post "upload another"          200 $US "{\"name\":\"b.mp3\",\"size\":10}"
+sqlite3 "$MDB" "UPDATE uploads SET created = created - 90000 WHERE state = 'receiving'"
+post "upload a third"          200 $US "{\"name\":\"c.mp3\",\"size\":10}"
+query "failed|not finished within a day" "a stale upload is dropped" \
+    "SELECT state, note FROM uploads WHERE name = 'b.mp3'"
+rm -r "$M/Uploads"
+service 0 "music-scan after the uploads" music-scan
+sqlite3 "$MDB" "DELETE FROM uploads"
 
 # ---- navidrome ---------------------------------------------------------------
 

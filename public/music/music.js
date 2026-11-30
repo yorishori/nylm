@@ -2,6 +2,8 @@
  * Music app, a module of nylm's one page (public/common.js): music in and
  * out of the library. Its tags are edited in Library (public/library/).
  * Sections, after #/music:
+ *   #/upload       music files from this device into the library (its
+ *                  Uploads folder), and the latest uploads
  *   #/qobuz        connect to Qobuz, download albums into the library
  *   #/navidrome    the Navidrome login; its starred albums and songs and
  *                  its playlists, each matched to nylm's tracks
@@ -12,8 +14,149 @@
  */
 
 function shell(active, overview, ...content) {
-  const tabs = [["qobuz", "Qobuz"], ["navidrome", "Navidrome"], ["dap", "DAP"]];
+  const tabs = [["upload", "Upload"], ["qobuz", "Qobuz"], ["navidrome", "Navidrome"],
+                ["dap", "DAP"]];
   return appPage("Music", tabs, active, ...content);
+}
+
+/* ---- upload ---------------------------------------------------------------- */
+
+const UPLOAD_CHUNK = 512 * 1024;         /* bytes a request (the server's limit) */
+const UPLOAD_MAX = 200 * 1024 * 1024;    /* bytes in one file (the server's limit) */
+const UPLOAD_EXTS = ["mp3", "mp2", "flac", "ogg", "oga", "opus", "m4a", "m4b", "m4p", "mp4",
+                     "aac", "wav", "aif", "aiff", "aifc", "afc", "ape", "wv", "tta", "mpc",
+                     "spx", "wma", "asf", "shn", "mka", "dsf", "dff", "dsdiff"];
+const UPLOAD_STATE = { receiving: "Not finished", ready: "Waiting for a scan",
+                       placed: "In the library", failed: "Failed" };
+
+/* Why file can not be uploaded, or null. */
+function uploadProblem(file) {
+  const ext = file.name.includes(".") ? file.name.split(".").pop().toLowerCase() : "";
+  if (!UPLOAD_EXTS.includes(ext)) return "not a music file nylm reads";
+  if (file.name.startsWith(".") || file.name.includes("/")) return "its name can not be used";
+  if (!file.size) return "it is empty";
+  if (file.size > UPLOAD_MAX) return "it is over 200 MB";
+  return null;
+}
+
+/* Sends file in chunks, showing how far it is in bar and text. Resolves
+ * to the last answer ({state, scanning}). */
+async function sendFile(file, bar, text) {
+  const { id } = await api("POST", "/api/music/upload/start", { name: file.name, size: file.size });
+  let r = null;
+  for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
+    const data = await base64Of(file.slice(offset, offset + UPLOAD_CHUNK));
+    r = await api("POST", "/api/music/upload/chunk", { id, offset, data });
+    bar.value = r.received;
+    text.textContent = `${showSize(r.received)} of ${showSize(file.size)}`;
+  }
+  return r;
+}
+
+/* One upload of the list: its name, how it went, where it went. */
+function uploadItem(u) {
+  const tone = u.state === "failed" ? "late" : u.state === "receiving" ? "today" : "";
+  return el("li", { class: "card stack history" },
+    el("header", {},
+      el("span", { class: tone ? `due ${tone}` : "muted" }, UPLOAD_STATE[u.state] || u.state),
+      el("span", { class: "muted" }, showTime(u.finished || u.created))),
+    el("strong", { class: "path" }, u.name),
+    el("p", { class: "muted" }, u.state === "receiving"
+      ? `${showSize(u.received)} of ${showSize(u.size)}` : showSize(u.size)),
+    u.path ? el("p", { class: "path small" }, relative(u.path)) : null,
+    u.note ? el("p", { class: "note" }, u.note) : null);
+}
+
+/* A path relative to the music folder. */
+let musicRoot = "";
+function relative(path) {
+  return musicRoot && path.startsWith(musicRoot + "/") ? path.slice(musicRoot.length + 1) : path;
+}
+
+async function uploadPage() {
+  const [o, uploads] = await Promise.all([api("GET", "/api/music"),
+                                          api("GET", "/api/music/uploads")]);
+  musicRoot = o.root || "";
+  const input = el("input", { type: "file", multiple: true, hidden: true,
+                              accept: UPLOAD_EXTS.map((e) => `.${e}`).join(",") });
+  const choose = el("button", { class: "btn go", type: "button", disabled: !o.configured },
+                    "Choose files…");
+  const zone = el("div", { class: "drop" },
+    el("p", {}, "Drop music files here, or"), choose, input);
+  const sending = el("ul", { class: "sending" });
+  const send = async (files) => {
+    choose.disabled = true;
+    let placed = 0, scanning = false;
+    for (const file of files) {
+      const bar = el("progress", { max: String(file.size || 1), value: "0" });
+      const text = el("span", { class: "muted small" });
+      sending.append(el("li", {}, el("strong", { class: "path" }, file.name), bar, text));
+      const why = uploadProblem(file);
+      if (why) {
+        text.textContent = `Not sent: ${why}.`;
+        text.className = "differs-text small";
+        continue;
+      }
+      try {
+        const r = await sendFile(file, bar, text);
+        text.textContent = `Sent: ${showSize(file.size)}`;
+        placed++;
+        scanning = scanning || r.scanning;
+      } catch (err) {
+        text.textContent = `Not sent: ${err.message}`;
+        text.className = "differs-text small";
+        if (err instanceof ApiError && err.status === 401) handleError(err);
+      }
+    }
+    choose.disabled = false;
+    if (placed) {
+      setStatus(scanning ? `${plural(placed, "file", "files")} sent: the scan puts them in the library`
+                         : `${plural(placed, "file", "files")} sent: the next scan puts them in the library`);
+      /* Once the scan is done, the list shows where they went. */
+      const poll = async () => {
+        if (!sending.isConnected) return;
+        try {
+          const now = await api("GET", "/api/music");
+          if (now.busy) setTimeout(poll, POLL_MS);
+          else if (sending.isConnected) refresh();
+        } catch (err) {
+          handleError(err);
+        }
+      };
+      setTimeout(poll, POLL_MS);
+    }
+  };
+  choose.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    const files = [...input.files];
+    input.value = "";
+    if (files.length) send(files);
+  });
+  zone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    zone.classList.add("over");
+  });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    zone.classList.remove("over");
+    const files = [...e.dataTransfer.files];
+    if (files.length && o.configured) send(files);
+  });
+  return shell("upload", o,
+    el("section", { class: "card stack" },
+      el("h2", {}, "Upload"),
+      el("p", {}, "Music files from this device go into the library's Uploads folder, " +
+                  "as they are; a scan reads them in, and they show in the Library's Inbox. " +
+                  "Fix their tags there, then Files moves them where they belong."),
+      el("p", { class: "muted small" }, "Up to 200 MB a file; a name already there gets " +
+                                        "\" (2)\": nothing is written over."),
+      o.configured ? zone : el("p", { class: "warn" }, "Music is not set up."),
+      sending),
+    el("section", { class: "section" },
+      el("header", {}, el("h2", {}, "Latest uploads ", el("span", { class: "count" }, uploads.length))),
+      uploads.length ? el("ul", { class: "list cols" }, uploads.map(uploadItem))
+                     : el("p", { class: "empty" }, "Nothing uploaded yet.")));
 }
 
 /* ---- qobuz --------------------------------------------------------------- */
@@ -655,16 +798,17 @@ async function dapPage() {
 /* Old tag-editing paths, now in Library. */
 const IN_LIBRARY = ["albums", "album", "changes", "names", "duplicates", "fixes", "files", "info"];
 
-/* ["dap"] -> the DAP, etc. Anything else goes to Qobuz. */
+/* ["dap"] -> the DAP, etc. Anything else goes to Upload. */
 export function route(parts) {
   const [section, rawId] = parts;
   if (IN_LIBRARY.includes(section)) {
     location.hash = "#/library/" + parts.join("/");
     return null;
   }
+  if (section === "upload" && rawId === undefined) return uploadPage();
   if (section === "qobuz" && rawId === undefined) return qobuzPage();
   if (section === "navidrome" && rawId === undefined) return navidromePage();
   if (section === "dap" && rawId === undefined) return dapPage();
-  go("#/qobuz");
+  go("#/upload");
   return null;
 }

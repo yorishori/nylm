@@ -28,3 +28,23 @@
 .recipe-text { display: grid; gap: 0.1rem; }
 .recipe input[type="number"] { width: 5rem; }
 .chip-line { color: var(--muted); font-size: 0.9rem; }
+
+/* Upload: a dashed drop zone, then a row per file with its progress. */
+.drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1.75rem 1rem;
+  border: 1.5px dashed var(--edge);
+  border-radius: 10px;
+  text-align: center;
+}
+.drop.over { border-color: var(--blue); background: var(--blue-bg); }
+.sending { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.sending li { display: grid; grid-template-columns: minmax(0, 1fr) 10rem auto; gap: 0.75rem; align-items: center; }
+.sending progress { width: 100%; accent-color: var(--blue); }
+@media (max-width: 40rem) {
+  .sending li { grid-template-columns: 1fr; gap: 0.2rem; }
+}
