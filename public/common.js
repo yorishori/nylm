@@ -185,9 +185,36 @@ function base64Of(blob) {
   });
 }
 
-/* Asks before something that cannot be undone. */
-function sure(question) {
-  return window.confirm(question);
+/*
+ * Asks before something that can not be undone, in a dialog in the app's
+ * own look (its stylesheet's colours): the question, Cancel, and yes, the
+ * button that does it. Resolves true when yes is pressed; false on
+ * Cancel, Escape or a press beside the dialog.
+ */
+function sure(question, yes) {
+  return new Promise((resolve) => {
+    const cancel = el("button", { class: "btn", type: "button" }, "Cancel");
+    const ok = el("button", { class: "btn danger", type: "button" }, yes);
+    const box = el("dialog", { class: "sure" }, el("p", {}, question),
+                   el("div", { class: "actions" }, cancel, ok));
+    const done = (answer) => {
+      box.close();
+      box.remove();
+      resolve(answer);
+    };
+    cancel.addEventListener("click", () => done(false));
+    ok.addEventListener("click", () => done(true));
+    box.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      done(false);
+    });
+    box.addEventListener("click", (e) => {
+      if (e.target === box) done(false); /* the backdrop */
+    });
+    document.body.append(box);
+    box.showModal();
+    cancel.focus();
+  });
 }
 
 function plural(n, one, many) {
@@ -1096,8 +1123,8 @@ async function startShell() {
     /* What this device keeps goes with the session. */
     try {
       const unsynced = await localUnsynced();
-      if (unsynced && !sure(`${plural(unsynced, "change", "changes")} on this device ` +
-                            "did not reach nylm yet. Log out and lose them?")) return;
+      if (unsynced && !await sure(`${plural(unsynced, "change", "changes")} on this device ` +
+                            "did not reach nylm yet. Log out and lose them?", "Log out")) return;
       await api("POST", "/api/logout");
       await localClear();
       if (window.caches) await caches.delete("nylm-photos"); /* public/sw.js's PHOTOS */

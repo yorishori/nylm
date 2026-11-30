@@ -642,7 +642,7 @@ function noteView(note) {
   const tags = liveIds(note.tags).map((id) => state.tags[id]);
   const more = el("div", { class: "note-more", hidden: true },
     button("Delete this note", async () => {
-      if (!sure("Delete this note?")) return;
+      if (!await sure("Delete this note?", "Delete")) return;
       try {
         await deleteNote(note.id);
         setStatus("Deleted the note");
@@ -773,9 +773,9 @@ function tagRow(tag, count) {
       color,
       el("div", { class: "actions" },
         button("Delete", async () => {
-          if (!sure(`Delete the tag ${tag.name}?` +
+          if (!await sure(`Delete the tag ${tag.name}?` +
                     (count ? ` ${plural(count, "note loses", "notes lose")} it; ` +
-                             "their text stays." : ""))) return;
+                             "their text stays." : ""), "Delete")) return;
           try {
             await deleteTag(tag.id);
             setStatus(`Deleted ${tag.name}`);

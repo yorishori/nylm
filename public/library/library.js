@@ -1621,8 +1621,8 @@ function straysSection(id, tracks, readOnly) {
   const clean = el("button", {
     class: "btn", type: "button", disabled: readOnly || queued,
     onclick: async () => {
-      if (!sure("Remove the stray tags of this album's files? The change is queued; nothing " +
-                "is written until you write it.")) return;
+      if (!await sure("Remove the stray tags of this album's files? The change is queued; nothing " +
+                "is written until you write it.", "Remove stray tags")) return;
       clean.disabled = true;
       try {
         const r = await api("POST", "/api/music/fix/strays", { album: id });
@@ -1693,7 +1693,7 @@ function pendingText(c) {
 function discardButton(body, what, total, disabled) {
   const button = el("button", { class: "btn danger", type: "button", disabled,
                                 onclick: async () => {
-    if (!sure(`Discard ${what}: ${plural(total, "change", "changes")}?`)) return;
+    if (!await sure(`Discard ${what}: ${plural(total, "change", "changes")}?`, "Discard")) return;
     button.disabled = true;
     try {
       const r = await api("POST", "/api/music/discard", body);
@@ -2052,8 +2052,8 @@ function renameEditor(anchor, field, v) {
       error.textContent = `${spec.label} ${why}.`;
       return;
     }
-    if (!sure(`Change "${v.name}" to "${to}" on ${plural(v.tracks, "track", "tracks")}? ` +
-              "The changes are queued; nothing is written until you write them.")) return;
+    if (!await sure(`Change "${v.name}" to "${to}" on ${plural(v.tracks, "track", "tracks")}? ` +
+              "The changes are queued; nothing is written until you write them.", "Rename")) return;
     try {
       await changeName("/api/music/rename", { field, from: v.name, to });
       close(false);
@@ -2074,8 +2074,8 @@ function removeButton(field, v, busy) {
   const button = el("button", {
     class: "btn danger", type: "button", disabled: busy,
     onclick: async () => {
-      if (!sure(`Remove "${v.name}" from ${plural(v.tracks, "track", "tracks")}? ` +
-                "The changes are queued; nothing is written until you write them.")) return;
+      if (!await sure(`Remove "${v.name}" from ${plural(v.tracks, "track", "tracks")}? ` +
+                "The changes are queued; nothing is written until you write them.", "Remove")) return;
       button.disabled = true;
       try {
         await changeName("/api/music/remove", { field, name: v.name });
@@ -2288,8 +2288,8 @@ function mergeButton(field, into, others, disabled) {
     class: "btn go", type: "button", disabled,
     "aria-label": `Change ${names} to "${into.value}"`,
     onclick: async () => {
-      if (!sure(`Change ${names} to "${into.value}" on ${plural(tracks, "track", "tracks")}? ` +
-                "The changes are queued; nothing is written until you write them.")) return;
+      if (!await sure(`Change ${names} to "${into.value}" on ${plural(tracks, "track", "tracks")}? ` +
+                "The changes are queued; nothing is written until you write them.", "Merge")) return;
       button.disabled = true;
       try {
         const r = await api("POST", "/api/music/merge",
@@ -2573,8 +2573,8 @@ function straysFix(busy) {
   const run = el("button", {
     class: "btn go", type: "button", disabled: busy,
     onclick: async () => {
-      if (!sure("Remove the stray tags of every album whose tags are all valid and written? " +
-                "The changes are queued; nothing is written until you write them.")) return;
+      if (!await sure("Remove the stray tags of every album whose tags are all valid and written? " +
+                "The changes are queued; nothing is written until you write them.", "Clean up")) return;
       run.disabled = true;
       try {
         fixResults.strays = await api("POST", "/api/music/fix/strays", {});
@@ -2724,8 +2724,8 @@ function undoable(changes) {
 function undoButton(run, track) {
   const button = el("button", { class: "btn", type: "button" }, "Undo…");
   button.addEventListener("click", async () => {
-    if (!sure("Put back the values this save replaced? They are kept as unsaved changes; " +
-              "nothing is written until you save them.")) return;
+    if (!await sure("Put back the values this save replaced? They are kept as unsaved changes; " +
+              "nothing is written until you save them.", "Undo")) return;
     button.disabled = true;
     try {
       const r = await api("POST", "/api/music/undo", { run, track });

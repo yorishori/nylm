@@ -450,6 +450,21 @@ legend { padding: 0; }
   .home-card strong { font-size: 1.15rem; }
 }
 
+/* The question before something that can not be undone (sure()): in
+ * the app's own colours. */
+.sure {
+  width: min(26rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 50px rgb(0 0 0 / 0.35);
+}
+.sure::backdrop { background: rgb(0 0 0 / 0.45); }
+.sure p { margin: 0 0 1rem; line-height: 1.5; }
+.sure .actions { justify-content: flex-end; }
+
 /* Read by screen readers only (a page's title the bar already shows). */
 .visually-hidden {
   position: absolute;

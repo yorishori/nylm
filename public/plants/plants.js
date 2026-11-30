@@ -692,8 +692,8 @@ function ruleRow(plant, rule, types) {
       editor.hidden = false;
     }, "quiet"),
     button("Delete rule", async () => {
-      if (!sure(`Delete the ${rule.care_type.toLowerCase()} rule for ${plant.name}? ` +
-                "Its log entries stay in the journal.")) return;
+      if (!await sure(`Delete the ${rule.care_type.toLowerCase()} rule for ${plant.name}? ` +
+                "Its log entries stay in the journal.", "Delete rule")) return;
       try {
         await api("POST", "/api/plants/rules/delete",
                   { plant_id: plant.id, care_type_id: rule.care_type_id });
@@ -826,7 +826,7 @@ function photoStrip(entry, view, viewer) {
                    "aria-label": `Photo ${i + 1} of ${entry.photos.length}: show it full size`,
                    onclick: () => {
       const remove = el("button", { class: "btn danger", type: "button", onclick: async () => {
-        if (!sure("Remove this photo from the entry?")) return;
+        if (!await sure("Remove this photo from the entry?", "Remove photo")) return;
         remove.disabled = true;
         try {
           await api("POST", "/api/plants/photos/delete", { log_id: entry.id, hash });
@@ -946,9 +946,9 @@ function entryRow(entry, typeById, types) {
         }),
         addPhotoButton(entry, (file) => addPhoto(entry.id, file)),
         button("Delete", async () => {
-          if (!sure(`Delete the entry of ${showDate(entry.date)}` +
+          if (!await sure(`Delete the entry of ${showDate(entry.date)}` +
                     (entry.photos.length ? ` and its ${plural(entry.photos.length, "photo", "photos")}?`
-                                         : "?"))) return;
+                                         : "?"), "Delete")) return;
           try {
             await api("POST", "/api/plants/log/delete", { id: entry.id });
             setStatus("Deleted the entry");
@@ -998,7 +998,7 @@ function queuedRow(entry, typeById) {
           saveQueue().then(sendQueue).catch(handleError);
         }) : null,
         button("Discard", async () => {
-          if (!sure(`Discard the entry of ${showDate(entry.date)}? It never reached nylm.`)) return;
+          if (!await sure(`Discard the entry of ${showDate(entry.date)}? It never reached nylm.`, "Discard")) return;
           queue.entries.splice(queue.entries.indexOf(entry), 1);
           try {
             await saveQueue();
