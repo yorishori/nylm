@@ -568,6 +568,10 @@ const char *const music_migrations[] = {
     "    created  INTEGER NOT NULL DEFAULT (unixepoch()),"
     "    finished INTEGER"
     ") STRICT;",
+    /* 20: migration 14 took when each track was first seen from its last
+     * scan, which a write renews: every track there before counts as seen
+     * at the first scan, so none looks new after the update. */
+    "UPDATE tracks SET added = (SELECT min(added) FROM tracks);",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];
