@@ -2,7 +2,7 @@
 Description=nylm music file move
 Documentation=file:///usr/local/share/nylm/README.md
 
-# Started from the web app (action music-move) or by hand:
+# Started from the web app (root action job-start) or by hand:
 #   sudo systemctl start nylm-music-move
 # Moves each music file to AlbumArtist/Album/NN - Title.ext from the
 # cached tags, never over an existing file, and records each move. Never

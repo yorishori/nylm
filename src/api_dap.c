@@ -614,7 +614,7 @@ void music_dap_item_remove(struct request *req, struct response *res)
 /*
  * POST /api/music/dap/sync {password}: queues a sync of the DAP mounted
  * now (it must be one nylm lists) and starts nylm-dap-sync.service (root
- * action dap-sync), which copies its selection and deletes what is not in
+ * action job-start), which copies its selection and deletes what is not in
  * it, in DAP_FOLDER only. Not while a sync or a library service runs (409).
  * The password again; audited. -> 202
  */
