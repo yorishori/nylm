@@ -37,8 +37,8 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    HTTPS only; `install.sh` runs the `openssl` command to make the
    certificate; and (approved 2026-11-26) zlib (`zlib`), for gzip answers.
    (approved) The server app's actions and jobs run these distro tools:
-   `pacman-contrib` (checkupdates, which needs `fakeroot`), `smartmontools`,
-   `wireguard-tools`, `zstd`, and `rsync` for copying backups to a PC.
+   `smartmontools`, `wireguard-tools`, `zstd`, and `rsync` for copying
+   backups to a PC.
    NEVER add another library, tool, framework, package manager or build step,
    and NEVER copy library source into the repo, without the user's explicit
    approval.

@@ -2543,24 +2543,35 @@ for route in "GET /api/server" "GET /api/server/audit" "GET /api/server/log?unit
              "GET /api/server/disk-usage" "POST /api/server/disk-usage" "GET /api/server/smart" \
              "GET /api/server/containers" "GET /api/server/containers/log?name=web" \
              "POST /api/server/containers/restart" "GET /api/server/units" "GET /api/server/ports" \
-             "GET /api/server/wireguard" "POST /api/server/wireguard/name" "GET /api/server/updates" \
-             "POST /api/server/updates/check" "POST /api/server/update" "POST /api/server/reboot" \
-             "GET /api/server/backups" "POST /api/server/backups/start"; do
+             "GET /api/server/wireguard" "POST /api/server/wireguard/name" "GET /api/server/ssh" \
+             "GET /api/server/backups" "POST /api/server/backups/start" "GET /api/music/audit"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
 # The host, read from /proc, /sys and statvfs (this machine's).
 expect 200 "server host"         -b "$JAR" "$B/api/server"
 for key in '"hostname":"' '"kernel":"' '"uptime":' '"load":[' '"cpus":' '"memory":{"total":' \
-           '"temperatures":[' '"reboot_needed":' '"mounts":[{"path":"' '"used":'; do
+           '"temperatures":[' '"mounts":[{"path":"' '"used":'; do
     expect_body "$key" "server host has $key"
 done
 expect 200 "server audit, empty" -b "$JAR" "$B/api/server/audit"
 expect_body '{"actions":[]}' "no actions yet"
 sqlite3 "$TMP/data/server/server.db" \
-    "INSERT INTO audit (client, action, detail, result) VALUES ('127.0.0.1', 'reboot', '', 'ok: started')"
+    "INSERT INTO audit (client, action, detail, result) VALUES ('127.0.0.1', 'backup', 'nylm', 'ok: started')"
 expect 200 "server audit"        -b "$JAR" "$B/api/server/audit"
-expect_body '"client":"127.0.0.1","action":"reboot","detail":"","result":"ok: started"}]}' "an action"
+expect_body '"client":"127.0.0.1","action":"backup","detail":"nylm","result":"ok: started"}]}' "an action"
+# The removed routes are gone.
+for route in "GET /api/server/updates" "POST /api/server/updates/check" "POST /api/server/update" \
+             "POST /api/server/reboot"; do
+    expect 404 "${route#* } is gone" -b "$JAR" -X "${route%% *}" -H "$J" -d '{}' "$B${route#* }"
+done
+# Music's actions, for Server's Maintenance (its own database).
+expect 200 "music audit"         -b "$JAR" "$B/api/music/audit"
+expect_body '{"actions":[' "music audit lists actions"
+expect 405 "music audit is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/audit"
+# SSH logins, through the root action (not installed here: 502).
+expect_either 200 502 "ssh logins" -b "$JAR" "$B/api/server/ssh"
+expect 405 "ssh logins is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/server/ssh"
 expect 405 "server is GET only"  -b "$JAR" -X POST -H "$J" "$B/api/server"
 
 # expect_either A B DESCRIPTION curl-args...: the status is A or B (what
@@ -2609,7 +2620,7 @@ expect 401 "jobs need login"     "$B/api/jobs"
 expect 200 "jobs"                -b "$JAR" "$B/api/jobs"
 expect_body '{"jobs":[{"unit":"nylm-music-scan.service",' "jobs start with the music scan"
 expect_body '"app":"music","label":"Library scan"}' "a job's app and label"
-expect_body '"unit":"nylm-update.service",' "the server app's jobs"
+expect_body '"unit":"nylm-disk-usage.service",' "the server app's jobs"
 expect_body '"app":"server","label":"Backup of nylm"}' "nylm's own backup"
 expect_body '"unit":"nylm-backup@immich.service",' "a backup entry's job"
 expect_body '"app":"server","label":"Backup of immich"}]}' "backup entries last"
@@ -2647,23 +2658,6 @@ post "peer name, control"      400 $WN "{\"public_key\":\"$KEY\",\"name\":\"a\\n
 post "peer name, 100"          200 $WN "{\"public_key\":\"$KEY\",\"name\":\"$(printf '%0100d' 0)\"}"
 post "peer name, 101"          400 $WN "{\"public_key\":\"$KEY\",\"name\":\"$(printf '%0101d' 0)\"}"
 expect 415 "peer name needs json" -b "$JAR" -d "{\"public_key\":\"$KEY\",\"name\":\"x\"}" "$B$WN"
-
-# Updates: the jobs' state, the last upgrade, whether a reboot is needed.
-# Starting anything needs the password; the right one is never tried here
-# (on a server it would update or reboot it).
-expect 200 "updates"             -b "$JAR" "$B/api/server/updates"
-expect_body '"check":{"unit":"nylm-updates-check.service"' "update check state"
-expect_body '"update":{"unit":"nylm-update.service"' "update job state"
-for key in '"packages":' '"last_upgrade":' '"reboot_needed":' '"busy":'; do
-    expect_body "$key" "updates has $key"
-done
-for path in /api/server/updates/check /api/server/update /api/server/reboot; do
-    post "$path, no password"    400 "$path" '{}'
-    post "$path, wrong password" 403 "$path" '{"password":"nope"}'
-    post "$path, password not text" 400 "$path" '{"password":1}'
-    expect 415 "$path needs json" -b "$JAR" -d '{"password":"x"}' "$B$path"
-    expect 405 "$path is POST only" -b "$JAR" "$B$path"
-done
 
 # Backups: nylm's data and each entry, its job and its backups (newest
 # first); only files named like a backup of that entry count.
@@ -2865,6 +2859,7 @@ refused "dap-mount, no drive"  "no drive has a file system with the UUID 0000-00
     "$TMP/dap-mount" 0000-0000
 refused "dap-umount, argument" "takes no arguments" "$TMP/dap-umount" x
 refused "dap-umount, nothing"  "no drive is mounted at $TMP/dap" "$TMP/dap-umount"
+refused "ssh-logins, argument" "takes no arguments" deploy/actions/ssh-logins x
 # job-start, on a copy with a stand-in systemctl that notes what it starts.
 printf '#!/bin/sh\necho "$*" >>"%s/started"\n' "$TMP" >"$TMP/systemctl"
 chmod 755 "$TMP/systemctl"
@@ -2879,8 +2874,7 @@ for bad in nylm.service docker.service nylm-qobuz nylm-musicbrainz@other.service
 done
 for good in nylm-music-scan.service nylm-music-write.service nylm-music-move.service \
             nylm-dap-sync.service nylm-qobuz.service nylm-musicbrainz@ids.service \
-            nylm-musicbrainz@genres.service nylm-disk-usage.service \
-            nylm-updates-check.service nylm-update.service nylm-backup@nylm.service \
+            nylm-musicbrainz@genres.service nylm-disk-usage.service nylm-backup@nylm.service \
             nylm-backup@davis.service nylm-backup@immich.service; do
     rm -f "$TMP/started"
     if sh "$TMP/job-start" "$good" >"$TMP/lib.out" 2>&1 &&
@@ -2900,7 +2894,7 @@ if sh "$TMP/unit-log" nylm-disk-usage.service >"$TMP/lib.out" 2>&1 &&
     PASSED=$((PASSED + 1))
 else FAILED=$((FAILED + 1)); echo "FAIL: unit-log: $(cat "$TMP/lib.out" "$TMP/journalctl.args")"; fi
 refused "unit-log, not shown"  "not a unit nylm shows" "$TMP/unit-log" sshd.service
-lib ok "job unit, own"      'job_unit nylm-update.service'
+lib ok "job unit, own"      'job_unit nylm-disk-usage.service'
 lib ok "job unit, entry"    'job_unit nylm-backup@davis.service'
 lib no "job unit, nylm"     'job_unit nylm.service'
 lib no "job unit, no entry" 'job_unit nylm-backup@x.service'

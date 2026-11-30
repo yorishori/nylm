@@ -23,8 +23,6 @@ const struct job job_list[] = {
     { "nylm-musicbrainz@genres.service", "music",  "MusicBrainz genres" },
     { "nylm-dap-sync.service",           "music",  "DAP sync" },
     { "nylm-disk-usage.service",         "server", "Disk usage" },
-    { "nylm-updates-check.service",      "server", "Update check" },
-    { "nylm-update.service",             "server", "Update" },
     { "nylm-backup@nylm.service",        "server", "Backup of nylm" },
 };
 const size_t job_count = sizeof job_list / sizeof job_list[0];

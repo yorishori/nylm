@@ -1,17 +1,19 @@
 /*
  * Server app, a module of nylm's one page (public/common.js). Sections, after #/server:
- *   #/overview     what needs attention (every tab's problems, each with what
- *                  fixes it), then the machine's health in figures
+ *   #/overview     read only: are the services and containers up, the open
+ *                  ports, the latest SSH logins, the machine's health
  *   #/services     the units in NYLM_UNITS and nylm, then the Docker
  *                  containers by compose project: state, log, restart
- *   #/network      WireGuard's peers (name them) and the open ports
- *   #/storage      the disks: room, SMART health, what takes the room
- *   #/maintenance  updates, reboot, backups, and the latest actions
+ *   #/network      WireGuard's peers (name them), the open ports, SSH logins
+ *   #/storage      the disks: room, SMART health, what takes the room, backups
+ *   #/maintenance  what nylm did: every app's recorded actions and its jobs'
+ *                  runs, newest first, by app
  *
- * Reads never ask for anything; every button that changes the machine asks
- * for the password again in a dialog, and the server records it (latest
- * actions). Long work is a job (a systemd unit): its row shows its state,
- * checks back while it runs, and opens its log. The look: server.css.
+ * Each section shows a spinner until its answer comes, so the page is
+ * there at once. Every button that changes the machine asks for the
+ * password again in a dialog, and the server records it. Long work is a
+ * job (a systemd unit): its row shows its state, checks back while it
+ * runs, and opens its log. The look: server.css.
  */
 
 const TABS = [["overview", "Overview"], ["services", "Services"], ["network", "Network"],
@@ -19,7 +21,7 @@ const TABS = [["overview", "Overview"], ["services", "Services"], ["network", "N
 
 /* Where the tabs of before went. */
 const OLD_TABS = { system: "overview", containers: "services", updates: "maintenance",
-                   backups: "maintenance" };
+                   backups: "storage" };
 
 function shell(active, ...content) {
   const page = appPage("Server", TABS, active, ...content);
@@ -142,6 +144,21 @@ async function orError(promise) {
 function errorRow(what, error) {
   return row({ kind: "bad", word: "error", title: `Can't read ${what}`, detail: error,
                acts: [button("Try again", () => refresh())] });
+}
+
+/*
+ * A section that is there at once with a spinner, and filled when its
+ * request answers: build(data) -> {count, aside, content}; a request that
+ * failed shows why, with Try again. what: the source, for that message.
+ */
+function lazySec(title, what, request, build) {
+  const node = sec(title, null, null, loadingNote());
+  request.then((data) => {
+    const { count = null, aside = null, content } = data.error
+      ? { content: rows([errorRow(what, data.error)]) } : build(data);
+    node.replaceChildren(...sec(title, count, aside, ...[content].flat()).childNodes);
+  }).catch(handleError);
+  return node;
 }
 
 /* ---- dialogs -------------------------------------------------------------- */
@@ -333,10 +350,6 @@ function peerState(p) {
   return p.handshake ? ["idle", "idle"] : ["idle", "never"];
 }
 
-function peerName(p) {
-  return p.name || `${p.allowed_ips[0] || "peer"} (unnamed)`;
-}
-
 /* Backups older than this are worth a look. */
 const BACKUP_OLD_DAYS = 30;
 
@@ -376,37 +389,6 @@ function diskWorry(d) {
 
 /* ---- actions everyone shares ---------------------------------------------- */
 
-/* After a reboot: checks every few seconds until the server is back up
- * (it answers, up for less than before), then shows the page. */
-function waitForReboot(uptimeBefore) {
-  const poll = async () => {
-    try {
-      const h = await api("GET", "/api/server");
-      if (h.uptime < uptimeBefore) {
-        setStatus("The server is back");
-        if (currentApp === "server") refresh();
-        return;
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        handleError(err);
-        return;
-      }
-      /* not up yet */
-    }
-    setTimeout(poll, 5000);
-  };
-  setTimeout(poll, 5000);
-}
-
-function askReboot(uptime) {
-  ask({ title: "Reboot the server", danger: true, submit: "Reboot", path: "/api/server/reboot",
-        intro: "Every service and container stops and starts again. This page comes back " +
-               "when the server is up.",
-        started: "Rebooting… this page comes back when the server is up.",
-        then: () => waitForReboot(uptime) });
-}
-
 function askRestart(name) {
   ask({ title: `Restart ${name}`, danger: true, submit: "Restart",
         path: "/api/server/containers/restart", body: { name },
@@ -426,154 +408,100 @@ function askBackup(name) {
 
 /* ---- overview ------------------------------------------------------------- */
 
-/* Everything that needs a look, worst first: [{kind, word, title, detail, acts}]. */
-function problems(s) {
-  const out = [];
-  const add = (kind, word, title, detail, acts) => out.push({ kind, word, title, detail, acts });
-  const { host, units, docker, backups, updates, wg } = s;
+/* A compact list of states: a dot, a word and a name each; worst first. */
+function checks(items, empty) {
+  if (!items.length) return el("p", { class: "note" }, empty);
+  const sorted = items.slice().sort((a, b) => RANK[a.kind] - RANK[b.kind]);
+  return el("ul", { class: "checks" }, sorted.map((c) =>
+    el("li", {}, st(c.kind, c.word), el("span", { class: "name" }, v(c.name)),
+       c.note ? el("span", { class: "note" }, c.note) : null)));
+}
 
-  for (const [what, r] of [["the host", host], ["the services", units], ["Docker", docker],
-                           ["the backups", backups], ["the updates", updates],
-                           ["WireGuard", wg]]) {
-    if (r.error) add("bad", "error", `Can't read ${what}`, r.error, [button("Try again", () => refresh())]);
+/* "3 / 4 up", red when not all are. */
+function upCount(up, all) {
+  return { n: `${up} / ${all}`, bad: up < all };
+}
+
+function servicesCheck(units) {
+  const list = watched(units.units).map((u) => {
+    const [kind, word] = unitState(u);
+    return { kind, word, name: u.unit, note: u.description !== u.unit ? u.description : null };
+  });
+  /* nylm's own jobs show only when one failed. */
+  for (const u of units.units.filter((x) => x.unit.startsWith("nylm-") && x.active === "failed")) {
+    list.push({ kind: "bad", word: "failed", name: u.unit, note: "nylm's job" });
   }
-  if (!host.error) {
-    if (host.reboot_needed) {
-      add("warn", "reboot", "Reboot needed", `a newer kernel is installed (${host.kernel} runs)`,
-          [button("Reboot…", () => askReboot(host.uptime), "danger")]);
-    }
-    for (const m of host.mounts) {
-      if (m.size == null) {
-        add("bad", "disk", v(m.path), "can not be read", [link("Storage", "#/storage")]);
-        continue;
-      }
-      const f = m.size ? m.used / m.size : 0;
-      if (fullness(f)) {
-        add(fullness(f), "disk", v(m.path), `${percent(f)} full · ${showSize(m.free)} free`,
-            [link("Storage", "#/storage")]);
-      }
-    }
-    const mem = host.memory;
-    const used = (mem.total - mem.available) / mem.total;
-    if (fullness(used)) add(fullness(used), "memory", "Memory nearly full", `${percent(used)} used`);
-    for (const t of host.temperatures) {
-      if (tempKind(t.celsius)) {
-        add(tempKind(t.celsius), "hot", t.label ? `${t.sensor} · ${t.label}` : t.sensor,
-            `${t.celsius.toFixed(0)} °C`);
-      }
-    }
-  }
-  if (!units.error) {
-    /* A unit that is not installed shows on Services only. */
-    for (const u of watched(units.units).filter((x) => x.load !== "not-found")) {
-      const [kind, word, when] = unitState(u);
-      if (kind === "bad" || kind === "warn") {
-        add(kind, word, v(u.unit), dots(u.description !== u.unit ? u.description : null, when),
-            u.load === "not-found" ? [] : [unitLog(u.unit)]);
-      }
-    }
-    for (const u of units.units.filter((x) => x.unit.startsWith("nylm-") && x.active === "failed")) {
-      add("bad", "failed", v(u.unit), dots("nylm's job failed", u.ended ? showTime(u.ended) : null),
-          [unitLog(u.unit)]);
-    }
-  }
-  if (!docker.error) {
-    for (const c of docker.containers) {
-      const [kind, word] = containerState(c);
-      if (kind !== "bad" && kind !== "warn") continue;
-      add(kind, word, v(c.name),
-          c.state === "running"
-            ? dots(c.restarts ? plural(c.restarts, "restart", "restarts") : null,
-                   c.started ? `up ${showDuration(Date.now() / 1000 - c.started)}` : null)
-            : dots(`exited with code ${c.exit_code}`, c.finished ? showTime(c.finished) : null),
-          [containerLog(c.name), button("Restart…", () => askRestart(c.name), "danger")]);
-    }
-  }
-  if (!backups.error) {
-    if (!backups.dir) {
-      add("idle", "backup", "Backups are not set up", "set NYLM_BACKUP_DIR in /etc/nylm.conf",
-          [link("Maintenance", "#/maintenance")]);
-    } else if (!backups.available) {
-      add("bad", "backup", "The backup folder is missing", dots(v(backups.dir), "is the drive mounted?"));
-    } else {
-      for (const e of backups.entries) {
-        const latest = e.backups[0];
-        const name = e.name === "nylm" ? "nylm's data" : e.name;
-        const [jobKind] = jobState(e.job);
-        const start = button("Back up now…", () => askBackup(e.name), "go");
-        start.disabled = backups.busy || running(e.job);
-        if (jobKind === "bad") {
-          add("bad", "backup", `Backup of ${name} failed`, jobState(e.job)[2], [unitLog(e.job.unit), start]);
-        } else if (!latest && !running(e.job)) {
-          add("warn", "backup", `${name}: never backed up`, dots(e.paths.map(v)), [start]);
-        } else if (latest && Date.now() / 1000 - latest.time > BACKUP_OLD_DAYS * 86400) {
-          add("warn", "backup", `${name}: last backup ${ago(latest.time)}`, showTime(latest.time), [start]);
-        }
-      }
-    }
-  }
-  if (!updates.error) {
-    if (jobState(updates.update)[0] === "bad") {
-      add("bad", "update", "The last update failed", jobState(updates.update)[2],
-          [unitLog(updates.update.unit)]);
-    }
-    if (updates.packages && updates.packages.length && !running(updates.check)) {
-      add("idle", "updates", plural(updates.packages.length, "package update", "package updates"),
-          `found ${showTime(updates.check.ended || updates.check.started)}`,
-          [link("Maintenance", "#/maintenance")]);
-    }
-  }
-  if (!wg.error) {
-    if (!wg.interfaces.length) add("bad", "vpn", "No WireGuard interface is up", null, [link("Network", "#/network")]);
-    for (const p of wg.peers.filter((x) => !x.handshake)) {
-      add("idle", "vpn", peerName(p), "this WireGuard peer has never connected",
-          [link("Network", "#/network")]);
-    }
-  }
-  return out.sort((a, b) => RANK[a.kind] - RANK[b.kind]);
+  const up = list.filter((c) => c.kind === "ok" || c.kind === "idle" || c.kind === "run").length;
+  return { count: upCount(up, list.length), aside: link("Services", "#/services"),
+           content: checks(list, "No services are watched: set NYLM_UNITS in /etc/nylm.conf.") };
+}
+
+function containersCheck(docker) {
+  const list = docker.containers.map((c) => {
+    const [kind, word] = containerState(c);
+    return { kind, word, name: c.name,
+             note: c.restarts ? plural(c.restarts, "restart", "restarts") : null };
+  });
+  const bad = list.filter((c) => c.kind === "bad" || c.kind === "warn").length;
+  return { count: { n: `${list.length - bad} / ${list.length}`, bad: bad > 0 },
+           aside: link("Services", "#/services"), content: checks(list, "No containers.") };
+}
+
+/* An SSH login's row: who, from where, when. */
+function loginRow(l) {
+  return row({
+    kind: l.ok ? "ok" : "bad", word: l.ok ? "in" : "failed",
+    title: [v(l.user), l.invalid ? el("span", { class: "note" }, " (no such user)") : null],
+    detail: dots(el("span", {}, "from ", v(l.address)), l.method, `${showTime(l.time)} (${ago(l.time)})`),
+  });
+}
+
+function loginsContent(s, max) {
+  const failed = s.logins.filter((l) => !l.ok).length;
+  return {
+    count: { n: s.logins.length, bad: false },
+    aside: failed ? el("span", { class: "t-warn" }, plural(failed, "failed attempt", "failed attempts"))
+                  : null,
+    content: rows(s.logins.slice(0, max).map(loginRow), "No SSH logins in sshd's journal."),
+  };
 }
 
 /* The machine in figures: each [label, value, small, meter]. */
-function figures(s) {
-  const { host, docker, backups, updates, wg } = s;
+function figures(host, backups) {
   const out = [];
-  if (!host.error) {
-    const mem = host.memory;
-    const used = mem.total - mem.available;
-    out.push(["Up", showDuration(host.uptime)]);
-    out.push(["Load", host.load.map((l) => l.toFixed(2)).join(" "), plural(host.cpus, "CPU", "CPUs")]);
-    out.push(["Memory", `${showSize(used)} / ${showSize(mem.total)}`, null,
-              meter(used / mem.total, `memory ${percent(used / mem.total)} used`)]);
-    for (const m of host.mounts.filter((x) => x.size)) {
-      const f = m.used / m.size;
-      out.push([["Disk ", v(m.path)], percent(f), `${showSize(m.free)} free`, meter(f, `${percent(f)} used`)]);
+  const mem = host.memory;
+  const used = mem.total - mem.available;
+  out.push(["Up", showDuration(host.uptime)]);
+  out.push(["Load", host.load.map((l) => l.toFixed(2)).join(" "), plural(host.cpus, "CPU", "CPUs")]);
+  out.push(["Memory", `${showSize(used)} / ${showSize(mem.total)}`, null,
+            meter(used / mem.total, `memory ${percent(used / mem.total)} used`)]);
+  for (const m of host.mounts) {
+    if (!m.size) {
+      out.push([["Disk ", v(m.path)], "?", el("span", { class: "t-bad" }, "can not be read")]);
+      continue;
     }
-    if (host.temperatures.length) {
-      const hot = host.temperatures.reduce((a, b) => (b.celsius > a.celsius ? b : a));
-      out.push(["Hottest", `${hot.celsius.toFixed(0)} °C`, hot.label || hot.sensor]);
+    const f = m.used / m.size;
+    out.push([["Disk ", v(m.path)], percent(f), `${showSize(m.free)} free`, meter(f, `${percent(f)} used`)]);
+  }
+  if (host.temperatures.length) {
+    const hot = host.temperatures.reduce((a, b) => (b.celsius > a.celsius ? b : a));
+    const k = tempKind(hot.celsius);
+    out.push(["Hottest", el("span", { class: k ? `t-${k}` : "" }, `${hot.celsius.toFixed(0)} °C`),
+              hot.label || hot.sensor]);
+  }
+  if (backups && !backups.error) {
+    if (!backups.dir) {
+      out.push(["Newest backup", "not set up"]);
+    } else {
+      const all = backups.entries.flatMap((e) => e.backups);
+      const newest = all.reduce((a, b) => (!a || b.time > a.time ? b : a), null);
+      const never = backups.entries.filter((e) => !e.backups.length).length;
+      const old = newest && Date.now() / 1000 - newest.time > BACKUP_OLD_DAYS * 86400;
+      out.push(["Newest backup",
+                el("span", { class: !newest || old ? "t-warn" : "" }, newest ? ago(newest.time) : "none"),
+                !backups.available ? el("span", { class: "t-bad" }, "the backup folder is missing")
+                  : never ? el("span", { class: "t-warn" }, `${never} never backed up`) : null]);
     }
-  }
-  if (!docker.error) {
-    const up = docker.containers.filter((c) => c.state === "running").length;
-    const sick = docker.containers.filter((c) => c.health === "unhealthy").length;
-    out.push(["Containers", `${up} / ${docker.containers.length} running`,
-              sick ? el("span", { class: "t-bad" }, `${sick} unhealthy`) : null]);
-  }
-  if (!wg.error) {
-    const on = wg.peers.filter((p) => peerState(p)[1] === "connected").length;
-    out.push(["VPN", `${on} / ${wg.peers.length} connected`]);
-  }
-  if (!backups.error && backups.dir) {
-    const all = backups.entries.flatMap((e) => e.backups);
-    const newest = all.reduce((a, b) => (!a || b.time > a.time ? b : a), null);
-    const never = backups.entries.filter((e) => !e.backups.length).length;
-    out.push(["Newest backup", newest ? ago(newest.time) : "none",
-              never ? el("span", { class: "t-warn" }, `${never} never backed up`) : null]);
-  }
-  if (!updates.error) {
-    const p = updates.packages;
-    out.push(["Updates", p == null ? "not checked" : p.length ? `${p.length} waiting` : "none",
-              updates.check.ended ? `checked ${ago(updates.check.ended)}` : null]);
   }
   return out;
 }
@@ -584,43 +512,51 @@ function figs(list) {
        bar || null)));
 }
 
-async function overviewPage() {
-  const [host, units, docker, backups, updates, wg] = await Promise.all([
-    orError(api("GET", "/api/server")),
-    orError(api("GET", "/api/server/units")),
-    orError(api("GET", "/api/server/containers")),
-    orError(api("GET", "/api/server/backups")),
-    orError(api("GET", "/api/server/updates")),
-    orError(api("GET", "/api/server/wireguard")),
-  ]);
-  const s = { host, units, docker, backups, updates, wg };
-  const list = problems(s);
-  const attention = el("ul", { class: "rows" }, list.map(row));
-  const count = el("span", { class: `n ${list.some((p) => p.kind === "bad") ? "bad" : ""}` },
-                   String(list.length));
-  const none = el("p", { class: "note" }, "Nothing needs attention.");
-  const page = shell("overview",
-    el("section", { class: "sec" },
-      el("header", {}, el("h2", {}, "Needs attention", count)),
-      list.length ? attention : none),
-    sec("Health", null, host.error ? null : host.hostname, figs(figures(s))));
-  /* SMART takes a second a disk: its problems join the list when it answers. */
+/* The disks SMART worries about, as a line under the figures (it takes a
+ * second a disk, so it comes last). */
+function smartLine() {
+  const line = el("p", { class: "note" }, el("span", { class: "spin", "aria-hidden": "true" }),
+                  "Asking the disks (SMART)…");
   api("GET", "/api/server/smart").then((r) => {
-    const failing = smartSplit(r.disks).known.filter(diskWorry);
-    if (!failing.length || !attention.isConnected && !none.isConnected) return;
-    for (const d of failing) {
-      list.push(d);
-      attention.append(row({ kind: diskWorry(d), word: "disk", title: v(d.device),
-        detail: dots(d.passed === false ? "SMART says it is failing" : null,
-                     wear(d).filter(([, k]) => k).map(([t]) => t)),
-        acts: [link("Storage", "#/storage")] }));
-    }
-    count.textContent = String(list.length);
-    if (none.isConnected) none.replaceWith(attention);
+    const { known, unread } = smartSplit(r.disks);
+    const failing = known.filter(diskWorry);
+    line.replaceChildren(
+      failing.length
+        ? el("span", { class: "t-bad" }, "SMART: ", dots(failing.map((d) => [v(d.device), " ",
+            d.passed === false ? "is failing" : wear(d).filter(([, k]) => k).map(([t]) => t).join(", ")])))
+        : known.length ? `SMART: ${plural(known.length, "disk", "disks")} healthy`
+          : "SMART: no disk gives SMART data",
+      unread.length ? ` · no SMART data from ${unread.join(", ")}` : "");
   }).catch((err) => {
     if (err instanceof ApiError && err.status === 401) handleError(err);
+    else line.replaceChildren(el("span", { class: "t-bad" }, `SMART: ${err.message}`));
   });
-  return page;
+  return line;
+}
+
+function overviewPage() {
+  const host = orError(api("GET", "/api/server"));
+  const docker = orError(api("GET", "/api/server/containers"));
+  const wg = orError(api("GET", "/api/server/wireguard"));
+  const ports = orError(api("GET", "/api/server/ports"));
+  const backups = orError(api("GET", "/api/server/backups"));
+  const health = Promise.all([host, backups]).then(([h, b]) => (h.error ? h : { h, b }));
+  const open = Promise.all([ports, wg, docker]).then(([p, w, d]) => (p.error ? p : { p, w, d }));
+  return shell("overview",
+    el("div", { class: "overview-grid" },
+      lazySec("Services", "the services", orError(api("GET", "/api/server/units")), servicesCheck),
+      lazySec("Containers", "Docker", docker, containersCheck)),
+    lazySec("Open ports", "the ports", open, ({ p, w, d }) => ({
+      aside: link("Network", "#/network"),
+      content: portsTable(p.ports, portContext(p, w, d), true),
+    })),
+    lazySec("SSH logins", "the SSH logins", orError(api("GET", "/api/server/ssh")), (s) => {
+      const c = loginsContent(s, 8);
+      return { ...c, aside: [c.aside, c.aside ? " · " : null, link("All", "#/network")] };
+    }),
+    lazySec("Health", "the host", health, ({ h, b }) => ({
+      aside: h.hostname, content: [figs(figures(h, b)), smartLine()],
+    })));
 }
 
 /* ---- services ------------------------------------------------------------- */
@@ -673,19 +609,17 @@ function containerGroups(containers) {
   ]);
 }
 
-async function servicesPage() {
-  const [units, docker] = await Promise.all([orError(api("GET", "/api/server/units")),
-                                             orError(api("GET", "/api/server/containers"))]);
-  const list = units.error ? [] : watched(units.units)
-    .sort((a, b) => RANK[unitState(a)[0]] - RANK[unitState(b)[0]]);
+function servicesPage() {
   return shell("services",
-    sec("Services", units.error ? null : list.length, "NYLM_UNITS in /etc/nylm.conf",
-      units.error ? rows([errorRow("the services", units.error)]) : rows(list.map(unitRow), "None.")),
-    sec("Containers", docker.error ? null
-          : `${docker.containers.filter((c) => c.state === "running").length} / ${docker.containers.length}`,
-        null,
-      docker.error ? rows([errorRow("Docker", docker.error)])
-        : rows(containerGroups(docker.containers), "No containers.")));
+    lazySec("Services", "the services", orError(api("GET", "/api/server/units")), (units) => {
+      const list = watched(units.units).sort((a, b) => RANK[unitState(a)[0]] - RANK[unitState(b)[0]]);
+      return { count: list.length, aside: "NYLM_UNITS in /etc/nylm.conf",
+               content: rows(list.map(unitRow), "None.") };
+    }),
+    lazySec("Containers", "Docker", orError(api("GET", "/api/server/containers")), (docker) => ({
+      count: `${docker.containers.filter((c) => c.state === "running").length} / ${docker.containers.length}`,
+      content: rows(containerGroups(docker.containers), "No containers."),
+    })));
 }
 
 /* ---- network -------------------------------------------------------------- */
@@ -740,9 +674,15 @@ function portOwner(port, proto, ctx) {
   return KNOWN_PORTS[port] || "";
 }
 
+/* What portOwner() needs to know: nylm's port, WireGuard, the containers. */
+function portContext(ports, wg, docker) {
+  return { nylmPort: ports.nylm_port, wg: wg.error ? null : wg,
+           containers: docker.error ? null : docker.containers };
+}
+
 /* One line per port and protocol, with every address it listens on;
- * those open beyond this machine first. */
-function portsTable(ports, ctx) {
+ * those open beyond this machine first (only those: openOnly). */
+function portsTable(ports, ctx, openOnly) {
   const byPort = new Map();
   for (const p of ports) {
     const key = `${p.proto} ${p.port}`;
@@ -750,8 +690,10 @@ function portsTable(ports, ctx) {
     if (!byPort.get(key).addresses.includes(p.address)) byPort.get(key).addresses.push(p.address);
   }
   const local = (a) => a.startsWith("127.") || a === "::1";
-  const list = [...byPort.values()].map((p) => ({ ...p, local: p.addresses.every(local) }))
+  const all = [...byPort.values()].map((p) => ({ ...p, local: p.addresses.every(local) }))
     .sort((a, b) => a.local - b.local || a.port - b.port || a.proto.localeCompare(b.proto));
+  const list = openOnly ? all.filter((p) => !p.local) : all;
+  if (!list.length) return el("p", { class: "note" }, "Nothing listens beyond this machine.");
   return el("table", { class: "ledger" },
     el("thead", {}, el("tr", {},
       el("th", { class: "num" }, "Port"), el("th", {}, "What"), el("th", {}, "Listens on"))),
@@ -762,24 +704,27 @@ function portsTable(ports, ctx) {
                            : v(p.addresses.join(", ")))))));
 }
 
-async function networkPage() {
-  const [ports, wg, docker] = await Promise.all([
-    orError(api("GET", "/api/server/ports")),
-    orError(api("GET", "/api/server/wireguard")),
-    orError(api("GET", "/api/server/containers")),
-  ]);
-  const peers = wg.error ? [] : wg.peers.slice().sort((a, b) => (b.handshake || 0) - (a.handshake || 0));
-  const ctx = { nylmPort: ports.nylm_port, wg: wg.error ? null : wg,
-                containers: docker.error ? null : docker.containers };
+function networkPage() {
+  const ports = orError(api("GET", "/api/server/ports"));
+  const wg = orError(api("GET", "/api/server/wireguard"));
+  const docker = orError(api("GET", "/api/server/containers"));
+  const open = Promise.all([ports, wg, docker]).then(([p, w, d]) => (p.error ? p : { p, w, d }));
   return shell("network",
-    sec("WireGuard", wg.error ? null : peers.length,
-        wg.error ? null : dots(wg.interfaces.map((i) => v(`${i.name} listens on ${i.port}/udp`))),
-      wg.error ? rows([errorRow("WireGuard", wg.error)])
-        : wg.interfaces.length ? rows(peers.map(peerRow), "No peers.")
-          : rows([row({ kind: "bad", word: "down", title: "No WireGuard interface is up" })])),
-    sec("Open ports", null, "only the router's forwarded ports reach the internet",
-      ports.error ? rows([errorRow("the ports", ports.error)]) : portsTable(ports.ports, ctx),
-      docker.error ? el("p", { class: "note" }, `Containers unknown: ${docker.error}`) : null));
+    lazySec("WireGuard", "WireGuard", wg, (w) => ({
+      count: w.peers.length,
+      aside: dots(w.interfaces.map((i) => v(`${i.name} listens on ${i.port}/udp`))),
+      content: w.interfaces.length
+        ? rows(w.peers.slice().sort((a, b) => (b.handshake || 0) - (a.handshake || 0)).map(peerRow),
+               "No peers.")
+        : rows([row({ kind: "bad", word: "down", title: "No WireGuard interface is up" })]),
+    })),
+    lazySec("Open ports", "the ports", open, ({ p, w, d }) => ({
+      aside: "only the router's forwarded ports reach the internet",
+      content: [portsTable(p.ports, portContext(p, w, d), false),
+                d.error ? el("p", { class: "note" }, `Containers unknown: ${d.error}`) : null],
+    })),
+    lazySec("SSH logins", "the SSH logins", orError(api("GET", "/api/server/ssh")),
+            (s) => loginsContent(s, Infinity)));
 }
 
 /* ---- storage -------------------------------------------------------------- */
@@ -825,25 +770,10 @@ function usageRows(du) {
     el("td", { class: "num" }, v(showSize(s.bytes)))));
 }
 
-async function storagePage() {
-  const [host, du] = await Promise.all([orError(api("GET", "/api/server")),
-                                        orError(api("GET", "/api/server/disk-usage"))]);
-  const health = el("div", {}, el("p", { class: "note" }, "Reading the disks…"));
-  api("GET", "/api/server/smart").then((r) => {
-    const { known, unread } = smartSplit(r.disks);
-    health.replaceChildren(
-      rows(known.map(smartRow), "No disk gives SMART data."),
-      unread.length ? el("p", { class: "note" }, "No SMART data from ", dots(unread.map(v)), ".") : null);
-  }).catch((err) => {
-    if (err instanceof ApiError && err.status === 401) handleError(err);
-    else health.replaceChildren(rows([errorRow("SMART", err.message)]));
-  });
-  let usage;
-  if (du.error) {
-    usage = rows([errorRow("the disk usage", du.error)]);
-  } else {
-    const job = du.job;
-    usage = el("div", {},
+function usageSection(du) {
+  const job = du.job;
+  return {
+    content: [
       rows([jobRow({
         title: "Measure the folders", job,
         detail: "nylm's data, the music, the backups, Docker and each backup entry",
@@ -855,68 +785,33 @@ async function storagePage() {
         doneText: "Disk usage measured",
       })]),
       du.sizes && du.sizes.length && !running(job)
-        ? el("table", { class: "ledger named" }, el("tbody", {}, usageRows(du))) : null);
-  }
+        ? el("table", { class: "ledger named" }, el("tbody", {}, usageRows(du))) : null,
+    ],
+  };
+}
+
+function storagePage() {
+  const host = orError(api("GET", "/api/server"));
+  const backups = orError(api("GET", "/api/server/backups"));
   return shell("storage",
-    sec("Disks", host.error ? null : host.mounts.length, null,
-      host.error ? rows([errorRow("the disks", host.error)]) : rows(host.mounts.map(mountRow), "No disks.")),
-    sec("Disk health", null, "SMART", health),
-    sec("Disk usage", null, null, usage));
+    lazySec("Disks", "the disks", host, (h) => ({
+      count: h.mounts.length, content: rows(h.mounts.map(mountRow), "No disks."),
+    })),
+    lazySec("Disk health", "SMART", orError(api("GET", "/api/server/smart")), (r) => {
+      const { known, unread } = smartSplit(r.disks);
+      return {
+        aside: "SMART",
+        content: [rows(known.map(smartRow), "No disk gives SMART data."),
+                  unread.length ? el("p", { class: "note" }, "No SMART data from ", dots(unread.map(v)), ".")
+                                : null],
+      };
+    }),
+    lazySec("Disk usage", "the disk usage", orError(api("GET", "/api/server/disk-usage")), usageSection),
+    lazySec("Backups", "the backups", Promise.all([backups, host]).then(([b, h]) => (b.error ? b : { b, h })),
+            ({ b, h }) => backupsSection(b, h.error ? "server" : h.hostname)));
 }
 
 /* ---- maintenance ---------------------------------------------------------- */
-
-function updatesSection(u, uptime) {
-  const pkgs = u.packages;
-  const list = pkgs && pkgs.length && !running(u.check)
-    ? el("details", {}, el("summary", {}, `Show the ${plural(pkgs.length, "package", "packages")}`),
-        el("table", { class: "ledger" },
-          el("thead", {}, el("tr", {}, el("th", {}, "Package"), el("th", {}, "Installed"),
-                                       el("th", {}, "New"))),
-          el("tbody", {}, pkgs.map((p) => el("tr", {},
-            el("td", {}, v(p.name)), el("td", {}, v(p.old)), el("td", {}, v(p.new)))))))
-    : null;
-  return sec("Updates", null, u.last_upgrade ? ["last full upgrade ", v(showTime(u.last_upgrade))] : null,
-    el("ul", { class: "rows" },
-      jobRow({
-        title: "Check for updates", job: u.check,
-        detail: running(u.check) || !pkgs ? null
-          : pkgs.length ? el("span", { class: "t-warn" }, `${plural(pkgs.length, "package", "packages")} can be updated`)
-            : "everything is up to date",
-        startLabel: "Check…",
-        start: () => ask({ title: "Check for updates", submit: "Check", path: "/api/server/updates/check",
-                           intro: "Looks in a copy of the package databases: the system's own are not touched.",
-                           started: "Checking for updates…" }),
-        more: list ? el("div", { class: "more" }, list) : null,
-        get: async () => (await api("GET", "/api/server/updates")).check,
-        doneText: "Update check finished",
-      }),
-      jobRow({
-        title: "Update every package", job: u.update,
-        detail: ["pacman -Syu, on its own: closing this page does not stop it",
-                 el("span", {}, "Some updates need steps by hand: ",
-                    el("a", { href: "https://archlinux.org/news/", target: "_blank",
-                              rel: "noopener noreferrer" }, "read the Arch news"), " first.")],
-        startLabel: "Update…", blocked: u.busy ? BUSY : null,
-        start: () => ask({ title: "Update every package", submit: "Update now", path: "/api/server/update",
-                           intro: "Updates the keyring, then every package (pacman -Syu). " +
-                                  "Containers restart if Docker is updated.",
-                           started: "Updating…" }),
-        get: async () => (await api("GET", "/api/server/updates")).update,
-        doneText: "Update finished: see its log",
-      }),
-      (() => {
-        const reboot = button("Reboot…", () => askReboot(uptime), "danger");
-        reboot.disabled = u.busy;
-        return row({
-          kind: u.reboot_needed ? "warn" : "idle", word: u.reboot_needed ? "needed" : "not needed",
-          title: "Reboot",
-          detail: [u.reboot_needed ? "a newer kernel is installed: rebooting loads it" : "the running kernel is the newest",
-                   u.busy ? BUSY : null],
-          acts: [reboot],
-        });
-      })()));
-}
 
 function entryRow(e, b) {
   const name = e.name === "nylm" ? "nylm's data" : e.name;
@@ -945,11 +840,12 @@ function entryRow(e, b) {
 
 function backupsSection(b, hostname) {
   if (!b.dir) {
-    return sec("Backups", null, null, el("p", { class: "note" },
+    return { content: el("p", { class: "note" },
       "Set NYLM_BACKUP_DIR (and NYLM_BACKUP for the containers' folders) in /etc/nylm.conf, " +
-      "then restart nylm."));
+      "then restart nylm.") };
   }
-  return sec("Backups", b.entries.length, ["to ", v(b.dir), ` · the newest ${b.keep} of each kept`],
+  return { count: b.entries.length, aside: ["to ", v(b.dir), ` · the newest ${b.keep} of each kept`],
+    content: [
     b.available ? null : el("p", { class: "note bad" }, `${b.dir} is not there: is the drive mounted?`),
     el("ul", { class: "rows" }, b.entries.map((e) => entryRow(e, b))),
     el("details", {},
@@ -959,10 +855,11 @@ function backupsSection(b, hostname) {
                                    "On the PC, after setting up its key as the README says:"),
         el("pre", { class: "cmd" }, `rsync -av YOU@${hostname}:${b.dir}/ ~/nylm-backups/`),
         el("p", { class: "note" }, b.group ? `The group ${b.group} can read them.`
-          : "Set NYLM_BACKUP_GROUP to a group your SSH user is in, so it can read them."))));
+          : "Set NYLM_BACKUP_GROUP to a group your SSH user is in, so it can read them."))),
+  ] };
 }
 
-/* What each recorded action was, by its name in the audit log. */
+/* What each recorded action was, by its name in an app's audit log. */
 const ACTION_TEXT = {
   "disk-usage": "Measure disk usage",
   "docker-restart": "Restart container",
@@ -970,33 +867,83 @@ const ACTION_TEXT = {
   update: "System update",
   reboot: "Reboot",
   backup: "Backup",
+  "music-scan": "Library scan",
+  "music-save": "Save tags to the files",
+  "music-write": "Write tags to the files",
+  "music-move": "Move files",
+  "music-upload": "Upload",
+  qobuz: "Qobuz download",
+  musicbrainz: "MusicBrainz lookup",
+  "dap-sync": "DAP sync",
+  "dap-mount": "Mount the DAP",
+  "dap-umount": "Unmount the DAP",
+  "navidrome-login": "Navidrome login",
 };
 
-function auditRow(a) {
+/* The apps of the timeline: whose audit log and jobs. */
+const LOG_APPS = [["", "Every app"], ["server", "Server"], ["music", "Library and Music"]];
+
+/* A recorded action as a timeline item. */
+function auditItem(a, appId) {
   const ok = a.result.startsWith("ok");
-  return row({
+  const detail = a.detail && a.detail !== "{}" ? a.detail : null;
+  return {
+    at: a.at, app: appId,
     kind: ok ? "ok" : a.result === "started" ? "run" : "bad",
     word: ok ? "ok" : a.result === "started" ? "started" : "failed",
-    title: [ACTION_TEXT[a.action] || a.action, a.detail ? [" ", v(a.detail)] : null],
-    detail: dots(v(showTime(a.at)), el("span", {}, "from ", v(a.client)), ok ? null : a.result),
-  });
+    title: [ACTION_TEXT[a.action] || a.action,
+            detail ? [" ", v(detail.length > 120 ? `${detail.slice(0, 120)}…` : detail)] : null],
+    detail: dots(el("span", {}, "from ", v(a.client)), ok ? null : a.result),
+  };
 }
 
-async function maintenancePage() {
-  const [u, b, h, audit] = await Promise.all([
-    orError(api("GET", "/api/server/updates")),
-    orError(api("GET", "/api/server/backups")),
-    orError(api("GET", "/api/server")),
+/* A job's last run as a timeline item (null if it never ran). */
+function jobRunItem(j) {
+  if (!j.started) return null;
+  const [kind, word, line] = jobState(j);
+  return { at: j.ended || j.started, app: j.app, kind, word, title: [j.label, el("span", { class: "tag" }, "job")],
+           detail: dots(v(j.unit), kind === "bad" ? line : null), log: j.unit };
+}
+
+function timelineRow(item) {
+  return row({ kind: item.kind, word: item.word, title: item.title,
+               detail: dots(v(showTime(item.at)), LOG_APPS.find(([id]) => id === item.app)[1], item.detail),
+               acts: item.log ? [unitLog(item.log)] : [] });
+}
+
+let logApp = "";
+
+function maintenancePage() {
+  const data = Promise.all([
     orError(api("GET", "/api/server/audit")),
-  ]);
+    orError(api("GET", "/api/music/audit")),
+    orError(api("GET", "/api/jobs")),
+  ]).then(([server, music, jobs]) => ({ server, music, jobs }));
+  const list = el("div", {}, loadingNote());
+  const show = async () => {
+    const { server, music, jobs } = await data;
+    const items = [
+      ...(server.error ? [] : server.actions.map((a) => auditItem(a, "server"))),
+      ...(music.error ? [] : music.actions.map((a) => auditItem(a, "music"))),
+      ...(jobs.error ? [] : jobs.jobs.map(jobRunItem).filter(Boolean)),
+    ].filter((i) => !logApp || i.app === logApp).sort((a, b) => b.at - a.at);
+    const errors = [["Server's actions", server], ["Library and Music's actions", music], ["the jobs", jobs]]
+      .filter(([, r]) => r.error).map(([what, r]) => errorRow(what, r.error));
+    list.replaceChildren(
+      ...(errors.length ? [rows(errors)] : []),
+      ...(items.length ? steppedList("rows", items, timelineRow)
+                       : [el("p", { class: "note" }, "nylm has done nothing yet.")]));
+  };
+  show().catch(handleError);
+  const filter = dropdown({
+    label: "App", value: logApp,
+    options: LOG_APPS.map(([value, label]) => ({ value, label })),
+    onchange: (value) => { logApp = value; show().catch(handleError); },
+  });
   return shell("maintenance",
-    u.error ? sec("Updates", null, null, rows([errorRow("the updates", u.error)]))
-            : updatesSection(u, h.error ? 0 : h.uptime),
-    b.error ? sec("Backups", null, null, rows([errorRow("the backups", b.error)]))
-            : backupsSection(b, h.error ? "server" : h.hostname),
-    sec("Latest actions", null, "started from here, newest first",
-      audit.error ? rows([errorRow("the actions", audit.error)])
-                  : rows(audit.actions.slice(0, 20).map(auditRow), "Nothing was started from here yet.")));
+    sec("What nylm did", null, "newest first: actions started from nylm, and each job's last run",
+      el("div", { class: "log-filter" }, field("App", filter)),
+      list));
 }
 
 /* ---- routing -------------------------------------------------------------- */

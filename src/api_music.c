@@ -3351,6 +3351,14 @@ void music_proposal_decide(struct request *req, struct response *res)
     json_reply(res, 200, out);
 }
 
+/* GET /api/music/audit: the latest actions started from Library and
+ * Music (saves to the files, uploads, DAP, Navidrome). */
+void music_audit(struct request *req, struct response *res)
+{
+    (void)req;
+    audit_reply(music_db, res);
+}
+
 /* ---- undo ------------------------------------------------------------------ */
 
 /*

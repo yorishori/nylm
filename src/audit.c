@@ -59,3 +59,29 @@ void audit_end(sqlite3 *db, long long id, const char *result)
     if (strncmp(result, "ok", 2) != 0)
         fprintf(stderr, "audit %lld: %s\n", id, result);
 }
+
+void audit_reply(sqlite3 *db, struct response *res)
+{
+    sqlite3_stmt *st = db_prepare(db, "SELECT at, client, action, detail, result"
+                                      " FROM audit ORDER BY id DESC LIMIT ?");
+    cJSON *out = cJSON_CreateObject();
+    cJSON *list = out != NULL ? cJSON_AddArrayToObject(out, "actions") : NULL;
+    int rc = SQLITE_ERROR;
+    if (st != NULL && list != NULL && sqlite3_bind_int(st, 1, AUDIT_LISTED) == SQLITE_OK) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            cJSON *row = json_row(st, 5);
+            if (row == NULL || !cJSON_AddItemToArray(list, row)) {
+                rc = SQLITE_NOMEM;
+                break;
+            }
+        }
+    }
+    if (rc != SQLITE_DONE)
+        db_log_error(db, "audit list");
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}

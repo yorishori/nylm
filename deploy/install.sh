@@ -45,7 +45,7 @@ iface_cidr() {
 
 step "packages"
 pacman -S --needed --noconfirm gcc make openssl sqlite cjson taglib libjpeg-turbo libpng zlib \
-    smartmontools wireguard-tools pacman-contrib fakeroot zstd rsync \
+    smartmontools wireguard-tools zstd rsync \
     sudo curl iproute2 util-linux
 
 step "build and test"
@@ -87,6 +87,12 @@ for f in deploy/jobs/*; do
     install -m 755 -o root -g root "$f" "$JOBS/"
 done
 install -m 644 -o root -g root deploy/lib.sh /usr/local/lib/nylm/lib.sh
+# A unit of nylm's no longer in deploy/ goes too (stopped, disabled).
+for f in /etc/systemd/system/nylm*.service /etc/systemd/system/nylm*.timer; do
+    [ -e "$f" ] && [ ! -e "deploy/${f##*/}" ] || continue
+    systemctl disable --now "${f##*/}" || true
+    rm -f -- "$f"
+done
 for f in deploy/*.service deploy/*.timer; do
     install -m 644 "$f" /etc/systemd/system/
 done

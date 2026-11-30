@@ -106,6 +106,7 @@ function form(attrs, action, ...children) {
       e.preventDefault();
       const buttons = node.querySelectorAll("button");
       buttons.forEach((b) => { b.disabled = true; });
+      if (e.submitter) e.submitter.classList.add("working");
       error.textContent = "";
       try {
         await action(node);
@@ -115,11 +116,29 @@ function form(attrs, action, ...children) {
           error.textContent = err.message;
         }
       } finally {
-        buttons.forEach((b) => { b.disabled = false; });
+        buttons.forEach((b) => { b.disabled = false; b.classList.remove("working"); });
       }
     },
   }, ...children, error);
   return node;
+}
+
+/* A spinner and text, for a part of a page that is still loading. */
+function loadingNote(text = "Loading…") {
+  return el("p", { class: "loading", role: "status" },
+            el("span", { class: "spin", "aria-hidden": "true" }), text);
+}
+
+/* Runs fn() with button disabled and spinning until it settles; its result. */
+async function working(button, fn) {
+  button.disabled = true;
+  button.classList.add("working");
+  try {
+    return await fn();
+  } finally {
+    button.disabled = false;
+    button.classList.remove("working");
+  }
 }
 
 /* A form error raised before anything is sent. */
@@ -900,7 +919,7 @@ function loadApp(a) {
 function showApp(a) {
   if (currentApp !== a.id) {
     setStatus(""); /* the last app's news */
-    app.replaceChildren(el("p", { class: "loading" }, "Loading…"));
+    app.replaceChildren(loadingNote());
   }
   currentApp = a.id;
   for (const [id, link] of appSheets) link.disabled = id !== a.id;
@@ -930,8 +949,15 @@ async function refresh() {
     }
     if (seq !== renderSeq) return;
     showApp(a);
-    const page = await mod.route(a.id ? all.slice(1) : all);
-    if (page && seq === renderSeq) app.replaceChildren(page);
+    /* A page that takes a moment dims the one before it, with a bar on top. */
+    const slow = setTimeout(() => { if (seq === renderSeq) app.classList.add("pending"); }, 150);
+    try {
+      const page = await mod.route(a.id ? all.slice(1) : all);
+      if (page && seq === renderSeq) app.replaceChildren(page);
+    } finally {
+      clearTimeout(slow);
+      if (seq === renderSeq) app.classList.remove("pending");
+    }
   } catch (err) {
     if (seq === renderSeq) handleError(err);
   }

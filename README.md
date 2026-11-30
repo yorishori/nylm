@@ -629,28 +629,33 @@ edited, but scans, writes, moves, Qobuz and unmounting wait (409).
 Maintenance of the machine nylm runs on (`src/api_server.c`, API under
 `/api/server`). Reads never ask for anything; everything that changes the
 machine asks for the password again and is recorded in the `audit` table
-of `server.db` (shown as the latest actions). Status that needs no root
+of `server.db` (shown on Maintenance). nylm never updates or reboots the
+machine: do that over SSH. Status that needs no root
 comes from `/proc`, `/sys` and `statvfs()` (parsed by `src/sysinfo.c`);
 what needs root goes through a root action.
 
-The app has five tabs. Overview: what needs attention, worst first (a
-service stopped or failed, a container unhealthy or exited, a reboot
-needed (a unit of `NYLM_UNITS` that is not installed shows on Services
-only), a disk or memory nearly full, a hot sensor, a backup that never
-ran, failed or is over 30 days old, an update that failed, a VPN peer
-that never connected, a source that could not be read), each with what
-fixes it (Log, Restart…, Reboot…, Back up now…); then the machine in
-figures. Services: the units and the containers. Network: WireGuard and
-the open ports. Storage: disks, their health and what takes the room.
-Maintenance: updates, reboot, backups and the latest actions. Every list
-is rows of status (a dot and a word), name, details and buttons; a log
-opens in a sheet over the page, and a root action asks for the password
-in a dialog (`public/server/server.css` has the look).
+The app has five tabs. Overview, read only: whether each service and
+container is up (nylm's own jobs only when one failed), the ports open
+beyond this machine, the latest SSH logins, and the machine in figures
+(uptime, load, memory, disks, the hottest sensor, the newest backup, and
+what SMART worries about). Services: the units and the containers.
+Network: WireGuard, the open ports and the SSH logins. Storage: disks,
+their health, what takes the room, and the backups. Maintenance: what
+nylm did, newest first, by app: the actions recorded in Server's and in
+Library and Music's audit tables (`GET /api/server/audit`,
+`GET /api/music/audit`), and each job's last run. Each section shows a
+spinner until its answer comes. Every list is rows of status (a dot and
+a word), name, details and buttons; a log opens in a sheet over the
+page, and a root action asks for the password in a dialog
+(`public/server/server.css` has the look).
 
-Host: host name, kernel, uptime, load, memory and swap, temperatures
-(`/sys/class/hwmon`), and "reboot needed" when the running kernel's
-modules folder (`/usr/lib/modules/$(uname -r)`) is gone, i.e. a newer
-kernel was installed. Disks: each filesystem on a disk (ext4, btrfs, xfs,
+SSH logins (`GET /api/server/ssh`, action `ssh-logins`: sshd's latest
+2000 journal lines, read only): the latest 50 accepted and failed logins,
+newest first: who (and whether that user exists), from which address,
+how and when.
+
+Host: host name, kernel, uptime, load, memory and swap, and temperatures
+(`/sys/class/hwmon`). Disks: each filesystem on a disk (ext4, btrfs, xfs,
 vfat, ...; each device once), its size and free space; network and pseudo
 filesystems are left out (a network mount that is gone would hang the
 server). Red from 90 % used, amber from 80 %. Disk health: each disk's
@@ -703,19 +708,6 @@ minutes old), its VPN address and traffic, and a name you give it
 ports: the listening TCP and unconnected UDP sockets of
 `/proc/net/{tcp,udp}{,6}` (no root), each with what it is: nylm,
 WireGuard, the container that publishes it, or a well-known service.
-
-Updates: Check (password; `nylm-updates-check.service` runs
-`checkupdates` as user nylm, which syncs a copy of the package databases,
-never the system's own, so nothing is ever half-upgraded) lists each
-package with an update, read back from the journal. Update now
-(password; `nylm-update.service`, a root job) runs `pacman -Sy
-archlinux-keyring` and then `pacman -Su`, unattended (`--noconfirm`), on
-its own: closing the page or restarting nylm does not stop it, and it is
-never stopped halfway. Read the Arch news first: an update that needs
-steps by hand fails or needs them after. The page shows the last full
-upgrade (from `/var/log/pacman.log`), the update's log, and whether a
-reboot is needed. Reboot (password, action `reboot`) is refused while a
-job runs; the page comes back when the server is up again.
 
 Backups: by hand, one entry at a time: `nylm` (nylm's data) and each
 entry of `NYLM_BACKUP` (an app: its folders). Back up now (password;
@@ -819,9 +811,6 @@ journalctl -u nylm-music-scan -u nylm-music-write -u nylm-music-move -u nylm-qob
     -u nylm-dap-sync -u 'nylm-musicbrainz@*'
 sudo systemctl start nylm-disk-usage    # measure the folders (see the Storage tab)
 journalctl -u nylm-disk-usage
-sudo systemctl start nylm-updates-check # list the package updates
-sudo systemctl start nylm-update       # update every package (what Update now does)
-journalctl -u nylm-updates-check -u nylm-update
 sudo systemctl start nylm-backup@davis  # back up an entry (nylm: nylm's data)
 journalctl -u nylm-backup@davis
 ```
@@ -849,6 +838,6 @@ Build needs `gcc`, `make` and the system libraries `sqlite` (3.44+), `cjson`,
 `taglib` (2.0+),
 `libjpeg-turbo`, `libpng` and `zlib`, linked dynamically: `pacman -Syu` brings their
 fixes. `make` builds `nylm`, `nylm-qobuz` and `nylm-musicbrainz`. The server app's root
-actions also use `smartmontools`, `wireguard-tools`, `pacman-contrib`,
-`fakeroot`, `zstd`, and `rsync` for the copy to your PC (`install.sh`
-installs them).
+actions also use `smartmontools`, `wireguard-tools`, `zstd`, and `rsync` for
+the copy to your PC (`install.sh` installs them; it also removes the
+actions, jobs and units of nylm's that are no longer in `deploy/`).
