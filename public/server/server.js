@@ -875,6 +875,7 @@ const ACTION_TEXT = {
   qobuz: "Qobuz download",
   musicbrainz: "MusicBrainz lookup",
   "dap-sync": "DAP sync",
+  "navidrome-sync": "Navidrome sync",
   "dap-mount": "Mount the DAP",
   "dap-umount": "Unmount the DAP",
   "navidrome-login": "Navidrome login",

@@ -5,8 +5,9 @@
  *   #/upload       music files from this device into the library (its
  *                  Uploads folder), and the latest uploads
  *   #/qobuz        connect to Qobuz, download albums into the library
- *   #/navidrome    the Navidrome login; its starred albums and songs and
- *                  its playlists, each matched to nylm's tracks
+ *   #/navidrome    the Navidrome login; how its library compares with
+ *                  nylm's (as the last sync read it), what differs, and
+ *                  Scan in Navidrome (the sync); its scans
  *   #/dap          the USB drives plugged into the server (a DAP): mount
  *                  one, unmount it, name it; what goes on it (albums,
  *                  tracks, Navidrome playlists; starred ones first), sync
@@ -286,81 +287,103 @@ function navidromeScan(sc) {
     sc.finished || sc.started, sc.note);
 }
 
-/* A song Navidrome has: title, artist · album, and Open album when nylm
- * has it. */
-function navidromeSong(s) {
-  const facts = [s.artist, s.album].filter(Boolean).join(" · ");
-  return el("li", { class: "card stack" },
-    el("strong", {}, s.title || "No title"),
-    facts ? el("p", { class: "muted" }, facts) : null,
-    s.track != null ? el("div", { class: "actions" }, libraryAlbum(s.track))
-                    : el("p", { class: "differs-text" }, "Not found in nylm's library"));
-}
-
-/* How many of songs nylm has, when it does not have them all. */
-function missingSongs(songs) {
-  const missing = songs.filter((s) => s.track == null).length;
-  if (!missing) return null;
-  return el("p", { class: missing === songs.length ? "warn" : "muted" },
-            `${plural(missing, "song is", "songs are")} not in nylm's library. ` +
-            (missing === songs.length ? REAL_PATH_HINT : ""));
-}
-
-/* One playlist that shows its songs when opened. */
-function playlistGroup(p) {
-  const label = [el("strong", {}, p.name || "No name"),
-                 el("span", { class: "muted" },
-                    ` ${plural(p.songs ?? 0, "song", "songs")}` +
-                    (p.duration ? ` · ${showDuration(p.duration)}` : ""))];
-  return foldGroup(label, () => {
-    const body = el("div", { class: "stack" }, el("p", { class: "muted" }, "Loading…"));
-    api("GET", `/api/music/navidrome/playlist?id=${encodeURIComponent(p.id)}`)
-      .then((pl) => body.replaceChildren(...[
-        missingSongs(pl.songs),
-        pl.songs.length ? el("ul", { class: "list cols" }, pl.songs.map(navidromeSong))
-                        : el("p", { class: "empty" }, "This playlist is empty.")].filter(Boolean)))
-      .catch((err) => body.replaceChildren(el("p", { class: "differs-text" }, err.message)));
-    return body;
-  });
-}
-
-/* Starred albums and songs, and playlists; an error shows in their place. */
-async function navidromeLists() {
-  let starred, playlists;
-  try {
-    [starred, playlists] = await Promise.all([api("GET", "/api/music/navidrome/starred"),
-                                              api("GET", "/api/music/navidrome/playlists")]);
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 401) throw err;
-    return [el("p", { class: "differs-text" }, err.message)];
-  }
-  const count = (n) => el("span", { class: "count" }, n);
+/* The figures of the last sync: [label, value, small]. */
+function syncFigures(sy) {
   return [
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Starred albums ", count(starred.albums.length))),
-      starred.albums.length
-        ? steppedList("list cols", starred.albums, (a) => el("li", { class: "card stack" },
-            el("strong", {}, a.name || "No name"),
-            el("p", { class: "muted" }, [a.artist, a.year, a.songs != null ? plural(a.songs, "song", "songs") : null]
-                                          .filter((x) => x != null && x !== "").join(" · ")),
-            a.track != null ? el("div", { class: "actions" }, libraryAlbum(a.track))
-                            : el("p", { class: "differs-text" },
-                                 "No album in nylm's library has this name and album artist")))
-        : el("p", { class: "empty" }, "No starred albums.")),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Starred songs ", count(starred.songs.length))),
-      missingSongs(starred.songs),
-      starred.songs.length ? steppedList("list cols", starred.songs, navidromeSong)
-                           : el("p", { class: "empty" }, "No starred songs.")),
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Playlists ", count(playlists.playlists.length))),
-      playlists.playlists.length ? steppedList("fold-list", playlists.playlists, playlistGroup)
-                                 : el("p", { class: "empty" }, "No playlists.")),
+    ["In both", String(sy.both_have), `of ${plural(sy.tracks, "track", "tracks")} in nylm`],
+    ["Only in nylm", String(sy.only_nylm), sy.only_nylm ? "Navidrome does not have them" : "none"],
+    ["Only in Navidrome", String(sy.only_navidrome), sy.only_navidrome ? "nylm does not have them" : "none"],
+    ["Starred", `${sy.starred_albums} · ${sy.starred_songs}`, "albums · songs"],
+    ["Navidrome has", plural(sy.songs, "song", "songs"), plural(sy.albums, "album", "albums")],
+    ["Navidrome's last scan", sy.last_scan ? showTime(sy.last_scan) : "unknown", null],
   ];
+}
+
+function figureList(list) {
+  return el("dl", { class: "figures" }, list.map(([label, value, small]) =>
+    el("div", {}, el("dt", {}, label), el("dd", {}, value),
+       small ? el("dd", { class: "muted small" }, small) : null)));
+}
+
+/* One difference: what it is, where, and Open album for nylm's. */
+function differenceRow(d) {
+  return el("li", { class: "log-row" },
+    el("span", { class: "log-what" },
+      el("strong", {}, d.title || "No title"),
+      el("span", { class: "muted" }, [d.artist, d.album].filter(Boolean).join(" · "))),
+    el("p", { class: "note log-note" }, d.path ? relative(d.path) : "Not in the music folder"),
+    d.track != null ? el("div", { class: "log-action" }, libraryAlbum(d.track)) : null);
+}
+
+/* What differs, both ways, loaded when opened. */
+function differences(sy) {
+  const body = el("div", { class: "stack" }, loadingNote());
+  const side = (title, list, total, empty) => el("section", { class: "section" },
+    el("header", {}, el("h3", {}, title, " ", el("span", { class: "count" }, total))),
+    list.length ? el("ul", { class: "log" }, list.map(differenceRow)) : el("p", { class: "empty" }, empty),
+    total > list.length ? el("p", { class: "muted" }, `The first ${list.length} of ${total}.`) : null);
+  api("GET", "/api/music/navidrome/differences").then((d) => body.replaceChildren(...[
+    side("Only in nylm", d.only_nylm, sy.only_nylm, "Navidrome has every track nylm has."),
+    side("Only in Navidrome", d.only_navidrome, sy.only_navidrome, "nylm has every song Navidrome has."),
+    sy.only_navidrome && d.only_navidrome.every((x) => !x.path)
+      ? el("p", { class: "warn" }, REAL_PATH_HINT) : null,
+  ].filter(Boolean))).catch((err) => {
+    if (err instanceof ApiError && err.status === 401) handleError(err);
+    else body.replaceChildren(el("p", { class: "differs-text" }, err.message));
+  });
+  return body;
+}
+
+/* The sync: the figures, Scan in Navidrome, and what differs. busy: a
+ * service holds the library (o.busy). */
+function syncSection(nd, o) {
+  const sy = nd.sync;
+  const running = o.busy === "navidrome";
+  const scan = passwordForm("/api/music/navidrome/sync", {},
+    "Navidrome scans the music folder, then nylm reads what it has: every song and album, " +
+    "when each was added and whether it is starred. It runs every night too.",
+    "Scan in Navidrome", "Navidrome is scanning…");
+  const button = el("button", { class: "btn go", type: "button", disabled: Boolean(o.busy) || !nd.connected,
+                                onclick: () => scan.open() }, "Scan in Navidrome…");
+  const head = el("header", {}, el("h2", {}, "In sync?"),
+    el("div", { class: "actions" }, button));
+  const status = el("p", { class: running ? "loading" : "muted" },
+    running ? [el("span", { class: "spin", "aria-hidden": "true" }), "Navidrome is scanning, then nylm reads it…"]
+      : sy ? `Read ${showTime(sy.synced)}.`
+        : "Not read yet: Scan in Navidrome to compare.");
+  if (running) {
+    const poll = async () => {
+      if (!status.isConnected) return;
+      try {
+        const now = await api("GET", "/api/music");
+        if (!status.isConnected) return;
+        if (now.busy === "navidrome") setTimeout(poll, POLL_MS);
+        else {
+          setStatus("Navidrome sync finished");
+          refresh();
+        }
+      } catch (err) {
+        handleError(err);
+      }
+    };
+    setTimeout(poll, POLL_MS);
+  }
+  const content = [head, status, scan];
+  if (sy) {
+    const allGood = !sy.only_nylm && !sy.only_navidrome;
+    content.push(
+      el("p", { class: allGood ? "good" : "warn" },
+         allGood ? "Navidrome and nylm have the same files." : "Navidrome and nylm differ: see below."),
+      figureList(syncFigures(sy)),
+      allGood ? null : el("details", { class: "fold-section" },
+        el("summary", {}, "What differs"), differences(sy)));
+  }
+  return el("section", { class: "section" }, ...content);
 }
 
 async function navidromePage() {
   const [o, nd] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/navidrome")]);
+  musicRoot = o.root || "";
   if (!nd.configured) {
     return shell("navidrome", o, el("section", { class: "card stack" },
       el("h2", {}, "Navidrome"),
@@ -403,18 +426,18 @@ async function navidromePage() {
                 : nd.connected ? `Connected as ${nd.user}` +
                                  (nd.version ? ` (Navidrome ${nd.version}).` : ".")
                 : `Not connected as ${nd.user}.`),
-    nd.error ? el("p", { class: "differs-text" }, nd.error) : null,
-    el("p", { class: "muted" }, REAL_PATH_HINT));
+    nd.error ? el("p", { class: "differs-text" }, nd.error) : null);
   const scans = el("section", { class: "section" },
     el("header", {}, el("h2", {}, "Scans ", el("span", { class: "count" }, nd.scans.length))),
     el("p", { class: "muted" }, "Navidrome scans the library after a write and before and " +
                                 "after a move: it matches a moved file to the one it knew by " +
                                 "its tags, and keeps its plays, stars and playlists. With " +
-                                "Navidrome not answering, nothing is written or moved."),
+                                "Navidrome not answering, nothing is written or moved. It " +
+                                "scans for each sync too."),
     nd.scans.length ? el("ul", { class: "log" }, nd.scans.map(navidromeScan))
                     : el("p", { class: "empty" }, "No scans yet."));
   return shell("navidrome", o, state,
-    nd.connected ? await navidromeLists() : null,
+    nd.user ? syncSection(nd, o) : null,
     scans,
     nd.user ? el("details", { class: "fold-section" }, el("summary", {}, "Change the login"), login)
             : el("section", { class: "section" }, el("header", {}, el("h2", {}, "Login")), login));

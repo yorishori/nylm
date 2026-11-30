@@ -170,6 +170,9 @@
 .big-cover.none { color: var(--red); font-size: 0.85rem; border: 1px dashed var(--red); }
 .album-title { display: grid; gap: 0.4rem; min-width: 0; }
 .album-title h2 { font-size: 1.6rem; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+/* Starred in Navidrome: read only. */
+.star { color: var(--amber); font-weight: 400; }
+.grid .col-star { width: 1.5rem; text-align: center; padding-left: 0.5rem; padding-right: 0; }
 .album-title .by { font-size: 1.1rem; overflow-wrap: anywhere; }
 .album-title .actions { gap: 0.4rem; margin-top: 0.25rem; }
 .album-title .actions .btn { font-size: 0.8rem; padding: 0.2rem 0.6rem; color: var(--muted); }

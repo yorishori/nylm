@@ -541,15 +541,21 @@ static void test_containers(void)
     s[129] = '\0';
     CHECK(!sysinfo_container_valid(s));
 
-    CHECK(sysinfo_docker_time("1970-01-01T00:00:00Z") == 0);
-    CHECK(sysinfo_docker_time("2026-10-04T12:30:15.123456789Z") == 1791117015);
-    CHECK(sysinfo_docker_time("2024-02-29T00:00:00Z") == 1709164800);
-    CHECK(sysinfo_docker_time("0001-01-01T00:00:00Z") == -1); /* never */
-    CHECK(sysinfo_docker_time("2026-10-04T12:30:15+02:00") == -1);
-    CHECK(sysinfo_docker_time("2026-13-04T12:30:15Z") == -1);
-    CHECK(sysinfo_docker_time("2026-10-04 12:30:15Z") == -1);
-    CHECK(sysinfo_docker_time("") == -1);
-    CHECK(sysinfo_docker_time("2026-10-04T12:30:15.Zx") == -1);
+    CHECK(sysinfo_time("1970-01-01T00:00:00Z") == 0);
+    CHECK(sysinfo_time("2026-10-04T12:30:15.123456789Z") == 1791117015);
+    CHECK(sysinfo_time("2024-02-29T00:00:00Z") == 1709164800);
+    CHECK(sysinfo_time("0001-01-01T00:00:00Z") == -1); /* never */
+    CHECK(sysinfo_time("2026-10-04T12:30:15+02:00") == 1791117015 - 7200);
+    CHECK(sysinfo_time("2026-10-04T12:30:15.5-01:30") == 1791117015 + 5400);
+    CHECK(sysinfo_time("1970-01-01T00:30:00+01:00") == -1); /* before 1970 */
+    CHECK(sysinfo_time("2026-10-04T12:30:15+24:00") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15+02:60") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15+0200") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15+02:00x") == -1);
+    CHECK(sysinfo_time("2026-13-04T12:30:15Z") == -1);
+    CHECK(sysinfo_time("2026-10-04 12:30:15Z") == -1);
+    CHECK(sysinfo_time("") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15.Zx") == -1);
 
     CHECK(sysinfo_docker_size("0B") == 0);
     CHECK(sysinfo_docker_size("12.5MiB") == 12.5 * 1048576);

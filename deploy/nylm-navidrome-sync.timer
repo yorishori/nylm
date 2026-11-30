@@ -1,0 +1,13 @@
+[Unit]
+Description=nylm Navidrome sync, every night
+Documentation=file:///usr/local/share/nylm/README.md
+
+# Enabled by install.sh when NYLM_MUSIC and NYLM_NAVIDROME are set: after
+# the nightly music scan (03:10) has ended, so both read the same files.
+[Timer]
+OnCalendar=*-*-* 04:50
+Persistent=true
+Unit=nylm-navidrome-sync.service
+
+[Install]
+WantedBy=timers.target

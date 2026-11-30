@@ -76,11 +76,11 @@ int music_lock_shared(void);
 void music_unlock(int fd);
 
 /* The service running now: "scan", "write", "move", "qobuz" (placing
- * downloaded files), "busy" (just starting), or NULL if none (or on
- * error: *error set, logged). */
+ * downloaded files), "navidrome" (reading what Navidrome has), "busy"
+ * (just starting), or NULL if none (or on error: *error set, logged). */
 const char *music_busy(int *error);
 
-/* For a service (name: "scan", "write", "move", "qobuz"): takes the library lock
+/* For a service (name: as music_busy() says it): takes the library lock
  * once the library is set up and there. The fd (closing it releases the
  * lock), or -1 (logged). */
 int music_start_service(const char *name);

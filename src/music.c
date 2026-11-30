@@ -969,7 +969,7 @@ const char *music_busy(int *error)
     if (fd >= 0)
         close(fd);
     name[n > 0 ? n : 0] = '\0';
-    static const char *const services[] = { "scan", "write", "move", "qobuz" };
+    static const char *const services[] = { "scan", "write", "move", "qobuz", "navidrome" };
     for (size_t i = 0; i < sizeof services / sizeof services[0]; i++)
         if (strcmp(name, services[i]) == 0)
             return services[i];

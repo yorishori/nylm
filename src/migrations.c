@@ -572,6 +572,51 @@ const char *const music_migrations[] = {
      * scan, which a write renews: every track there before counts as seen
      * at the first scan, so none looks new after the update. */
     "UPDATE tracks SET added = (SELECT min(added) FROM tracks);",
+
+    /* 21: what Navidrome has, as `nylm navidrome-sync` last read it
+     * (src/navidrome.h): its songs (path: the file in the music folder, as
+     * in tracks; NULL when it is not in it) and albums, when each was added
+     * to Navidrome (created) and starred (NULL: not starred), unix times.
+     * navidrome_sync: when that was and Navidrome's last scan then. The
+     * sync's own scan is a navidrome_scans row: the table is made again to
+     * take the reason 'sync'. */
+    "CREATE TABLE navidrome_scans_new ("
+    "    id       INTEGER PRIMARY KEY,"
+    "    reason   TEXT    NOT NULL CHECK (reason IN ('before-write', 'after-write',"
+    "                     'before-move', 'after-move', 'after-qobuz', 'sync')),"
+    "    started  INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    finished INTEGER,"
+    "    state    TEXT    NOT NULL DEFAULT 'running'"
+    "                     CHECK (state IN ('running', 'done', 'failed')),"
+    "    note     TEXT    NOT NULL DEFAULT ''"
+    ") STRICT;"
+    "INSERT INTO navidrome_scans_new (id, reason, started, finished, state, note)"
+    "    SELECT id, reason, started, finished, state, note FROM navidrome_scans;"
+    "DROP TABLE navidrome_scans;"
+    "ALTER TABLE navidrome_scans_new RENAME TO navidrome_scans;"
+    "CREATE TABLE navidrome_songs ("
+    "    id       TEXT    PRIMARY KEY,"
+    "    path     TEXT,"
+    "    title    TEXT    NOT NULL,"
+    "    artist   TEXT    NOT NULL,"
+    "    album    TEXT    NOT NULL,"
+    "    album_id TEXT    NOT NULL,"
+    "    created  INTEGER,"
+    "    starred  INTEGER"
+    ") STRICT, WITHOUT ROWID;"
+    "CREATE INDEX navidrome_songs_by_path ON navidrome_songs (path);"
+    "CREATE TABLE navidrome_albums ("
+    "    id      TEXT    PRIMARY KEY,"
+    "    name    TEXT    NOT NULL,"
+    "    artist  TEXT    NOT NULL,"
+    "    created INTEGER,"
+    "    starred INTEGER"
+    ") STRICT, WITHOUT ROWID;"
+    "CREATE TABLE navidrome_sync ("
+    "    id        INTEGER PRIMARY KEY CHECK (id = 1),"
+    "    synced    INTEGER NOT NULL,"
+    "    last_scan INTEGER"
+    ") STRICT;",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

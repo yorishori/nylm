@@ -757,7 +757,7 @@ function steppedList(cls, items, render) {
 }
 
 /* What each of Navidrome's scans (or checks) is for: Library and Music. */
-const NAVIDROME_REASON = { "before-write": "before the write", "after-write": "after the write",
+const NAVIDROME_REASON = { sync: "to sync", "before-write": "before the write", "after-write": "after the write",
                            "before-move": "before the move", "after-move": "after the move",
                            "after-qobuz": "after the Qobuz downloads" };
 

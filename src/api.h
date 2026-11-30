@@ -80,7 +80,8 @@ void music_navidrome(struct request *req, struct response *res);
 void music_navidrome_login(struct request *req, struct response *res);
 void music_navidrome_starred(struct request *req, struct response *res);
 void music_navidrome_playlists(struct request *req, struct response *res);
-void music_navidrome_playlist(struct request *req, struct response *res);
+void music_navidrome_differences(struct request *req, struct response *res);
+void music_navidrome_sync(struct request *req, struct response *res);
 
 /* api_dap.c */
 void music_dap(struct request *req, struct response *res);

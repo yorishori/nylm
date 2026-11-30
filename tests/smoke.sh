@@ -844,7 +844,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/fix/strays" "GET /api/music/musicbrainz" \
              "POST /api/music/musicbrainz/start" "GET /api/music/navidrome" \
              "POST /api/music/navidrome/login" "GET /api/music/navidrome/starred" \
-             "GET /api/music/navidrome/playlists" "GET /api/music/navidrome/playlist?id=x" \
+             "GET /api/music/navidrome/playlists" "GET /api/music/navidrome/differences" \
+             "POST /api/music/navidrome/sync" \
              "GET /api/music/dap" "POST /api/music/dap/mount" "POST /api/music/dap/unmount" \
              "POST /api/music/dap/name" "POST /api/music/dap/auto" \
              "GET /api/music/dap/items?uuid=0A1B-C2D3" \
@@ -2066,14 +2067,17 @@ sqlite3 "$MDB" "DELETE FROM uploads"
 # Not set up: the page says so, the rest answers 503.
 NL=/api/music/navidrome/login
 expect 200 "navidrome, not set up" -b "$JAR" "$B/api/music/navidrome"
-expect_body '{"configured":false,"url":null,"music":null,"user":null,"connected":false,"version":null,"error":"","scans":[]}' "navidrome off"
+expect_body '{"configured":false,"url":null,"music":null,"user":null,"connected":false,"version":null,"error":"","sync":null,"scans":[]}' "navidrome off"
 expect 200 "overview, navidrome not set up" -b "$JAR" "$B/api/music"
 expect_body '"navidrome":false,"navidrome_scan":null}' "overview: no Navidrome"
 post "navidrome login, not set up" 503 $NL "{$PW,\"user\":\"admin\",\"navidrome_password\":\"x\"}"
 expect_body "set NYLM_NAVIDROME in /etc/nylm.conf" "not set up message"
-for route in starred playlists "playlist?id=x"; do
+for route in starred playlists differences; do
     expect 503 "navidrome $route, not set up" -b "$JAR" "$B/api/music/navidrome/$route"
 done
+post "navidrome sync, not set up" 503 /api/music/navidrome/sync "{$PW}"
+service 0 "navidrome-sync, not set up" navidrome-sync
+logged "Navidrome is not set up (NYLM_NAVIDROME): nothing to do" "sync without Navidrome"
 # Its settings are checked at start, by every command.
 for bad in http://10.0.0.1:4533 https://127.0.0.1:4533 http://localhost:4533 \
            "http://127.0.0.1:4533/a/../b" "http://127.0.0.1:4533/?x=1"; do
@@ -2126,8 +2130,11 @@ stop
 export NYLM_NAVIDROME="http://127.0.0.1:$NDPORT/" NYLM_NAVIDROME_MUSIC=/music
 start "http://127.0.0.1:$PORT/"
 expect 200 "navidrome, no login" -b "$JAR" "$B/api/music/navidrome"
-expect_body "{\"configured\":true,\"url\":\"http://127.0.0.1:$NDPORT\",\"music\":\"/music\",\"user\":null,\"connected\":false,\"version\":null,\"error\":\"\",\"scans\":[]}" "navidrome set up, no login"
-for route in starred playlists "playlist?id=x"; do
+expect_body "{\"configured\":true,\"url\":\"http://127.0.0.1:$NDPORT\",\"music\":\"/music\",\"user\":null,\"connected\":false,\"version\":null,\"error\":\"\",\"sync\":null,\"scans\":[]}" "navidrome set up, no login"
+post "navidrome sync, no login" 409 /api/music/navidrome/sync "{$PW}"
+expect_body "nylm has no Navidrome login yet" "sync: no login message"
+expect 200 "differences, never synced" -b "$JAR" "$B/api/music/navidrome/differences"
+for route in starred playlists; do
     expect 409 "navidrome $route, no login" -b "$JAR" "$B/api/music/navidrome/$route"
     expect_body "nylm has no Navidrome login yet" "$route: no login message"
 done
@@ -2213,21 +2220,8 @@ if [ "$(grep -o '"id":"s[0-9]*"' "$TMP/body" | wc -l)" = 3000 ]; then PASSED=$((
 cp "$TMP/starred.json" "$ND/getStarred2.json"
 expect 200 "playlists"         -b "$JAR" "$B/api/music/navidrome/playlists"
 expect_body '{"playlists":[{"id":"pl-1","name":"Road","songs":2,"duration":400,"owner":"admin"},{"id":"pl-2","name":"Empty","songs":0,"duration":0,"owner":"admin"}]}' "playlists"
-expect 200 "playlist"          -b "$JAR" "$B/api/music/navidrome/playlist?id=pl-1"
-expect_body "{\"id\":\"pl-1\",\"name\":\"Road\",\"songs\":[{\"id\":\"so-2\",\"title\":\"Two\",\"artist\":null,\"album\":null,\"duration\":null,\"track\":$NT2},{\"id\":\"so-9\",\"title\":\"Nine\",\"artist\":null,\"album\":null,\"duration\":null,\"track\":null}]}" "a playlist's songs"
-if grep -q '^getPlaylist .*&f=json&id=pl-1$' "$ND/requests.log"; then PASSED=$((PASSED + 1)); else
-    FAILED=$((FAILED + 1)); echo "FAIL: the playlist's id was not sent"; fi
-expect 400 "playlist no id"    -b "$JAR" "$B/api/music/navidrome/playlist"
-expect_body "query parameter 'id' must be a Navidrome playlist id" "id message"
-expect 400 "playlist id empty" -b "$JAR" "$B/api/music/navidrome/playlist?id="
-expect 400 "playlist id &"     -b "$JAR" "$B/api/music/navidrome/playlist?id=a%26u%3Dx"
-expect 400 "playlist id /"     -b "$JAR" "$B/api/music/navidrome/playlist?id=a/b"
-expect 400 "playlist id 65"    -b "$JAR" "$B/api/music/navidrome/playlist?id=$(printf '%065d' 0)"
-expect 200 "playlist id 64"    -b "$JAR" "$B/api/music/navidrome/playlist?id=$(printf '%064d' 0)"
-# Navidrome refuses (a playlist it does not have), or does not answer.
-printf '{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"playlist not found"}}}' > "$ND/getPlaylist.json"
-expect 502 "playlist navidrome refuses" -b "$JAR" "$B/api/music/navidrome/playlist?id=pl-3"
-expect_body "Navidrome says: playlist not found (code 70)" "refusal passed on"
+expect 404 "one playlist: no route" -b "$JAR" "$B/api/music/navidrome/playlist?id=pl-1"
+# Navidrome refuses, or does not answer.
 printf 'not json' > "$ND/getPlaylists.json"
 expect 502 "playlists not json" -b "$JAR" "$B/api/music/navidrome/playlists"
 expect_body "Navidrome's answer is not one nylm can read" "garbage answer"
@@ -2340,7 +2334,69 @@ nd_answers false@T6
 expect 200 "navidrome, its scans" -b "$JAR" "$B/api/music/navidrome"
 expect_body '"scans":[{"id":' "the scans are listed"
 expect_body '"reason":"before-move","started":' "newest first"
+
+# The sync (nylm navidrome-sync): Navidrome scans, then nylm reads every
+# song (search3, 500 a call) and album (getAlbumList2) into its cache.
+NS1=$(sqlite3 "$MDB" "SELECT substr(path, length('$M') + 2) FROM tracks WHERE id = $NT1")
+NS2=$(sqlite3 "$MDB" "SELECT substr(path, length('$M') + 2) FROM tracks WHERE id = $NT2")
+NTRACKS=$(sqlite3 "$MDB" "SELECT count(*) FROM tracks")
+nd_answers false@2026-11-01T10:00:00Z true false@2026-11-30T10:00:00Z
+awk -v ok="$NDOK" -v p1="$NS1" -v p2="$NS2" 'BEGIN {
+    printf "{\"subsonic-response\":{%s,\"searchResult3\":{\"song\":[", ok
+    printf "{\"id\":\"so-1\",\"title\":\"Song One\",\"artist\":\"A\",\"album\":\"B\",\"albumId\":\"al-1\",\"path\":\"/music/%s\",\"created\":\"2026-11-02T08:00:00.5Z\",\"starred\":\"2026-11-03T08:00:00+01:00\"},", p1
+    printf "{\"id\":\"so-2\",\"title\":\"Two\",\"albumId\":\"al-1\",\"path\":\"%s\",\"created\":\"2026-11-04T08:00:00Z\"},", p2
+    printf "{\"id\":\"so-3\",\"title\":\"Outside\",\"path\":\"/other/x.mp3\",\"created\":\"never\"},"
+    printf "{\"id\":\"a/b\",\"title\":\"Bad id\"}"
+    for (i = 1; i <= 496; i++) printf ",{\"id\":\"f%d\",\"title\":\"F %d\",\"path\":\"/music/zz/%03d.flac\"}", i, i, i
+    printf "]}}}"
+}' > "$ND/search3.1.json"
+printf '{"subsonic-response":{%s,"searchResult3":{"song":[{"id":"f497","title":"Last","path":"/music/zz/497.flac"}]}}}' "$NDOK" > "$ND/search3.json"
+printf '{"subsonic-response":{%s,"albumList2":{"album":[{"id":"al-1","name":"B","artist":"A","created":"2026-11-02T08:00:00Z","starred":"2026-11-05T00:00:00Z"},{"id":"al-2","name":"C","artist":"D"}]}}}' "$NDOK" > "$ND/getAlbumList2.json"
+service 0 "navidrome-sync" navidrome-sync
+logged "navidrome-sync: 500 songs, 2 albums" "the sync says what it read"
+expect_calls "getScanStatus startScan getScanStatus getScanStatus getScanStatus search3 search3 getAlbumList2 " "sync: scan, then read page by page"
+if grep -q '^search3 .*&query=&artistCount=0&albumCount=0&songCount=500&songOffset=500$' "$ND/requests.log"
+then PASSED=$((PASSED + 1)); else FAILED=$((FAILED + 1)); echo "FAIL: the second page was not asked for"; fi
+query "sync|done|" "the sync's scan" "SELECT reason, state, note FROM navidrome_scans ORDER BY id DESC LIMIT 1"
+query "500" "every song with an id is kept" "SELECT count(*) FROM navidrome_songs"
+query "$M/$NS1|1793606400|1793689200" "a song: its path, added, starred (+01:00)" \
+    "SELECT path, created, starred FROM navidrome_songs WHERE id = 'so-1'"
+query "$M/$NS2||0" "a relative path; not starred" \
+    "SELECT path, starred, created IS NULL FROM navidrome_songs WHERE id = 'so-2'"
+query "|1" "outside the music folder: no path; no time" \
+    "SELECT path, created IS NULL FROM navidrome_songs WHERE id = 'so-3'"
+query "1796032800" "Navidrome's last scan" "SELECT last_scan FROM navidrome_sync"
+expect 200 "navidrome, the sync" -b "$JAR" "$B/api/music/navidrome"
+expect_body "\"songs\":500,\"albums\":2,\"starred_songs\":1,\"starred_albums\":1,\"tracks\":$NTRACKS,\"both_have\":2,\"only_navidrome\":498,\"only_nylm\":$((NTRACKS - 2))}" "the sync in figures"
+expect 200 "differences"         -b "$JAR" "$B/api/music/navidrome/differences"
+if [ "$(grep -o '"id":"f[0-9]*"' "$TMP/body" | wc -l)" = 200 ]; then PASSED=$((PASSED + 1)); else
+    FAILED=$((FAILED + 1)); echo "FAIL: differences: not the first 200 of Navidrome's"; fi
+expect_body '"only_nylm":[{"track":' "differences: nylm's tracks"
+expect_body '"id":"f1","path":"'"$M"'/zz/001.flac","title":"F 1","artist":"","album":""}' "differences: Navidrome's songs, by path"
+expect 405 "differences is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/navidrome/differences"
+expect 200 "album: starred, added to Navidrome" -b "$JAR" "$B/api/music/albums?track=$NT1"
+expect_body '"nd_added":1793779200,"starred":true,' "the album's star and date"
+expect 200 "album page: a starred track" -b "$JAR" "$B/api/music/album?track=$NT1"
+expect_body "\"id\":$NT1,\"path\":\"$M/$NS1\"," "the track"
+expect_body '"starred":1793689200,' "the track's star"
+# Navidrome down: the sync fails and the cache stays as it was.
 kill "$NDPID"; wait "$NDPID" 2>/dev/null
+service 1 "navidrome-sync, navidrome down" navidrome-sync
+logged "navidrome-sync: songs: Navidrome does not answer at" "why the sync failed"
+query "500" "a failed sync keeps the last one" "SELECT count(*) FROM navidrome_songs"
+# Starting it from the page: the password; the root action is not here (500).
+NSY=/api/music/navidrome/sync
+post "sync no password"        400 $NSY '{}'
+post "sync wrong password"     403 $NSY '{"password":"nope"}'
+expect 415 "sync needs json"   -b "$JAR" -d '{"password":"x"}' "$B$NSY"
+flock "$LOCK" sleep 2 &
+LOCKER=$!
+sleep 0.3
+post "sync while busy"         409 $NSY "{$PW}"
+wait "$LOCKER"
+post "sync, no action here"    500 $NSY "{$PW}"
+query 'navidrome-sync|{}|failed: the action did not start the service' "the sync start is recorded" \
+    "SELECT action, detail, result FROM audit ORDER BY id DESC LIMIT 1"
 expect 502 "starred, navidrome down" -b "$JAR" "$B/api/music/navidrome/starred"
 expect_body "Navidrome does not answer at" "down message"
 expect 200 "navidrome, down"   -b "$JAR" "$B/api/music/navidrome"
@@ -2874,7 +2930,8 @@ for bad in nylm.service docker.service nylm-qobuz nylm-musicbrainz@other.service
 done
 for good in nylm-music-scan.service nylm-music-write.service nylm-music-move.service \
             nylm-dap-sync.service nylm-qobuz.service nylm-musicbrainz@ids.service \
-            nylm-musicbrainz@genres.service nylm-disk-usage.service nylm-backup@nylm.service \
+            nylm-musicbrainz@genres.service nylm-navidrome-sync.service \
+            nylm-disk-usage.service nylm-backup@nylm.service \
             nylm-backup@davis.service nylm-backup@immich.service; do
     rm -f "$TMP/started"
     if sh "$TMP/job-start" "$good" >"$TMP/lib.out" 2>&1 &&

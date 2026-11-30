@@ -101,7 +101,7 @@ int navidrome_login(const char **user);
  * Each call records itself in music_db (navidrome_scans: reason, state,
  * note) and must run under the library lock, so that one runs at a time.
  * reason: "before-write", "after-write", "before-move", "after-move",
- * "after-qobuz". Without NYLM_NAVIDROME each does nothing and returns 0.
+ * "after-qobuz", "sync". Without NYLM_NAVIDROME each does nothing and returns 0.
  */
 
 /* Checks that Navidrome answers with the kept login (a ping). 0, or -1
@@ -117,6 +117,16 @@ int navidrome_ready(const char *reason);
  * (recorded with why, logged).
  */
 int navidrome_scan(const char *reason);
+
+/*
+ * `nylm navidrome-sync` (src/navidrome_sync.c), under the library lock:
+ * has Navidrome scan the library (reason "sync"), then replaces what
+ * music_db knows of Navidrome (navidrome_songs, navidrome_albums,
+ * navidrome_sync) with every song and album it has now. Without
+ * NYLM_NAVIDROME it does nothing. 0, or 1 (exit code) if the scan or the
+ * reading failed.
+ */
+int navidrome_sync(void);
 
 #define NAVIDROME_SCAN_LIMIT 3600
 #define NAVIDROME_SCAN_START 60

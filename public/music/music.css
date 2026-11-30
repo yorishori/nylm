@@ -8,6 +8,19 @@
 
 .differs-text { color: var(--red); }
 .note { overflow-wrap: anywhere; color: var(--muted); }
+.good { color: var(--green); }
+
+/* Navidrome's sync in figures: a label, a big value, a small line. */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 1.1rem 1.5rem;
+  margin: 0;
+}
+.figures > div { display: grid; gap: 0.15rem; align-content: start; }
+.figures dt { color: var(--muted); font-size: 0.85rem; }
+.figures dd { margin: 0; font-size: 1.35rem; font-weight: 650; }
+.figures dd.small { font-size: 0.85rem; font-weight: 400; }
 
 /* The DAP's recipes: one a row, its number and button at the end. */
 .recipes { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }

@@ -284,6 +284,7 @@ function busyText(o) {
   if (o.busy === "write") return "Writing changes to the files…";
   if (o.busy === "move") return "Moving files…";
   if (o.busy === "qobuz") return "Saving downloaded files…";
+  if (o.busy === "navidrome") return "Reading what Navidrome has…";
   return o.busy ? "Starting…" : "";
 }
 
@@ -825,7 +826,7 @@ async function albumsPage() {
     const test = FINDER_FILTERS.find(([key]) => key === finder.only)[2];
     const shown = rows.filter((r) => test(r.a, r.issues) && (!q || r.text.includes(q)));
     const by = finder.order;
-    shown.sort((x, y) => (by === "newest" ? (y.a.added || 0) - (x.a.added || 0)
+    shown.sort((x, y) => (by === "newest" ? addedAt(y.a) - addedAt(x.a)
                          : by === "year" ? String(x.a.date ?? "9999").localeCompare(String(y.a.date ?? "9999"))
                          : 0) ||
                          String(x.a.albumartist ?? "").localeCompare(String(y.a.albumartist ?? "")) ||
@@ -898,6 +899,18 @@ function issueChips(list) {
     list.map((i) => el("li", { class: `chip ${i.tone}` }, i.text)));
 }
 
+/* When an album came: when Navidrome added it if it has it (as of the
+ * last sync), else when nylm first saw it. */
+function addedAt(a) {
+  return a.nd_added || a.added || 0;
+}
+
+/* A read-only star: starred in Navidrome. */
+function star() {
+  return el("span", { class: "star", title: "Starred in Navidrome", role: "img",
+                      "aria-label": "starred in Navidrome" }, "★");
+}
+
 /* The first time any album was seen: the library's first scan. Albums seen
  * then are not new, however recent it was. */
 let firstSeen = 0;
@@ -912,7 +925,7 @@ function inboxItem(a, issues) {
       a.cover ? thumbImage(a.cover, "", "thumb")
               : el("span", { class: "thumb no-art", "aria-hidden": "true" }, "no cover"),
       el("span", { class: "inbox-text" },
-        el("strong", {}, a.album ?? "No album name"),
+        el("strong", {}, a.album ?? "No album name", a.starred ? [" ", star()] : null),
         el("span", { class: "muted" },
            `${a.albumartist ?? "No album artist"}${a.date ? ` · ${a.date}` : ""} · ` +
            plural(a.tracks, "track", "tracks")),
@@ -996,7 +1009,7 @@ async function inboxPage() {
   const byName = new Map(albums.map((a) => [JSON.stringify([a.album, a.albumartist]), a]));
   firstSeen = albums.reduce((min, a) => Math.min(min, a.added || Infinity), Infinity);
   const rows = albums.map((a) => ({ a, issues: albumIssues(a) }));
-  const newest = (x, y) => (y.a.added || 0) - (x.a.added || 0) ||
+  const newest = (x, y) => addedAt(y.a) - addedAt(x.a) ||
                            String(x.a.albumartist).localeCompare(String(y.a.albumartist));
   const unsaved = rows.filter((r) => r.a.changed.length).sort(newest);
   const rest = rows.filter((r) => !r.a.changed.length);
@@ -1381,14 +1394,18 @@ function trackList(tracks, readOnly, saveEdits) {
   const differ = ALBUM_COLUMNS.filter((f) =>
     new Set(tracks.map((t) => JSON.stringify(planned(t, f) ?? null))).size > 1);
   const columns = ["discnumber", "tracknumber", "title", "artist", ...differ];
+  const stars = tracks.some((t) => t.starred);
   return el("section", { class: "track-list" },
     el("h3", {}, "Tracks ", el("span", { class: "count" }, tracks.length)),
     el("div", { class: "grid-wrap" },
       el("table", { class: "grid tracks" },
         el("thead", {}, el("tr", {},
+          stars ? el("th", { scope: "col", class: "col-star" },
+                     el("span", { class: "visually-hidden" }, "Starred")) : null,
           columns.map((f) => el("th", { scope: "col", class: `col-${f}` }, FIELDS[f].label)))),
         el("tbody", {}, tracks.map((t) =>
           el("tr", { class: Object.keys(t.pending).length ? "pending" : "" },
+            stars ? el("td", { class: "col-star" }, t.starred ? star() : null) : null,
             columns.map((f) => trackCell(tracks, t, f, readOnly, common, saveEdits))))))));
 }
 
@@ -1576,11 +1593,12 @@ async function albumPage(id) {
     el("header", { class: "album-top" },
       bigCover(row),
       el("div", { class: "album-title" },
-        el("h2", {}, name ?? "No album name"),
+        el("h2", {}, name ?? "No album name", row.starred ? [" ", star()] : null),
         el("p", { class: "by" }, artist ?? "No album artist"),
         el("p", { class: "muted" },
            [planned(tracks[0], "date"), plural(tracks.length, "track", "tracks"),
-            row.added ? `first seen ${showTime(row.added)}` : null].filter(Boolean).join(" · ")),
+            row.nd_added ? `in Navidrome since ${showTime(row.nd_added)}`
+              : row.added ? `first seen ${showTime(row.added)}` : null].filter(Boolean).join(" · ")),
         issues.length ? issueChips(issues)
                       : el("ul", { class: "chips" }, el("li", { class: "chip ok" }, "Complete")),
         searchButtons(artist, name))),

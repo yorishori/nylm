@@ -1,9 +1,11 @@
 /*
- * Navidrome in the music app (src/navidrome.h): its login, and what it
- * keeps that nylm can use, each song matched to the track in nylm's cache
- * (track: its id, or null when nylm does not have it): starred albums and
- * songs, playlists and their songs. Navidrome answers on this machine in
- * a few milliseconds; each call has a 10 s timeout.
+ * Navidrome in the music app (src/navidrome.h): its login; how its
+ * library compares with nylm's, from what `nylm navidrome-sync` last read
+ * (navidrome_songs, matched to tracks by path); and, live, its starred
+ * albums and songs and its playlists, for the DAP (each song matched to the
+ * track in nylm's cache: track, its id, or null when nylm does not have
+ * it). Navidrome answers on this machine in a few milliseconds; each call
+ * has a 10 s timeout.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -19,6 +21,7 @@
 #include "tags.h"
 
 #define MAX_ROWS 20000 /* albums, songs or playlists in one answer */
+#define MAX_DIFFERENCES 200 /* of each side listed */
 
 /* Replies 503 and returns 0 unless Navidrome is set up. */
 static int ready(struct response *res)
@@ -127,11 +130,43 @@ static int add_songs(cJSON *list, const cJSON *songs)
 }
 
 /*
+ * The last sync as an object: synced and last_scan (unix times), songs and
+ * albums Navidrome has, how many of each are starred, tracks (nylm's),
+ * both (songs nylm has too, by path), only_navidrome and only_nylm. Null
+ * before the first sync; NULL on error (logged).
+ */
+static cJSON *sync_stats(void)
+{
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT y.synced, y.last_scan,"
+        " (SELECT count(*) FROM navidrome_songs) AS songs,"
+        " (SELECT count(*) FROM navidrome_albums) AS albums,"
+        " (SELECT count(*) FROM navidrome_songs WHERE starred IS NOT NULL) AS starred_songs,"
+        " (SELECT count(*) FROM navidrome_albums WHERE starred IS NOT NULL) AS starred_albums,"
+        " (SELECT count(*) FROM tracks) AS tracks,"
+        " (SELECT count(*) FROM tracks t WHERE EXISTS"
+        "  (SELECT 1 FROM navidrome_songs s WHERE s.path = t.path)) AS both_have,"
+        " (SELECT count(*) FROM navidrome_songs s WHERE s.path IS NULL OR NOT EXISTS"
+        "  (SELECT 1 FROM tracks t WHERE t.path = s.path)) AS only_navidrome,"
+        " (SELECT count(*) FROM tracks t WHERE NOT EXISTS"
+        "  (SELECT 1 FROM navidrome_songs s WHERE s.path = t.path)) AS only_nylm"
+        " FROM navidrome_sync y WHERE y.id = 1");
+    int rc = st != NULL ? sqlite3_step(st) : SQLITE_ERROR;
+    cJSON *out = rc == SQLITE_ROW ? json_row(st, 10)
+                 : rc == SQLITE_DONE ? cJSON_CreateNull() : NULL;
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE)
+        db_log_error(music_db, "navidrome sync stats");
+    sqlite3_finalize(st);
+    return out;
+}
+
+/*
  * GET /api/music/navidrome: whether Navidrome is set up (its address and
  * music folder), the login's user name (null: none), whether Navidrome
- * answers with it (connected; version; error says why not), and the latest
- * 20 scans and refused checks around nylm's writes and moves (scans: id,
- * reason, started, finished, state, note).
+ * answers with it (connected; version; error says why not), the last sync
+ * (sync_stats()), and the latest 20 scans and refused checks around
+ * nylm's writes and moves and its syncs (scans: id, reason, started,
+ * finished, state, note).
  */
 void music_navidrome(struct request *req, struct response *res)
 {
@@ -152,7 +187,8 @@ void music_navidrome(struct request *req, struct response *res)
                       : cJSON_AddNullToObject(obj, "user")) == NULL ||
         cJSON_AddBoolToObject(obj, "connected", r != NULL) == NULL ||
         add_text(obj, "version", r, "serverVersion") == NULL ||
-        cJSON_AddStringToObject(obj, "error", err) == NULL) {
+        cJSON_AddStringToObject(obj, "error", err) == NULL ||
+        !cJSON_AddItemToObject(obj, "sync", sync_stats())) {
         json_error(res, 500, "internal error");
         return;
     }
@@ -323,32 +359,50 @@ void music_navidrome_playlists(struct request *req, struct response *res)
     json_reply(res, 200, obj);
 }
 
-/* GET /api/music/navidrome/playlist?id=ID: one playlist: id, name and its
- * songs (at most 20000), as in add_songs(). */
-void music_navidrome_playlist(struct request *req, struct response *res)
+/* Adds the rows of sql (at most MAX_DIFFERENCES, ncols columns each) to
+ * out as an array named key. 0, or -1 (logged). */
+static int add_rows(cJSON *out, const char *key, const char *sql, int ncols)
 {
-    const char *id = NULL;
-    if (http_query(req, "id", &id) != 0 || !navidrome_id_valid(id)) {
-        json_error(res, 400, "query parameter 'id' must be a Navidrome playlist id "
-                             "(1 to 64 of A-Z a-z 0-9 - _)");
-        return;
+    cJSON *list = cJSON_AddArrayToObject(out, key);
+    sqlite3_stmt *st = list != NULL ? db_prepare(music_db, sql) : NULL;
+    int rc = st != NULL && sqlite3_bind_int(st, 1, MAX_DIFFERENCES) == SQLITE_OK ? SQLITE_ROW
+                                                                                 : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        cJSON *row = json_row(st, ncols);
+        if (row == NULL || !cJSON_AddItemToArray(list, row))
+            rc = SQLITE_NOMEM;
     }
-    if (!ready(res) || !has_login(res))
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "navidrome differences");
+    sqlite3_finalize(st);
+    return rc == SQLITE_DONE ? 0 : -1;
+}
+
+/*
+ * GET /api/music/navidrome/differences: from the last sync, the first
+ * MAX_DIFFERENCES tracks nylm has and Navidrome does not (only_nylm:
+ * track, path, title, artist, album) and songs Navidrome has and nylm does
+ * not (only_navidrome: id, path, title, artist, album; path null when
+ * Navidrome's is not in the music folder), by path.
+ */
+void music_navidrome_differences(struct request *req, struct response *res)
+{
+    (void)req;
+    if (!ready(res))
         return;
-    char extra[NAVIDROME_MAX_ID + 8];
-    snprintf(extra, sizeof extra, "&id=%s", id);
-    cJSON *r = call(res, "getPlaylist", extra);
-    if (r == NULL)
-        return;
-    const cJSON *p = cJSON_GetObjectItemCaseSensitive(r, "playlist");
-    cJSON *obj = cJSON_CreateObject();
-    cJSON *songs = obj != NULL && add_text(obj, "id", p, "id") != NULL &&
-                           add_text(obj, "name", p, "name") != NULL
-                       ? cJSON_AddArrayToObject(obj, "songs")
-                       : NULL;
-    if (songs == NULL || add_songs(songs, cJSON_GetObjectItemCaseSensitive(p, "entry")) != 0) {
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL ||
+        add_rows(out, "only_nylm",
+                 "SELECT t.id AS track, t.path, t.title, t.artist, t.album FROM tracks t"
+                 " WHERE NOT EXISTS (SELECT 1 FROM navidrome_songs s WHERE s.path = t.path)"
+                 " ORDER BY t.path LIMIT ?", 5) != 0 ||
+        add_rows(out, "only_navidrome",
+                 "SELECT s.id, s.path, s.title, s.artist, s.album FROM navidrome_songs s"
+                 " WHERE s.path IS NULL OR NOT EXISTS"
+                 " (SELECT 1 FROM tracks t WHERE t.path = s.path)"
+                 " ORDER BY s.path IS NULL, s.path, s.artist, s.album, s.title LIMIT ?", 5) != 0) {
         json_error(res, 500, "internal error");
         return;
     }
-    json_reply(res, 200, obj);
+    json_reply(res, 200, out);
 }

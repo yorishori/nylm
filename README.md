@@ -62,6 +62,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/musicbrainz*.c` | `nylm-musicbrainz`, album ids and genres from MusicBrainz |
 | `src/https.c`     | HTTP client: HTTPS (libssl) for the two services above, plain HTTP to Navidrome |
 | `src/navidrome.c` | Navidrome's Subsonic API: login, calls, song paths       |
+| `src/navidrome_sync.c` | `nylm navidrome-sync`: Navidrome's songs and albums into the cache |
 | `src/dap.c`       | DAPs: the USB drives with FAT or exFAT, from /sys and udev |
 | `src/dapsync.c`   | `nylm dap-sync`: the selection copied to the DAP; `nylm dap-plug` |
 | `src/tags.c`      | music file tags through TagLib: read, write, verify      |
@@ -296,7 +297,7 @@ suggestions (below) with Accept and Dismiss, then the albums with
 unsaved changes, those that break the minimum (a required tag missing or
 invalid, the date or compilation differing between tracks, a track
 without a cover, covers that differ, several artists without being a
-compilation), newest first (`added`), then those without a genre
+compilation), newest first (Navidrome's `nd_added`, else `added`), then those without a genre
 (encouraged, not required); each opens its album. The album page: the
 cover, the names and what is wrong; Save to files (that album's changes
 only) and Discard; the album's tags, set for every track at once, genres
@@ -543,11 +544,25 @@ keeps it (`POST /api/music/navidrome/login`, nylm's password again,
 audited) once Navidrome accepts it, in `music.db` (`navidrome_account`),
 as the token login needs the password itself; it never goes to the
 browser, the log or Navidrome (each call sends MD5(password + a new
-salt)). The tab lists Navidrome's starred albums and songs and its
-playlists (`GET /api/music/navidrome/starred`, `.../playlists`,
-`.../playlist?id=`), each matched to nylm's library: a song by its path
-(turn on Report Real Path for the player `nylm` in Navidrome: Settings,
-Players), an album by its name and album artist.
+salt)). A song is matched to nylm's library by its path (turn on Report
+Real Path for the player `nylm` in Navidrome: Settings, Players).
+
+The sync (`nylm navidrome-sync`, `nylm-navidrome-sync.service`, every
+night at 04:50 by `nylm-navidrome-sync.timer`, which `install.sh`
+enables with both `NYLM_MUSIC` and `NYLM_NAVIDROME`, or Scan in
+Navidrome on the tab: `POST /api/music/navidrome/sync`, nylm's password
+again, audited) holds the library lock, has Navidrome scan, then reads
+every song (`search3`, 500 a call) and album (`getAlbumList2`) into
+`music.db` (`navidrome_songs`, `navidrome_albums`, `navidrome_sync`),
+with when each was added and starred. The tab shows from it how the two
+compare (`GET /api/music/navidrome`: in both, only in nylm, only in
+Navidrome, starred, Navidrome's last scan) and what differs (`GET
+/api/music/navidrome/differences`, the first 200 each way). The Library
+shows a read-only star on an album or track starred in Navidrome, and
+orders "newest" by when Navidrome added the album (`nd_added`), else by
+when nylm first saw it. The DAP still asks Navidrome live for its
+starred albums and songs and playlists (`GET
+/api/music/navidrome/starred`, `.../playlists`).
 
 Navidrome's scans (`navidrome_scans`): Navidrome matches a moved file to
 the one it knew by its tags (its persistent id: the MusicBrainz track id,
@@ -561,7 +576,8 @@ until `getScanStatus` says it ended (at most an hour). When Navidrome
 does not answer, the server refuses Write and Move (502; 409 without a
 login) and the services change nothing; a scan after the files changed
 that fails is recorded, and the Files and Unsaved tabs say to start one
-in Navidrome by hand. The Navidrome tab lists the last 20.
+in Navidrome by hand. Each sync scans too. The Navidrome tab lists the
+last 20.
 
 DAP (`src/dap.c`, `src/api_dap.c`, API under `/api/music/dap`): a digital
 audio player plugged into the server as a USB drive (mass storage). The
@@ -803,7 +819,8 @@ sudo systemctl start nylm-qobuz        # Qobuz: what the web app queued
 sudo systemctl start nylm-dap-sync     # copy the queued selection to the mounted DAP
 sudo systemctl start nylm-musicbrainz@ids     # MusicBrainz album ids, 10 albums
 sudo systemctl start nylm-musicbrainz@genres  # genres from MusicBrainz, 10 albums
-systemctl list-timers 'nylm-*'         # the nightly scan and MusicBrainz lookups
+sudo systemctl start nylm-navidrome-sync      # Navidrome scans; nylm reads its songs
+systemctl list-timers 'nylm-*'         # the nightly scan, lookups and Navidrome sync
 journalctl -u 'nylm-dap-plug@*'        # what a DAP did when it was plugged in
 sudo -u nylm env NYLM_DATA=/mnt/data/nylm NYLM_MUSIC=/mnt/data/music \
     nylm music-scan /mnt/data/music/Some/Album   # scan one folder or file

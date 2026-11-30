@@ -149,9 +149,11 @@ cJSON *sysinfo_smart(const char *text);
  * starting with a letter or digit (deploy/lib.sh: valid_container). */
 int sysinfo_container_valid(const char *s);
 
-/* Docker's time ("2026-10-04T12:00:00.123456789Z", UTC) -> unix seconds;
- * -1 for its "never" (year 1) or anything else. */
-long long sysinfo_docker_time(const char *s);
+/* An RFC 3339 time as Docker and Navidrome write it
+ * ("2026-10-04T12:00:00.123456789Z", or with "+02:00" for Z) -> unix
+ * seconds; -1 for Docker's "never" (year 1), before 1970, or anything
+ * else. */
+long long sysinfo_time(const char *s);
 
 /* Docker's size ("12.5MiB", "1.2GB", "0B") -> bytes; -1 if not one. */
 double sysinfo_docker_size(const char *s);

@@ -449,17 +449,25 @@ fail:
 /*
  * Every track (or those of the album of track ?1, if ?2 is 1), by album:
  * id, the album key (the files' album and album artist), the planned
- * album fields (album_fields order), then MUSIC_TAG_COLUMNS.
+ * album fields (album_fields order), when it was first scanned, when
+ * Navidrome added it and whether its album is starred there (NULL if
+ * Navidrome does not have it: navidrome_songs, by path), then
+ * MUSIC_TAG_COLUMNS.
  */
 #define ALBUMS_SQL                                                                     \
     "SELECT t.id, t.album, t.albumartist, " PLANNED("album") ", " PLANNED("albumartist") \
     ", " PLANNED("date") ", " PLANNED("compilation") ", " PLANNED_LIST("genre") ", "   \
-    PLANNED_LIST("composer") ", t.added, " MUSIC_TAG_COLUMNS                           \
+    PLANNED_LIST("composer") ", t.added,"                                              \
+    " (SELECT max(s.created) FROM navidrome_songs s WHERE s.path = t.path),"           \
+    " (SELECT max(a.starred) FROM navidrome_songs s JOIN navidrome_albums a"           \
+    "  ON a.id = s.album_id WHERE s.path = t.path), " MUSIC_TAG_COLUMNS                \
     " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
     " t.album, t.id"
 #define ALBUMS_ADDED_COL (3 + (int)NALBUM_FIELDS)
-#define ALBUMS_TAGS_COL (4 + (int)NALBUM_FIELDS)
+#define ALBUMS_ND_ADDED_COL (4 + (int)NALBUM_FIELDS)
+#define ALBUMS_STARRED_COL (5 + (int)NALBUM_FIELDS)
+#define ALBUMS_TAGS_COL (6 + (int)NALBUM_FIELDS)
 
 /* What an album row says about its tracks, gathered track by track. */
 struct album_sum {
@@ -469,6 +477,8 @@ struct album_sum {
     unsigned mixed, changed, empty, missing, invalid;
     int several_artists, all_compilation, no_art, mixed_art;
     long long added;              /* the newest track's first scan */
+    long long nd_added;           /* the newest track's in Navidrome; 0 if none */
+    int starred;                  /* Navidrome's album of a track is starred */
     char cover[ART_HASH_LEN + 1]; /* "" if no track has a picture */
     int cover_front;              /* cover is a "Front Cover" */
 };
@@ -513,6 +523,9 @@ static int album_end(const struct album_sum *a)
     }
     return cJSON_AddNumberToObject(row, "tracks", a->tracks) != NULL &&
                    cJSON_AddNumberToObject(row, "added", (double)a->added) != NULL &&
+                   (a->nd_added > 0 ? cJSON_AddNumberToObject(row, "nd_added", (double)a->nd_added)
+                                    : cJSON_AddNullToObject(row, "nd_added")) != NULL &&
+                   cJSON_AddBoolToObject(row, "starred", a->starred) != NULL &&
                    add_field_names(row, "mixed", a->mixed) != NULL &&
                    add_field_names(row, "changed", a->changed) != NULL &&
                    add_field_names(row, "empty", a->empty) != NULL &&
@@ -548,8 +561,10 @@ static int new_album(sqlite3_stmt *st, const char **album, const char **artist, 
  * whether the tracks have several artists without being a compilation,
  * and whether a track has no picture; cover (the hash of the planned
  * front cover, else of the first picture; null if none), whether the
- * tracks' pictures differ (mixed_art), and added (when its newest track
- * was first scanned).
+ * tracks' pictures differ (mixed_art), added (when its newest track
+ * was first scanned), nd_added (when Navidrome added its newest track;
+ * null if Navidrome has none, as of the last sync) and starred (its
+ * album is starred in Navidrome).
  */
 void music_albums(struct request *req, struct response *res)
 {
@@ -619,6 +634,9 @@ void music_albums(struct request *req, struct response *res)
         find_cover(&a, &t);
         long long added = sqlite3_column_int64(st, ALBUMS_ADDED_COL);
         a.added = added > a.added ? added : a.added;
+        long long nd_added = sqlite3_column_int64(st, ALBUMS_ND_ADDED_COL);
+        a.nd_added = nd_added > a.nd_added ? nd_added : a.nd_added;
+        a.starred |= sqlite3_column_type(st, ALBUMS_STARRED_COL) != SQLITE_NULL;
         a.changed |= changed;
         a.missing |= missing;
         a.invalid |= invalid;
@@ -650,7 +668,9 @@ void music_albums(struct request *req, struct response *res)
 /*
  * GET /api/music/album?track=N: the tracks of the album of track N: their
  * file (path, size, ext, scanned), tags as in the files, its stray tags
- * (strays: "DISC TRACKC", or null), pending changes ({field: new value};
+ * (strays: "DISC TRACKC", or null), when it was starred in Navidrome
+ * (starred: unix time, or null; as of the last sync), pending changes
+ * ({field: new value};
  * picture: the hash of a new cover; strays: "" when they go), pictures
  * (PICTURES_SQL), and which planned tags are missing or invalid.
  */
@@ -670,12 +690,14 @@ void music_album(struct request *req, struct response *res)
     }
     cJSON *list = cJSON_CreateArray();
     sqlite3_stmt *st = list != NULL ? db_prepare(music_db,
-        "SELECT t.id, t.path, t.size, t.ext, t.scanned, " PICTURES_SQL ", " MUSIC_TAG_COLUMNS
+        "SELECT t.id, t.path, t.size, t.ext, t.scanned,"
+        " (SELECT max(s.starred) FROM navidrome_songs s WHERE s.path = t.path) AS starred, "
+        PICTURES_SQL ", " MUSIC_TAG_COLUMNS
         " FROM tracks t WHERE" SAME_ALBUM " ORDER BY t.path") : NULL;
     sqlite3_stmt *pending = st != NULL ? db_prepare(music_db, PENDING_SQL) : NULL;
     int rc = pending != NULL && sqlite3_bind_int64(st, 1, id) == SQLITE_OK ? SQLITE_ROW
                                                                             : SQLITE_ERROR;
-    const int pictures_col = 5, tags_col = 6;
+    const int pictures_col = 6, tags_col = 7;
     while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
         long long tid = sqlite3_column_int64(st, 0);
         size_t mark = arena_mark();
@@ -3130,6 +3152,34 @@ void music_musicbrainz_start(struct request *req, struct response *res)
     start_action(req, res, lock, 0, "musicbrainz",
                  ids ? "nylm-musicbrainz@ids.service" : "nylm-musicbrainz@genres.service",
                  ids ? "{\"what\":\"ids\"}" : "{\"what\":\"genres\"}");
+}
+
+/*
+ * POST /api/music/navidrome/sync {password}: starts
+ * nylm-navidrome-sync.service: Navidrome scans the library, then nylm
+ * reads what it has (src/navidrome.h). -> 202
+ */
+void music_navidrome_sync(struct request *req, struct response *res)
+{
+    cJSON *body = password_checked(req, res);
+    if (body == NULL)
+        return;
+    if (navidrome_url() == NULL) {
+        json_error(res, 503, "Navidrome is not set up: set NYLM_NAVIDROME in /etc/nylm.conf");
+        return;
+    }
+    const char *user;
+    int found = navidrome_login(&user);
+    if (found != 1) {
+        json_error(res, found == 0 ? 409 : 500,
+                   found == 0 ? "nylm has no Navidrome login yet: add it first"
+                              : "internal error");
+        return;
+    }
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    start_action(req, res, lock, 0, "navidrome-sync", "nylm-navidrome-sync.service", "{}");
 }
 
 /*

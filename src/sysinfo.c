@@ -865,9 +865,9 @@ static long long digits(const char *s, int n)
     return v;
 }
 
-long long sysinfo_docker_time(const char *s)
+long long sysinfo_time(const char *s)
 {
-    /* YYYY-MM-DDTHH:MM:SS[.fraction]Z */
+    /* YYYY-MM-DDTHH:MM:SS[.fraction](Z|+HH:MM|-HH:MM) */
     if (s == NULL || strlen(s) < 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' ||
         s[13] != ':' || s[16] != ':')
         return -1;
@@ -877,10 +877,20 @@ long long sysinfo_docker_time(const char *s)
     if (*p == '.')
         for (p++; *p >= '0' && *p <= '9'; p++)
             ;
-    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 ||
-        mi > 59 || se < 0 || se > 60 || strcmp(p, "Z") != 0)
+    long long offset = 0;
+    if ((*p == '+' || *p == '-') && strlen(p) == 6 && p[3] == ':') {
+        long long oh = digits(p + 1, 2), om = digits(p + 4, 2);
+        if (oh < 0 || oh > 23 || om < 0 || om > 59)
+            return -1;
+        offset = (oh * 3600 + om * 60) * (*p == '+' ? 1 : -1);
+    } else if (strcmp(p, "Z") != 0) {
         return -1;
-    return days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se;
+    }
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 ||
+        mi > 59 || se < 0 || se > 60)
+        return -1;
+    long long t = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - offset;
+    return t >= 0 ? t : -1;
 }
 
 double sysinfo_docker_size(const char *s)
@@ -1015,8 +1025,8 @@ static cJSON *container(const cJSON *c, const cJSON *stats)
         string_or_null(o, "image", c) != 0 ||
         cJSON_AddStringToObject(o, "state", state->valuestring) == NULL ||
         string_or_null(o, "health", c) != 0 ||
-        number_or_null(o, "started", (double)sysinfo_docker_time(started->valuestring)) != 0 ||
-        number_or_null(o, "finished", (double)sysinfo_docker_time(finished->valuestring)) != 0 ||
+        number_or_null(o, "started", (double)sysinfo_time(started->valuestring)) != 0 ||
+        number_or_null(o, "finished", (double)sysinfo_time(finished->valuestring)) != 0 ||
         cJSON_AddNumberToObject(o, "exit_code", code->valuedouble) == NULL ||
         cJSON_AddNumberToObject(o, "restarts", restarts->valuedouble) == NULL ||
         !cJSON_AddItemToObject(o, "ports", list) || string_or_null(o, "project", c) != 0 ||

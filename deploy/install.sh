@@ -226,14 +226,21 @@ fi
 
 step "service"
 systemctl daemon-reload
-# The nightly music scan and MusicBrainz lookups, only with a music folder.
+# The nightly music scan and MusicBrainz lookups, only with a music folder;
+# the Navidrome sync only with Navidrome too.
 MUSIC_TIMERS="nylm-music-scan.timer nylm-musicbrainz-ids.timer nylm-musicbrainz-genres.timer"
+NYLM_NAVIDROME=$(. "$CONF" && printf '%s' "${NYLM_NAVIDROME:-}")
 if [ -n "$NYLM_MUSIC" ]; then
     # shellcheck disable=SC2086
     systemctl enable --now $MUSIC_TIMERS
 else
     # shellcheck disable=SC2086
     systemctl disable --now $MUSIC_TIMERS
+fi
+if [ -n "$NYLM_MUSIC" ] && [ -n "$NYLM_NAVIDROME" ]; then
+    systemctl enable --now nylm-navidrome-sync.timer
+else
+    systemctl disable --now nylm-navidrome-sync.timer
 fi
 systemctl enable nylm.service
 systemctl restart nylm.service
