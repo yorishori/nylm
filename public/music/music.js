@@ -19,6 +19,27 @@ function shell(active, overview, ...content) {
   return appPage("Music", tabs, active, ...content);
 }
 
+/* ---- the logs ---------------------------------------------------------------- */
+
+/* Chip colours by state: green done, amber a problem, red failed, blue on
+ * its way. */
+const TONE = { done: "ok", placed: "ok", warning: "edit", failed: "bad", receiving: "edit",
+               queued: "new", ready: "new", running: "new" };
+
+/*
+ * One line of a log (downloads, uploads, syncs, scans): the state as a
+ * chip, what it is and its details, when; a note below. -> li of ul.log
+ */
+function logRow(state, label, title, details, time, note) {
+  return el("li", { class: "log-row" },
+    el("span", { class: `chip ${TONE[state] || "soft"}` }, label),
+    el("span", { class: "log-what" },
+      el("strong", {}, title),
+      details ? el("span", { class: "muted" }, details) : null),
+    el("span", { class: "muted log-when" }, showTime(time)),
+    note ? el("p", { class: "note log-note" }, note) : null);
+}
+
 /* ---- upload ---------------------------------------------------------------- */
 
 const UPLOAD_CHUNK = 512 * 1024;         /* bytes a request (the server's limit) */
@@ -53,18 +74,12 @@ async function sendFile(file, bar, text) {
   return r;
 }
 
-/* One upload of the list: its name, how it went, where it went. */
+/* One upload in the log: its name, how it went, where it went. */
 function uploadItem(u) {
-  const tone = u.state === "failed" ? "late" : u.state === "receiving" ? "today" : "";
-  return el("li", { class: "card stack history" },
-    el("header", {},
-      el("span", { class: tone ? `due ${tone}` : "muted" }, UPLOAD_STATE[u.state] || u.state),
-      el("span", { class: "muted" }, showTime(u.finished || u.created))),
-    el("strong", { class: "path" }, u.name),
-    el("p", { class: "muted" }, u.state === "receiving"
-      ? `${showSize(u.received)} of ${showSize(u.size)}` : showSize(u.size)),
-    u.path ? el("p", { class: "path small" }, relative(u.path)) : null,
-    u.note ? el("p", { class: "note" }, u.note) : null);
+  return logRow(u.state, UPLOAD_STATE[u.state] || u.state, u.name,
+    [u.state === "receiving" ? `${showSize(u.received)} of ${showSize(u.size)}` : showSize(u.size),
+     u.path ? relative(u.path) : null].filter(Boolean).join(" · "),
+    u.finished || u.created, u.note);
 }
 
 /* A path relative to the music folder. */
@@ -155,7 +170,7 @@ async function uploadPage() {
       sending),
     el("section", { class: "section" },
       el("header", {}, el("h2", {}, "Latest uploads ", el("span", { class: "count" }, uploads.length))),
-      uploads.length ? el("ul", { class: "list cols" }, uploads.map(uploadItem))
+      uploads.length ? el("ul", { class: "log" }, uploads.map(uploadItem))
                      : el("p", { class: "empty" }, "Nothing uploaded yet.")));
 }
 
@@ -185,17 +200,12 @@ function qobuzForm(intro, inputs, submitLabel, started, ...fields) {
     el("div", { class: "actions" }, el("button", { class: "btn go", type: "submit" }, submitLabel)));
 }
 
-/* One download: the album, how it went. Rose failed, peach a problem. */
+/* One download in the log: the album, how it went. */
 function downloadItem(d) {
-  const tone = d.state === "failed" ? "late" : d.state === "warning" ? "today" : "";
-  return el("li", { class: "card stack history" },
-    el("header", {},
-      el("span", { class: tone ? `due ${tone}` : "muted" }, DOWNLOAD_STATE[d.state] || d.state),
-      el("span", { class: "muted" }, showTime(d.finished || d.started || d.requested))),
-    el("strong", {}, d.title || `Album ${d.album_id}`),
-    d.artist ? el("p", { class: "muted" }, d.artist) : null,
-    d.tracks ? el("p", {}, `${d.saved} of ${plural(d.tracks, "track", "tracks")} saved`) : null,
-    d.note ? el("p", { class: "note" }, d.note) : null);
+  return logRow(d.state, DOWNLOAD_STATE[d.state] || d.state, d.title || `Album ${d.album_id}`,
+    [d.artist, d.tracks ? `${d.saved} of ${plural(d.tracks, "track", "tracks")} saved` : null]
+      .filter(Boolean).join(" · "),
+    d.finished || d.started || d.requested, d.note);
 }
 
 async function qobuzPage() {
@@ -239,8 +249,9 @@ async function qobuzPage() {
     !o.available ? el("p", { class: "warn" }, "The music folder is not available (is the " +
                                               "drive mounted?).") : null,
     status);
-  const connectSection = el("section", { class: "section" },
-    el("header", {}, el("h2", {}, qb.connected ? "Connect again" : "Connect")), connect);
+  const connectSection = qb.connected
+    ? el("details", { class: "fold-section" }, el("summary", {}, "Connect again"), connect)
+    : el("section", { class: "section" }, el("header", {}, el("h2", {}, "Connect")), connect);
   return shell("qobuz", o, account,
     ready && qb.connected ? el("section", { class: "section" },
                               el("header", {}, el("h2", {}, "Download")), download) : null,
@@ -248,7 +259,7 @@ async function qobuzPage() {
     el("section", { class: "section" },
       el("header", {}, el("h2", {}, "Downloads ", el("span", { class: "count" }, qb.downloads.length))),
       qb.downloads.length
-        ? el("ul", { class: "list cols" }, qb.downloads.map(downloadItem))
+        ? el("ul", { class: "log" }, qb.downloads.map(downloadItem))
         : el("p", { class: "empty" }, "Nothing downloaded yet.")));
 }
 
@@ -263,15 +274,10 @@ const SCAN_STATE_TEXT = { running: "Scanning", done: "Done", failed: "Failed" };
 function navidromeScan(sc) {
   const check = sc.reason.startsWith("before-") && sc.state === "failed" &&
                 sc.note.includes("nothing was");
-  return el("li", { class: "card stack history" },
-    el("header", {},
-      el("span", { class: sc.state === "failed" ? "due late" : "muted" },
-         SCAN_STATE_TEXT[sc.state] || sc.state),
-      el("span", { class: "muted" }, showTime(sc.finished || sc.started))),
-    el("strong", {}, `${check ? "Check" : "Scan"} ${NAVIDROME_REASON[sc.reason] || sc.reason}`),
-    sc.finished && sc.state === "done"
-      ? el("p", { class: "muted" }, `Took ${Math.max(0, sc.finished - sc.started)} s`) : null,
-    sc.note ? el("p", { class: "note" }, sc.note) : null);
+  return logRow(sc.state, SCAN_STATE_TEXT[sc.state] || sc.state,
+    `${check ? "Check" : "Scan"} ${NAVIDROME_REASON[sc.reason] || sc.reason}`,
+    sc.finished && sc.state === "done" ? `took ${Math.max(0, sc.finished - sc.started)} s` : null,
+    sc.finished || sc.started, sc.note);
 }
 
 /* A song Navidrome has: title, artist · album, and Open album when nylm
@@ -399,13 +405,13 @@ async function navidromePage() {
                                 "after a move: it matches a moved file to the one it knew by " +
                                 "its tags, and keeps its plays, stars and playlists. With " +
                                 "Navidrome not answering, nothing is written or moved."),
-    nd.scans.length ? el("ul", { class: "list cols" }, nd.scans.map(navidromeScan))
+    nd.scans.length ? el("ul", { class: "log" }, nd.scans.map(navidromeScan))
                     : el("p", { class: "empty" }, "No scans yet."));
   return shell("navidrome", o, state,
     nd.connected ? await navidromeLists() : null,
     scans,
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, nd.user ? "Change the login" : "Login")), login));
+    nd.user ? el("details", { class: "fold-section" }, el("summary", {}, "Change the login"), login)
+            : el("section", { class: "section" }, el("header", {}, el("h2", {}, "Login")), login));
 }
 
 /* ---- dap ------------------------------------------------------------------- */
@@ -498,26 +504,19 @@ const SYNC_STATE = { queued: "Waiting", running: "Copying", done: "Done",
                      warning: "Done, with problems", failed: "Failed" };
 const ADD_SHOWN = 20; /* library albums listed for a search */
 
-/* One sync: how it went. Rose failed, peach problems. */
+/* One sync in the log: the DAP, how it went. */
 function syncItem(sy, drives) {
-  const tone = sy.state === "failed" ? "late" : sy.state === "warning" ? "today" : "";
   const drive = drives.find((d) => d.uuid === sy.uuid);
   const counts = [
-    sy.copied ? `${plural(sy.copied, "file", "files")} copied (${showSize(sy.bytes)})` : null,
-    sy.kept ? `${plural(sy.kept, "was", "were")} there already` : null,
+    sy.state === "running" && sy.total ? `${showSize(sy.bytes)} of ${showSize(sy.total)} copied…`
+      : sy.copied ? `${plural(sy.copied, "file", "files")} copied (${showSize(sy.bytes)})` : null,
+    sy.kept ? `${sy.kept} there already` : null,
     sy.deleted ? `${sy.deleted} deleted` : null,
     sy.failed ? `${sy.failed} failed` : null,
-    sy.missing ? `${plural(sy.missing, "selected file is", "selected files are")} not in the library` : null,
+    sy.missing ? `${sy.missing} not in the library` : null,
   ].filter(Boolean);
-  return el("li", { class: "card stack history" },
-    el("header", {},
-      el("span", { class: tone ? `due ${tone}` : "muted" }, SYNC_STATE[sy.state] || sy.state),
-      el("span", { class: "muted" }, showTime(sy.finished || sy.started || sy.requested))),
-    el("strong", {}, drive ? driveName(drive) : sy.uuid),
-    sy.state === "running" && sy.total
-      ? el("p", {}, `${showSize(sy.bytes)} of ${showSize(sy.total)} copied…`) : null,
-    counts.length ? el("p", { class: "muted" }, counts.join(" · ")) : null,
-    sy.note ? el("p", { class: "note" }, sy.note) : null);
+  return logRow(sy.state, SYNC_STATE[sy.state] || sy.state, drive ? driveName(drive) : sy.uuid,
+    counts.join(" · "), sy.finished || sy.started || sy.requested, sy.note);
 }
 
 /* Adds something to what goes on the DAP uuid, then shows the page again. */
@@ -759,7 +758,7 @@ async function dapPage() {
       (m || dap.other) && !dap.syncing ? unmount : null,
       el("button", { class: "btn", type: "button", onclick: () => refresh() }, "Look again")));
 
-  const syncList = el("ul", { class: "list cols" }, dap.syncs.map((sy) => syncItem(sy, dap.drives)));
+  const syncList = el("ul", { class: "log" }, dap.syncs.map((sy) => syncItem(sy, dap.drives)));
   const syncs = el("section", { class: "section" },
     el("header", {}, el("h2", {}, "Syncs ", el("span", { class: "count" }, dap.syncs.length))),
     dap.syncs.length ? syncList : el("p", { class: "empty" }, "No syncs yet."));

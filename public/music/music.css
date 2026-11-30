@@ -1,18 +1,13 @@
 /*
  * Music app: music in and out of the library. Its look is the music apps'
  * catalogue (/catalogue.css, imported here); this adds Music's own parts.
- * Red and amber keep their meaning in the history: failed and warning.
+ * In the logs a state is a chip: green done, amber a problem, red failed,
+ * blue on its way.
  */
 @import url("/catalogue.css");
 
 .differs-text { color: var(--red); }
 .note { overflow-wrap: anywhere; color: var(--muted); }
-.history > header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.25rem 1rem;
-}
 
 /* The DAP's recipes: one a row, its number and button at the end. */
 .recipes { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
@@ -48,3 +43,28 @@
 @media (max-width: 40rem) {
   .sending li { grid-template-columns: 1fr; gap: 0.2rem; }
 }
+
+/* The logs: a line each, the state as a chip, then what, then when. */
+.log { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.log-row {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr) auto;
+  gap: 0.2rem 1rem;
+  align-items: baseline;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.log-row .chip { justify-self: start; }
+.log-what { display: flex; flex-wrap: wrap; gap: 0 0.6rem; min-width: 0; }
+.log-what > * { overflow-wrap: anywhere; }
+.log-when { font-size: 0.85rem; white-space: nowrap; }
+.log-note { grid-column: 2 / -1; font-size: 0.9rem; }
+@media (max-width: 40rem) {
+  .log-row { grid-template-columns: 1fr auto; }
+  .log-what, .log-note { grid-column: 1 / -1; }
+  .log-row .chip { grid-row: 1; }
+}
+
+/* A form that stays folded until needed (connect again, change the login). */
+.fold-section { margin-top: 1.5rem; }
+.fold-section > summary { cursor: pointer; font-weight: 650; margin-bottom: 0.75rem; }
