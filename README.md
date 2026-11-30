@@ -71,6 +71,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/migrations.c`| the schema, one appended entry per change                |
 | `public/`         | the page: `index.html`, `common.js`, `style.css`, `home.js` |
 | `public/<app>/`   | one module per app: `<app>.js`, `<app>.css` (`index.html`: old links) |
+| `public/catalogue.css` | the dark look Library and Music share; both import it |
 | `public/sw.js`    | service worker: keeps the page, notes and plants on the device (offline) |
 | `tests/`          | unit tests (`test_*.c`), end-to-end (`smoke.sh`)         |
 | `deploy/`         | `install.sh`, systemd unit, root action scripts          |
