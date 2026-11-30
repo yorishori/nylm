@@ -82,18 +82,38 @@ textarea:focus-visible, [role="listbox"]:focus-visible {
 
 /* ---- header -------------------------------------------------------------- */
 
+/*
+ * The bar: on a wide screen one row (brand, apps, what just happened,
+ * Jobs and Log out); on a phone the brand and the buttons, then the apps
+ * across the whole width, then what just happened, only when there is
+ * something.
+ */
 .bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "brand apps status actions";
   align-items: center;
   gap: 0.5rem var(--gap);
   max-width: 46rem;
   margin: 0 auto;
   padding: 1rem var(--gap) 0.5rem;
 }
-.brand { font-weight: 700; font-size: 1.2rem; color: var(--text); text-decoration: none; }
-.status { flex: 1 1 8rem; color: var(--muted); font-size: 0.85rem; min-height: 1.3em; }
+.brand { grid-area: brand; font-weight: 700; font-size: 1.2rem; color: var(--text); text-decoration: none; }
+.bar > .apps { grid-area: apps; }
+.bar > .actions { grid-area: actions; flex-wrap: nowrap; gap: 0.5rem; }
+.status { grid-area: status; color: var(--muted); font-size: 0.85rem; min-height: 1.3em; }
 .status.error { color: var(--rose); }
+@media (max-width: 40rem) {
+  .bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "brand . actions" "apps apps apps" "status status status";
+    gap: 0.4rem var(--gap);
+  }
+  .bar > .apps { justify-content: space-between; gap: 0.25rem 0.75rem; }
+  .status { min-height: 0; }
+  .status:empty { display: none; }
+  .bar .btn { padding: 0.3rem 0.7rem; font-size: 0.85rem; min-height: 0; }
+}
 
 /* The apps, always one tap away; the one showing is underlined. */
 .apps { display: flex; gap: 0.25rem 1rem; overflow-x: auto; scrollbar-width: none; }
@@ -308,27 +328,44 @@ legend { padding: 0; }
 
 /* ---- home ---------------------------------------------------------------- */
 
+/* Home: the day, then a tile per app with what needs a look there. A
+ * phone shows them as rows: the app's name, its pills at the end. */
+.home-day { color: var(--muted); margin-top: 0.25rem; }
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
-  gap: 1.75rem;
-  margin-top: var(--gap);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: 1.25rem;
+  margin-top: 1.25rem;
 }
 .tile {
   display: grid;
-  gap: var(--gap);
-  min-height: 9rem;
+  gap: 0.9rem;
+  min-height: 7.5rem;
   align-content: space-between;
-  padding: 1.4rem;
-  border-radius: 24px;
+  padding: 1.2rem 1.3rem;
+  border-radius: 20px;
   background: var(--surface);
   box-shadow: var(--raised);
   color: var(--text);
   text-decoration: none;
 }
 .tile:active { box-shadow: var(--pressed); }
-.tile h2 { font-size: 1.45rem; }
-.tile .pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.tile h2 { font-size: 1.3rem; }
+.tile .pills { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+@media (max-width: 40rem) {
+  .tiles { grid-template-columns: 1fr; gap: 0.75rem; }
+  .tile {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 0;
+    padding: 0.9rem 1rem;
+    border-radius: 16px;
+  }
+  .tile h2 { font-size: 1.1rem; }
+  .tile .pills { justify-content: flex-end; }
+}
 
 /* ---- app shell ----------------------------------------------------------- */
 
@@ -538,10 +575,10 @@ legend { padding: 0; }
   h1 { font-size: 1.4rem; }
   header.section > h2 { font-size: 1.25rem; }
   .app-head { margin-bottom: 1.25rem; }
+  .bar > .apps { justify-content: flex-start; }
   /* Four tabs as a 2 x 2 grid instead of a cramped row. */
   .tabs { display: grid; grid-template-columns: 1fr 1fr; border-radius: 18px; }
   .card, .raised { padding: 0.8rem; border-radius: 12px; }
-  .tile { min-height: 6rem; padding: 1rem; border-radius: 16px; }
   .fold-body { padding-left: 0.5rem; margin-left: 0.25rem; }
   /* Buttons stack full width: easier to hit with a thumb. */
   main .actions { display: grid; grid-template-columns: 1fr; gap: 0.6rem; }

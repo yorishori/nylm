@@ -100,8 +100,11 @@ async function homePage() {
     el("a", { class: "tile", href: a.href },
       el("h2", {}, a.name),
       el("div", { class: "pills" }, await summaryOf(a)))));
+  const now = new Date();
   return el("section", {},
-    el("h1", {}, "Apps"),
+    el("h1", {}, now.toLocaleDateString(undefined, { weekday: "long" })),
+    el("p", { class: "home-day" },
+       now.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })),
     el("nav", { class: "tiles", "aria-label": "Apps" }, tiles));
 }
 
