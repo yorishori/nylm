@@ -368,7 +368,17 @@ button.square { cursor: pointer; }
 
 @media (min-width: 56rem) {
   .bar, main { max-width: 60rem; }
-  .year-grid { grid-template-columns: repeat(52, minmax(0, 1fr)); gap: 3px; max-width: none; }
+  /* The year as 4 rows of 13 weeks (a quarter each) with big squares, and
+   * the week picked beside it. */
+  .year-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 34rem) minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+  .year-grid { gap: 0.55rem 6px; max-width: none; }
+  .year-grid .square { border-radius: 6px; }
+  .year-legend .square { border-radius: 3px; }
   .ticks, .plants { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
 

@@ -1239,8 +1239,7 @@ async function historyPage() {
 
   return shell("history",
     el("div", { class: "year-filters" }, field("Plant", plantPick), field("Care", typePick)),
-    chart,
-    detail);
+    el("div", { class: "year-layout" }, chart, detail));
 }
 
 /* ---- care types -------------------------------------------------------- */
