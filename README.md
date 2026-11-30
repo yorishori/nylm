@@ -20,8 +20,11 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 - The frontend (`public/`) builds the whole UI in JavaScript on one page:
   `common.js` has the app bar, the session and the router, and loads each
   app (an ES module) when it is first opened (`#/plants/...`); the server
-  only serves files and JSON. The Jobs button in the bar shows what runs,
-  in every app.
+  only serves files and JSON. In the bar, the brand opens the app picker
+  and the name of the app showing is beside it; the Jobs button shows
+  what runs, in every app. Home (`home.js`) is a card per app in that
+  app's look, with no request, so it shows at once. Every page works on a
+  phone and on a desk.
 - Files from `public/` carry an ETag: the browser keeps them and asks each
   time whether they changed (304 Not Modified when they did not). Text
   files and JSON of 1 KiB or more go as gzip (zlib) to a browser that
@@ -34,7 +37,9 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 - Background work is a job: a systemd unit of its own (the music services,
   the server app's jobs; `src/jobs.c`), started from the web app by one
   root action, `job-start UNIT`, which starts only nylm's jobs
-  (`deploy/lib.sh`, the same list). `GET /api/jobs` has every app's jobs
+  (`deploy/lib.sh`, the same list), by a timer (the nightly music scan
+  and MusicBrainz lookups) or by udev (a DAP plugged in).
+  `GET /api/jobs` has every app's jobs
   and what systemd says of each now, for one view of what runs.
 
 ## Where things are
