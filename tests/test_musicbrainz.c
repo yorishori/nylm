@@ -52,14 +52,14 @@ static void test_genres(void)
     /* the most votes first; between equal votes MusicBrainz's order */
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"pop\",\"count\":1},{\"name\":\"rock\",\"count\":5},"
                      "{\"name\":\"jazz\",\"count\":2},{\"name\":\"soul\",\"count\":2}]}"),
-              "rock|jazz|soul|pop");
+              "rock|jazz|soul");
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"a\",\"count\":1},{\"name\":\"b\",\"count\":1}]}"),
               "a|b");
     /* MB_GENRES at most */
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"a\",\"count\":1},{\"name\":\"b\",\"count\":2},"
                      "{\"name\":\"c\",\"count\":3},{\"name\":\"d\",\"count\":4},"
                      "{\"name\":\"e\",\"count\":5},{\"name\":\"f\",\"count\":6}]}"),
-              "f|e|d|c|b");
+              "f|e|d");
     /* names the genre rule allows: spaces, & and / */
     CHECK_STR(chosen("{\"genres\":[{\"name\":\"pop rock\",\"count\":3},"
                      "{\"name\":\"r&b\",\"count\":2},{\"name\":\"rock/pop\",\"count\":1}]}"),
@@ -246,7 +246,7 @@ static void test_add_genre(void)
         mb_add_genre(&g, names[i]);
     CHECK(g.n == MB_ALL_GENRES);
     CHECK_STR(g.v[0], "rock");
-    CHECK_STR(g.v[MB_ALL_GENRES - 1], "g");
+    CHECK_STR(g.v[MB_ALL_GENRES - 1], names[MB_ALL_GENRES - 2]); /* the rest left out */
 }
 
 /* The language after the voted genres: left out when "instrumental" is

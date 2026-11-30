@@ -16,7 +16,7 @@
 
 #define MB_ID_LEN    36  /* a MusicBrainz id: lowercase hex 8-4-4-4-12 */
 #define MB_ALBUMS    10  /* albums looked up in one run */
-#define MB_GENRES    5   /* genres taken from MusicBrainz's votes, at most */
+#define MB_GENRES    3   /* genres taken from MusicBrainz's votes, at most */
 #define MB_LANGUAGES 3   /* languages of the lyrics taken, at most */
 #define MB_TRACKS    1000 /* tracks of a release read, at most */
 #define MB_MAX_GENRE 100 /* bytes in a genre taken from MusicBrainz */
