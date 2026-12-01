@@ -699,6 +699,15 @@ legend { padding: 0; }
 .btn.fold::before { content: "▸"; margin-right: 0.5rem; color: var(--muted); }
 .btn.fold[aria-expanded="true"]::before { content: "▾"; }
 .fold-label { font-weight: 700; }
+/* A pill with buttons at its right end: they sit over it on a wide screen,
+ * under it on a phone. */
+.fold-row { display: grid; align-items: center; }
+.fold-aside { display: flex; gap: 0.4rem; margin: 0.4rem 0 0 0.75rem; }
+@media (min-width: 40.01rem) {
+  .fold-row > * { grid-area: 1 / 1; }
+  .fold-row > .btn.fold { padding-right: 13rem; }
+  .fold-aside { justify-self: end; margin: 0 0.45rem 0 0; }
+}
 .fold-body { padding-left: 1rem; border-left: 1px solid var(--edge); margin-left: 0.75rem; }
 
 /* ---- wide: two columns --------------------------------------------------- */

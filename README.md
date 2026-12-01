@@ -309,12 +309,14 @@ never moves a file: that is Files, a job of its own. Albums finds an
 album: a search (album, album artist, year, genres, composers), a filter
 (all, needs work, not saved, no genre, no cover, new) and an order (A-Z,
 newest, by year); each opens its page. The album page also has buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
-(in a new tab), its pictures (each once: type, size, on how many tracks, full
-size) with Set cover, and every track with every tag, edited in place, under an album line
+(in a new tab), Change cover… under the cover (and Use this cover on all
+tracks while the tracks' pictures differ), Remove stray tags at the foot
+of the album's form when its files have some, a read-only ★ on what is
+starred in Navidrome, and every track with every tag, edited in place, under an album line
 that sets a tag for every track at once (not the tags each track has its
 own: disc, track, title, BPM, ISRC, MusicBrainz track; for BPM it has
 Clear all, which removes the BPM of every track);
-a value that differs from the rest of the album is outlined in red. Set
+a value that differs from the rest of the album is outlined in red. Change
 cover reads a picture file in the browser, scales it to at most 1200
 pixels on a canvas and makes it a JPEG of at most 700 KiB, shows it, and
 queues it.
@@ -363,7 +365,7 @@ artist is left alone. Clean up stray tags, every album at once: Dry run
 (`GET /api/music/strays`) lists the albums whose files have stray tags,
 those it takes and those it leaves alone (why); Clean up (`POST
 /api/music/fix/strays {}`, or `{album}` from the album page, which
-shows an album's stray tags) queues, as one batch, a change (field
+says which stray tags its files have) queues, as one batch, a change (field
 `strays`) that removes all the stray tags of each such track, only for
 albums with no pending change and no missing or invalid tag. Album ids
 and genres from MusicBrainz (below). Files: the naming
@@ -374,7 +376,8 @@ and what the moves did (`GET /api/music/moves`). Duplicates shows a chip
 per list with its count. Qobuz: connect, download albums,
 and what came of each download. History: the
 written changes with their results, by save (by day before saves were
-numbered), then album (with Undo), then track. Stats: library counts,
+numbered), then album (Open album and a red Undo at the right of its
+pill), then track. Stats: library counts,
 albums by genre (a donut of the 12 largest, the rest as "other", and
 every genre in a table) and by year (`GET /api/music/charts`, from the
 files' tags), and the rules.
@@ -435,7 +438,7 @@ A new album cover is a JPEG of at most 700 KiB, sent as base64 in JSON
 checks only that it is base64 and starts like a JPEG, stores it in the
 art folder, and queues a `picture` change (its hash) for every track of
 the album. A picture already stored can be used the same way by its hash
-(`{album, hash}`, Use on all tracks under it) when it is a JPEG of at
+(`{album, hash}`, Use this cover on all tracks) when it is a JPEG of at
 most 700 KiB, as it is; any other the browser makes a JPEG and sends like
 an upload. The write service checks that the stored bytes still have
 that hash and decode completely (which makes the thumbnail), then

@@ -79,10 +79,11 @@ function field(label, control, hint) {
  */
 /*
  * A group that opens and closes: a button with label (text or nodes) and
- * the content it shows, made by content() when it first opens. -> an li
- * for a ul.fold-list.
+ * the content it shows, made by content() when it first opens; aside:
+ * buttons at the right end of its pill (none if null). -> an li for a
+ * ul.fold-list.
  */
-function foldGroup(label, content) {
+function foldGroup(label, content, aside) {
   const body = el("div", { class: "fold-body stack", hidden: true });
   const button = el("button", { class: "btn fold", type: "button", "aria-expanded": "false",
                                 onclick: () => {
@@ -90,7 +91,9 @@ function foldGroup(label, content) {
     body.hidden = !body.hidden;
     button.setAttribute("aria-expanded", String(!body.hidden));
   } }, label);
-  return el("li", { class: "stack" }, button, body);
+  const head = aside ? el("div", { class: "fold-row" }, button, el("span", { class: "fold-aside" }, aside))
+                     : button;
+  return el("li", { class: "stack" }, head, body);
 }
 
 /*

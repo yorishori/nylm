@@ -390,30 +390,33 @@ td.col-cover.differs .thumb { box-shadow: 0 0 0 2px var(--rose); }
 td.col-cover.edited.differs .thumb { box-shadow: 0 0 0 2px var(--lavender), 0 0 0 4px var(--rose); }
 .differs-text { color: var(--rose); }
 
-/* The album's pictures: flat cards, the new cover ringed lavender. */
-.pictures {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
-  gap: var(--gap);
+/* The album's cover, its buttons under it; a new one's preview in a dialog. */
+.cover-box { display: grid; gap: 0.6rem; min-width: 0; }
+.cover-actions { flex-direction: column; align-items: stretch; gap: 0.4rem; }
+.cover-actions .btn { white-space: normal; }
+.cover-dialog {
+  width: min(24rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
 }
-.picture { align-content: start; }
-.picture.new { box-shadow: inset 0 0 0 2px var(--lavender); }
-.picture-image, .picture-none, .cover-preview {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.cover-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.cover-dialog h2 { font-size: 1.1rem; margin: 0 0 0.75rem; }
+.cover-dialog .actions { justify-content: flex-end; margin-top: 0.75rem; }
+.cover-preview {
+  display: block;
   width: 100%;
   height: auto;
   aspect-ratio: 1;
   object-fit: contain;
   border-radius: 8px;
   background: var(--surface);
-  text-align: center;
 }
-.cover-preview { max-width: 20rem; }
+/* Stray tags, at the foot of the album's form. */
+.strays-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.strays-line p { margin: 0; flex: 1 1 12rem; }
 
 /* ---- popups -------------------------------------------------------------- */
 
@@ -542,3 +545,6 @@ td.col-cover.edited.differs .thumb { box-shadow: 0 0 0 2px var(--lavender), 0 0 
 .dupe-text p { margin: 0; }
 /* The text area that copies to the clipboard over plain HTTP. */
 .offscreen { position: fixed; top: 0; left: -100vw; width: 1px; height: 1px; opacity: 0; }
+
+/* Undo at the end of an album's pill in History: red. */
+.fold-aside .btn.danger { background: var(--red-bg); border-color: var(--red); }
