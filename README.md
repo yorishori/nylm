@@ -24,7 +24,10 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
   and the name of the app showing is beside it; the Jobs button shows
   what runs, in every app. Home (`home.js`) is a card per app in that
   app's look, with no request, so it shows at once. Every page works on a
-  phone and on a desk.
+  phone and on a desk. A question before something that can not be undone
+  is a dialog in the app's own look (`sure()`), never the browser's. A
+  page that takes a moment dims, with a bar on top; a part still loading
+  shows a spinner, and a button at work spins.
 - Files from `public/` carry an ETag: the browser keeps them and asks each
   time whether they changed (304 Not Modified when they did not). Text
   files and JSON of 1 KiB or more go as gzip (zlib) to a browser that
