@@ -195,6 +195,8 @@ static void usage(void)
             "       nylm music-scan PATH scan a folder or file in the music library\n"
             "       nylm music-write     write the pending music tag changes\n"
             "       nylm music-move      move the music files to where their tags put them\n"
+            "       nylm navidrome-sync  have Navidrome scan, then read its songs and\n"
+            "                            albums (added, starred) into the cache\n"
             "       nylm dap-sync        copy the queued selection to the DAP mounted at\n"
             "                            /mnt/nylm-dap, and delete what is not in it\n"
             "       nylm dap-plug UUID   a DAP was plugged in: if it is set to sync when\n"
@@ -233,7 +235,7 @@ int main(int argc, char **argv)
     if ((argc > 2 && !scan_path && !plug) || (argc == 2 && strcmp(cmd, "dap-plug") == 0) ||
         (argc == 2 && strcmp(cmd, "set-password") != 0 && strcmp(cmd, "music-scan") != 0 &&
          strcmp(cmd, "music-write") != 0 && strcmp(cmd, "music-move") != 0 &&
-         strcmp(cmd, "dap-sync") != 0)) {
+         strcmp(cmd, "navidrome-sync") != 0 && strcmp(cmd, "dap-sync") != 0)) {
         usage();
         return 2;
     }
@@ -257,15 +259,16 @@ int main(int argc, char **argv)
             json_init();
             rc = plug ? dap_plug(argv[2]) : dap_sync();
         }
-    } else if (strncmp(cmd, "music-", 6) == 0) {
+    } else if (strncmp(cmd, "music-", 6) == 0 || strcmp(cmd, "navidrome-sync") == 0) {
         if (arena_init(ARENA_SIZE) != 0) {
             fprintf(stderr, "out of memory\n");
             rc = 1;
         } else {
             json_init();
-            rc = strcmp(cmd, "music-scan") == 0    ? music_scan(scan_path ? argv[2] : NULL)
-                 : strcmp(cmd, "music-write") == 0 ? music_write()
-                                                   : music_move();
+            rc = strcmp(cmd, "music-scan") == 0       ? music_scan(scan_path ? argv[2] : NULL)
+                 : strcmp(cmd, "music-write") == 0    ? music_write()
+                 : strcmp(cmd, "navidrome-sync") == 0 ? navidrome_sync()
+                                                      : music_move();
         }
     } else {
         rc = cmd_serve();

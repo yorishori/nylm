@@ -1,13 +1,13 @@
 /*
  * Server maintenance: the machine's health (host, disks, services,
- * containers, network), its package updates, and backups.
+ * containers, network, SSH logins) and backups.
  *
  * Status that needs no root is read here from /proc, /sys and statvfs()
  * (parsed by src/sysinfo.c). Anything that needs root is a root action
  * (src/action.c); anything that changes the machine asks for the password
  * again and is recorded in the server app's audit table.
  *
- * Long work (disk usage, updates, backups) is a job (src/jobs.h): a root
+ * Long work (disk usage, backups) is a job (src/jobs.h): a root
  * script in /usr/local/lib/nylm/jobs/ run as a systemd unit, started by
  * the action job-start.
  * Every root job holds an exclusive flock on that folder while it runs, so
@@ -35,18 +35,18 @@
 #include "json.h"
 #include "sysinfo.h"
 
-#define MAX_AUDIT  100 /* actions listed */
 #define JOBS_LOCK  "/usr/local/lib/nylm/jobs" /* see above */
 #define LOG_MAX    (2 * 1024 * 1024) /* a unit's log as unit-log or unit-journal prints it */
 #define SMART_MAX  (1024 * 1024)     /* smartctl's reports of every disk */
 #define DOCKER_MAX (2 * 1024 * 1024) /* docker-list: every container */
 #define WG_MAX     (256 * 1024)      /* wg-show: interfaces and peers */
+#define SSH_MAX    (2 * 1024 * 1024) /* ssh-logins: 2000 journal lines */
 #define PROC_NET_MAX (2 * 1024 * 1024) /* one of /proc/net/{tcp,udp}{,6} */
 #define PEER_NAME_MAX 100            /* bytes */
 #define MAX_BACKUPS_LISTED 200       /* of one entry */
 
 #define BUSY_MESSAGE \
-    "another job is running (disk usage, update or backup); try again when it is done"
+    "another job is running (disk usage or a backup); try again when it is done"
 
 
 /* ---- configuration ------------------------------------------------------ */
@@ -159,19 +159,19 @@ static char *unit_log(const char *unit)
 }
 
 /*
- * Starts a job with the password: unless unit (the job's own) is still
- * running or, for a root job (exclusive), another job runs (409), records
+ * Starts a root job with the password: unless unit (the job's own) is
+ * still running or another job runs (409), records
  * it in the audit log (action, with detail: NULL or checked by the caller)
  * and starts the unit (root action job-start); body is the request's,
  * with the password. -> 202
  */
 static void start_job(struct request *req, struct response *res, const cJSON *body,
-                      const char *action, const char *detail, const char *unit, int exclusive)
+                      const char *action, const char *detail, const char *unit)
 {
     if (!audit_password_ok(body, res))
         return;
     cJSON *state = unit_state(unit);
-    int busy = exclusive ? sysinfo_locked(JOBS_LOCK) : 0;
+    int busy = sysinfo_locked(JOBS_LOCK);
     if (state == NULL || busy < 0) {
         json_error(res, 500, "can not tell whether a job is running; see the server log");
         return;
@@ -192,24 +192,6 @@ static void start_job(struct request *req, struct response *res, const cJSON *bo
         return;
     }
     json_reply(res, 202, cJSON_CreateObject());
-}
-
-/* 1 if the running kernel's modules are gone: a newer kernel was
- * installed, and only a reboot loads it (and its modules). */
-static int reboot_needed(const char *release)
-{
-    char path[512];
-    struct stat sb;
-    int n = snprintf(path, sizeof path, "/usr/lib/modules/%s", release);
-    if (n < 0 || (size_t)n >= sizeof path)
-        return 0;
-    if (stat(path, &sb) == 0)
-        return 0;
-    if (errno != ENOENT) {
-        fprintf(stderr, "server: %s: %s\n", path, strerror(errno));
-        return 0;
-    }
-    return 1;
 }
 
 /* Adds size, used and free (bytes free for users) to each mount; null if
@@ -242,7 +224,7 @@ static int add_usage(cJSON *mounts)
 
 /*
  * GET /api/server: the host: name, kernel, uptime, load, CPUs, memory,
- * temperatures, whether a reboot is needed, and the disks' filesystems.
+ * temperatures, and the disks' filesystems.
  */
 void server_overview(struct request *req, struct response *res)
 {
@@ -278,7 +260,6 @@ void server_overview(struct request *req, struct response *res)
         cJSON_AddNumberToObject(out, "cpus", cpus > 0 ? (double)cpus : 1) == NULL ||
         !cJSON_AddItemToObject(out, "memory", memory) ||
         !cJSON_AddItemToObject(out, "temperatures", temps) ||
-        cJSON_AddBoolToObject(out, "reboot_needed", reboot_needed(u.release)) == NULL ||
         !cJSON_AddItemToObject(out, "mounts", mounts)) {
         json_error(res, 500, "internal error");
         return;
@@ -290,28 +271,7 @@ void server_overview(struct request *req, struct response *res)
 void server_audit(struct request *req, struct response *res)
 {
     (void)req;
-    sqlite3_stmt *st = db_prepare(server_db, "SELECT at, client, action, detail, result"
-                                             " FROM audit ORDER BY id DESC LIMIT ?");
-    cJSON *out = cJSON_CreateObject();
-    cJSON *list = out != NULL ? cJSON_AddArrayToObject(out, "actions") : NULL;
-    int rc = SQLITE_ERROR;
-    if (st != NULL && list != NULL && sqlite3_bind_int(st, 1, MAX_AUDIT) == SQLITE_OK) {
-        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
-            cJSON *row = json_row(st, 5);
-            if (row == NULL || !cJSON_AddItemToArray(list, row)) {
-                rc = SQLITE_NOMEM;
-                break;
-            }
-        }
-    }
-    if (rc != SQLITE_DONE)
-        db_log_error(server_db, "audit list");
-    sqlite3_finalize(st);
-    if (rc != SQLITE_DONE) {
-        json_error(res, 500, "internal error");
-        return;
-    }
-    json_reply(res, 200, out);
+    audit_reply(server_db, res);
 }
 
 /* ---- logs and jobs ------------------------------------------------------ */
@@ -381,94 +341,7 @@ void server_disk_usage_start(struct request *req, struct response *res)
 {
     cJSON *body = json_body(req, res);
     if (body != NULL)
-        start_job(req, res, body, "disk-usage", NULL, "nylm-disk-usage.service", 1);
-}
-
-/* ---- updates ------------------------------------------------------------- */
-
-/*
- * GET /api/server/updates: the update check (its job, and the packages it
- * found: null unless it ran and succeeded), the update job, the last full
- * upgrade (pacman.log), whether a reboot is needed and a job runs.
- */
-void server_updates(struct request *req, struct response *res)
-{
-    (void)req;
-    static const char *const units[] = { "nylm-updates-check.service", "nylm-update.service" };
-    cJSON *jobs = jobs_state(units, 2);
-    int busy = sysinfo_locked(JOBS_LOCK);
-    struct utsname u;
-    if (jobs == NULL || busy < 0 || uname(&u) != 0) {
-        json_error(res, 500, "can not read the jobs' state; see the server log");
-        return;
-    }
-    cJSON *check = cJSON_DetachItemFromArray(jobs, 0);
-    cJSON *update = cJSON_DetachItemFromArray(jobs, 0);
-    const cJSON *result = cJSON_GetObjectItemCaseSensitive(check, "result");
-    cJSON *packages = NULL;
-    if (jobs_ran(check) && cJSON_IsString(result) && strcmp(result->valuestring, "success") == 0) {
-        char *log = unit_log(units[0]);
-        packages = log != NULL ? sysinfo_updates(log) : NULL;
-    }
-    /* The end of the log has the latest upgrade (one is many lines). */
-    const char *pacman_log = sysinfo_read_tail("/var/log/pacman.log", 1024 * 1024);
-    long long last = pacman_log != NULL ? sysinfo_last_upgrade(pacman_log) : -1;
-
-    cJSON *out = cJSON_CreateObject();
-    if (out == NULL || !cJSON_AddItemToObject(out, "check", check) ||
-        !cJSON_AddItemToObject(out, "packages", packages != NULL ? packages : cJSON_CreateNull()) ||
-        !cJSON_AddItemToObject(out, "update", update) ||
-        (last >= 0 ? cJSON_AddNumberToObject(out, "last_upgrade", (double)last)
-                   : cJSON_AddNullToObject(out, "last_upgrade")) == NULL ||
-        cJSON_AddBoolToObject(out, "reboot_needed", reboot_needed(u.release)) == NULL ||
-        cJSON_AddBoolToObject(out, "busy", busy) == NULL) {
-        json_error(res, 500, "internal error");
-        return;
-    }
-    json_reply(res, 200, out);
-}
-
-/* POST /api/server/updates/check {password}: looks for updates. -> 202 */
-void server_updates_check(struct request *req, struct response *res)
-{
-    cJSON *body = json_body(req, res);
-    if (body != NULL)
-        start_job(req, res, body, "updates-check", NULL, "nylm-updates-check.service", 0);
-}
-
-/* POST /api/server/update {password}: updates every package. -> 202 */
-void server_update(struct request *req, struct response *res)
-{
-    cJSON *body = json_body(req, res);
-    if (body != NULL)
-        start_job(req, res, body, "update", NULL, "nylm-update.service", 1);
-}
-
-/* POST /api/server/reboot {password}: reboots, unless a job runs. -> 202 */
-void server_reboot(struct request *req, struct response *res)
-{
-    cJSON *body = json_body(req, res);
-    if (body == NULL || !audit_password_ok(body, res))
-        return;
-    int busy = sysinfo_locked(JOBS_LOCK);
-    if (busy != 0) {
-        json_error(res, busy < 0 ? 500 : 409,
-                   busy < 0 ? "can not tell whether a job is running; see the server log"
-                            : BUSY_MESSAGE);
-        return;
-    }
-    long long audit = audit_begin(server_db, req, "reboot", "");
-    if (audit < 0) {
-        json_error(res, 500, "can not write the audit log; nothing was done");
-        return;
-    }
-    int ok = action_run("reboot", NULL) == 0;
-    audit_end(server_db, audit, ok ? "ok: rebooting" : "failed: see the server log");
-    if (!ok) {
-        json_error(res, 502, "could not reboot; see the server log");
-        return;
-    }
-    json_reply(res, 202, cJSON_CreateObject());
+        start_job(req, res, body, "disk-usage", NULL, "nylm-disk-usage.service");
 }
 
 /* ---- backups ------------------------------------------------------------- */
@@ -615,7 +488,7 @@ void server_backup_start(struct request *req, struct response *res)
     }
     char unit[64];
     snprintf(unit, sizeof unit, "nylm-backup@%s.service", name);
-    start_job(req, res, body, "backup", name, unit, 1);
+    start_job(req, res, body, "backup", name, unit);
 }
 
 /* ---- services ------------------------------------------------------------ */
@@ -860,6 +733,28 @@ void server_wireguard_name(struct request *req, struct response *res)
         return;
     }
     json_reply(res, 200, cJSON_CreateObject());
+}
+
+/* ---- SSH logins --------------------------------------------------------- */
+
+/* GET /api/server/ssh: the latest SSH logins, accepted and failed, newest
+ * first (action ssh-logins). -> {logins: [{time, ok, method, user,
+ * invalid, address}]} */
+void server_ssh(struct request *req, struct response *res)
+{
+    (void)req;
+    char *text;
+    if (action_output("ssh-logins", NULL, SSH_MAX, &text, NULL) != 0) {
+        json_error(res, 502, "could not read sshd's journal; see the server log");
+        return;
+    }
+    cJSON *logins = sysinfo_ssh_logins(text);
+    cJSON *out = logins != NULL ? cJSON_CreateObject() : NULL;
+    if (out == NULL || !cJSON_AddItemToObject(out, "logins", logins)) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
 }
 
 /* ---- disks' health ------------------------------------------------------- */

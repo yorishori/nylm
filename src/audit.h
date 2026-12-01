@@ -27,4 +27,9 @@ long long audit_begin(sqlite3 *db, const struct request *req, const char *action
 /* Records an action's result ("ok..." or "failed: why"; logged too unless ok). */
 void audit_end(sqlite3 *db, long long id, const char *result);
 
+/* Replies with the app's latest AUDIT_LISTED actions, newest first:
+ * {actions: [{at, client, action, detail, result}]}. */
+#define AUDIT_LISTED 100
+void audit_reply(sqlite3 *db, struct response *res);
+
 #endif

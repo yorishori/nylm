@@ -178,13 +178,6 @@ function thumbList(hashes, alt) {
   return el("span", { class: "thumbs" }, hashes.map((h) => thumbImage(h, alt, "thumb small")));
 }
 
-/* "600 × 600 · JPEG · 2.4 KB" */
-function pictureFacts(p) {
-  const type = p.mime ? p.mime.replace("image/", "").toUpperCase() : "unknown type";
-  const size = p.width ? `${p.width} × ${p.height} · ` : "";
-  return `${size}${type} · ${showSize(p.size)}`;
-}
-
 /*
  * A new cover from a picture file: scaled to at most COVER_SIDE pixels and
  * made a JPEG of at most COVER_BYTES (scaledJpeg()). Resolves to
@@ -284,6 +277,7 @@ function busyText(o) {
   if (o.busy === "write") return "Writing changes to the files…";
   if (o.busy === "move") return "Moving files…";
   if (o.busy === "qobuz") return "Saving downloaded files…";
+  if (o.busy === "navidrome") return "Reading what Navidrome has…";
   return o.busy ? "Starting…" : "";
 }
 
@@ -825,7 +819,7 @@ async function albumsPage() {
     const test = FINDER_FILTERS.find(([key]) => key === finder.only)[2];
     const shown = rows.filter((r) => test(r.a, r.issues) && (!q || r.text.includes(q)));
     const by = finder.order;
-    shown.sort((x, y) => (by === "newest" ? (y.a.added || 0) - (x.a.added || 0)
+    shown.sort((x, y) => (by === "newest" ? addedAt(y.a) - addedAt(x.a)
                          : by === "year" ? String(x.a.date ?? "9999").localeCompare(String(y.a.date ?? "9999"))
                          : 0) ||
                          String(x.a.albumartist ?? "").localeCompare(String(y.a.albumartist ?? "")) ||
@@ -898,6 +892,18 @@ function issueChips(list) {
     list.map((i) => el("li", { class: `chip ${i.tone}` }, i.text)));
 }
 
+/* When an album came: when Navidrome added it if it has it (as of the
+ * last sync), else when nylm first saw it. */
+function addedAt(a) {
+  return a.nd_added || a.added || 0;
+}
+
+/* A read-only star: starred in Navidrome. */
+function star() {
+  return el("span", { class: "star", title: "Starred in Navidrome", role: "img",
+                      "aria-label": "starred in Navidrome" }, "★");
+}
+
 /* The first time any album was seen: the library's first scan. Albums seen
  * then are not new, however recent it was. */
 let firstSeen = 0;
@@ -912,7 +918,7 @@ function inboxItem(a, issues) {
       a.cover ? thumbImage(a.cover, "", "thumb")
               : el("span", { class: "thumb no-art", "aria-hidden": "true" }, "no cover"),
       el("span", { class: "inbox-text" },
-        el("strong", {}, a.album ?? "No album name"),
+        el("strong", {}, a.album ?? "No album name", a.starred ? [" ", star()] : null),
         el("span", { class: "muted" },
            `${a.albumartist ?? "No album artist"}${a.date ? ` · ${a.date}` : ""} · ` +
            plural(a.tracks, "track", "tracks")),
@@ -938,6 +944,7 @@ function proposalValue(p) {
 /* Accepts (queues) or dismisses proposal p; buttons are off meanwhile. */
 async function decide(p, accept, buttons) {
   buttons.forEach((b) => { b.disabled = true; });
+  buttons[accept ? 0 : 1].classList.add("working");
   try {
     const r = await api("POST", "/api/music/proposals/decide",
                         { track: p.track, field: p.field, accept });
@@ -948,7 +955,7 @@ async function decide(p, accept, buttons) {
     refresh();
   } catch (err) {
     handleError(err);
-    buttons.forEach((b) => { b.disabled = false; });
+    buttons.forEach((b) => { b.disabled = false; b.classList.remove("working"); });
   }
 }
 
@@ -996,7 +1003,7 @@ async function inboxPage() {
   const byName = new Map(albums.map((a) => [JSON.stringify([a.album, a.albumartist]), a]));
   firstSeen = albums.reduce((min, a) => Math.min(min, a.added || Infinity), Infinity);
   const rows = albums.map((a) => ({ a, issues: albumIssues(a) }));
-  const newest = (x, y) => (y.a.added || 0) - (x.a.added || 0) ||
+  const newest = (x, y) => addedAt(y.a) - addedAt(x.a) ||
                            String(x.a.albumartist).localeCompare(String(y.a.albumartist));
   const unsaved = rows.filter((r) => r.a.changed.length).sort(newest);
   const rest = rows.filter((r) => !r.a.changed.length);
@@ -1178,40 +1185,20 @@ function albumPictures(tracks) {
   };
 }
 
-/* One picture of the album: thumbnail, what it is, how many tracks have it;
- * useAll: null, or the button that makes it every track's cover. */
-function pictureCard(p, total, isNew, useAll) {
-  const on = isNew ? p.tracks : p.tracks.size;
-  return el("li", { class: isNew ? "card stack picture new" : "card stack picture" },
-    p.mime === null && !isNew
-      ? el("span", { class: "picture-none muted" }, "A type nylm does not show")
-      : thumbImage(p.hash, isNew ? "New cover" : p.type || "Picture", "picture-image"),
-    el("strong", {}, isNew ? "New cover" : p.type || "Picture"),
-    isNew ? el("p", { class: "edited-text small" }, "Not written yet: it replaces every picture.")
-          : el("p", { class: "muted small" }, pictureFacts(p)),
-    !isNew && p.description ? el("p", { class: "small note" }, p.description) : null,
-    el("p", { class: on === total ? "small" : "small differs-text" },
-       on === total ? `On every track` : `On ${on} of ${plural(total, "track", "tracks")}`),
-    isNew || p.mime === null ? null
-      : el("div", { class: "actions" },
-          el("a", { class: "btn", href: artUrl(p.hash, "full"), target: "_blank",
-                    rel: "noopener" }, "Full size"),
-          useAll));
-}
-
 /*
- * The album's pictures, and Set cover: a picture file is made a JPEG here
- * (see makeCover), shown, and queued for every track of album id. A stored
- * picture that is not every track's only one has Use on all tracks: a
- * JPEG the write service takes as it is is queued by its hash; any other
- * is made a JPEG and shown first, like a file.
+ * The buttons under the album's cover. Change cover…: a picture file is
+ * made a JPEG here (see makeCover), shown in a dialog, and queued for
+ * every track of album id. Use this cover on all tracks (only while the
+ * tracks' pictures differ): the cover shown, a JPEG the write service
+ * takes as it is, is queued by its hash; any other is made a JPEG and
+ * shown first, like a file.
  */
-function picturesSection(id, tracks, readOnly) {
+function coverButtons(id, tracks, row, readOnly) {
+  if (readOnly) return null;
   const { next, stored } = albumPictures(tracks);
   const file = el("input", { type: "file", accept: "image/*", hidden: true });
-  const preview = el("div", { class: "card stack", hidden: true });
   const choose = el("button", { class: "btn", type: "button", onclick: () => file.click() },
-                    "Set cover…");
+                    "Change cover…");
   const queued = (r) => {
     setStatus(r.queued ? `Cover queued for ${plural(r.queued, "track", "tracks")}`
                        : "Every track has this cover already");
@@ -1222,77 +1209,62 @@ function picturesSection(id, tracks, readOnly) {
     const { canvas, blob } = await makeCover(source);
     const error = el("p", { class: "form-error", role: "alert" });
     const use = el("button", { class: "btn go", type: "button" }, "Use as cover");
+    const cancel = el("button", { class: "btn", type: "button" }, "Cancel");
+    const box = el("dialog", { class: "cover-dialog" },
+      el("h2", {}, "New cover"),
+      canvas,
+      el("p", { class: "muted small" },
+         `${canvas.width} × ${canvas.height} · JPEG · ${showSize(blob.size)}`),
+      el("p", { class: "hint" }, "Queued for every track of the album; writing makes it " +
+                                 "each track's only picture."),
+      error,
+      el("div", { class: "actions" }, cancel, use));
+    const close = () => { box.close(); box.remove(); back.focus(); };
+    cancel.addEventListener("click", close);
+    box.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
     use.addEventListener("click", async () => {
-      use.disabled = true;
       error.textContent = "";
       try {
-        queued(await api("POST", "/api/music/cover", { album: id, image: await base64Of(blob) }));
+        const r = await working(use, async () =>
+          api("POST", "/api/music/cover", { album: id, image: await base64Of(blob) }));
+        box.close();
+        box.remove();
+        queued(r);
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 401 && handleError(err))) {
           error.textContent = err.message;
         }
-        use.disabled = false;
       }
     });
-    preview.replaceChildren(
-      el("h3", {}, "New cover"),
-      canvas,
-      el("p", { class: "muted small" },
-         `${canvas.width} × ${canvas.height} · JPEG · ${showSize(blob.size)}`),
-      el("p", { class: "hint" }, `Queued for every track of the album; writing makes it ` +
-                                 "each track's only picture."),
-      error,
-      el("div", { class: "actions" }, use,
-        el("button", { class: "btn", type: "button",
-                       onclick: () => { preview.hidden = true; back.focus(); } }, "Cancel")));
-    preview.hidden = false;
+    document.body.append(box);
+    box.showModal();
     use.focus();
   };
   file.addEventListener("change", async () => {
     const picked = file.files[0];
     file.value = "";
     if (!picked) return;
-    choose.disabled = true;
     try {
-      await showPreview(picked, choose);
+      await working(choose, () => showPreview(picked, choose));
     } catch (err) {
       setStatus(err.message, true);
-    } finally {
-      choose.disabled = false;
     }
   });
-  const useAll = (p) => {
-    if (readOnly || p.mime === null ||
-        tracks.every((t) => JSON.stringify(plannedPictures(t)) === JSON.stringify([p.hash]))) {
-      return null;
-    }
-    const button = el("button", { class: "btn", type: "button", onclick: async () => {
-      button.disabled = true;
-      try {
-        if (p.mime === "image/jpeg" && p.size <= COVER_BYTES) {
-          queued(await api("POST", "/api/music/cover", { album: id, hash: p.hash }));
-        } else {
-          const r = await fetch(artUrl(p.hash, "full"), { credentials: "same-origin" });
-          if (!r.ok) throw new Error(`The picture could not be loaded (${r.status}).`);
-          await showPreview(await r.blob(), button);
-        }
-      } catch (err) {
-        handleError(err);
-      } finally {
-        button.disabled = false;
+  const shown = !next && row.mixed_art ? stored.find((p) => p.hash === row.cover) : null;
+  const useAll = shown && shown.mime !== null ? el("button", {
+    class: "btn", type: "button",
+    title: "Makes it every track's only picture (queued until written).",
+    onclick: () => working(useAll, async () => {
+      if (shown.mime === "image/jpeg" && shown.size <= COVER_BYTES) {
+        queued(await api("POST", "/api/music/cover", { album: id, hash: shown.hash }));
+      } else {
+        const r = await fetch(artUrl(shown.hash, "full"), { credentials: "same-origin" });
+        if (!r.ok) throw new Error(`The picture could not be loaded (${r.status}).`);
+        await showPreview(await r.blob(), useAll);
       }
-    } }, "Use on all tracks");
-    button.title = "Makes it every track's only picture (queued until written).";
-    return button;
-  };
-  const list = el("ul", { class: "pictures" },
-    next ? pictureCard(next, tracks.length, true, null) : null,
-    stored.map((p) => pictureCard(p, tracks.length, false, useAll(p))));
-  return el("section", { class: "section" },
-    el("header", {}, el("h2", {}, "Pictures ", el("span", { class: "count" }, stored.length))),
-    readOnly ? null : el("div", { class: "actions" }, choose, file),
-    preview,
-    next || stored.length ? list : el("p", { class: "empty" }, "No track has a picture."));
+    }).catch(handleError),
+  }, "Use this cover on all tracks") : null;
+  return el("div", { class: "actions cover-actions" }, choose, useAll, file);
 }
 
 function trackOrder(a, b) {
@@ -1372,7 +1344,8 @@ function sharedTags(id, tracks, readOnly, redraw) {
   return el("section", { class: "shared" },
     el("h3", {}, "Album"),
     el("table", { class: "fields" }, el("tbody", {}, rows)),
-    el("p", { class: "hint" }, "A change here goes on every track."));
+    el("p", { class: "hint" }, "A change here goes on every track."),
+    straysLine(id, tracks, readOnly));
 }
 
 /* The tracks: number, title, artist, and each shared tag the tracks differ in. */
@@ -1381,14 +1354,18 @@ function trackList(tracks, readOnly, saveEdits) {
   const differ = ALBUM_COLUMNS.filter((f) =>
     new Set(tracks.map((t) => JSON.stringify(planned(t, f) ?? null))).size > 1);
   const columns = ["discnumber", "tracknumber", "title", "artist", ...differ];
+  const stars = tracks.some((t) => t.starred);
   return el("section", { class: "track-list" },
     el("h3", {}, "Tracks ", el("span", { class: "count" }, tracks.length)),
     el("div", { class: "grid-wrap" },
       el("table", { class: "grid tracks" },
         el("thead", {}, el("tr", {},
+          stars ? el("th", { scope: "col", class: "col-star" },
+                     el("span", { class: "visually-hidden" }, "Starred")) : null,
           columns.map((f) => el("th", { scope: "col", class: `col-${f}` }, FIELDS[f].label)))),
         el("tbody", {}, tracks.map((t) =>
           el("tr", { class: Object.keys(t.pending).length ? "pending" : "" },
+            stars ? el("td", { class: "col-star" }, t.starred ? star() : null) : null,
             columns.map((f) => trackCell(tracks, t, f, readOnly, common, saveEdits))))))));
 }
 
@@ -1488,6 +1465,7 @@ function saveBar(id, tracks, o) {
       return;
     }
     save.disabled = true;
+    save.classList.add("working");
     try {
       await api("POST", "/api/music/save", { track: id });
       setStatus("Saving to the files…");
@@ -1495,6 +1473,7 @@ function saveBar(id, tracks, o) {
     } catch (err) {
       handleError(err);
       save.disabled = false;
+      save.classList.remove("working");
     }
   });
   return el("div", { class: "save-bar" },
@@ -1574,13 +1553,14 @@ async function albumPage(id) {
       next ? navButton(backTo === "inbox" ? "Next in inbox →" : "Next album →",
                        `#/album/${next}`) : null),
     el("header", { class: "album-top" },
-      bigCover(row),
+      el("div", { class: "cover-box" }, bigCover(row), coverButtons(id, tracks, row, readOnly)),
       el("div", { class: "album-title" },
-        el("h2", {}, name ?? "No album name"),
+        el("h2", {}, name ?? "No album name", row.starred ? [" ", star()] : null),
         el("p", { class: "by" }, artist ?? "No album artist"),
         el("p", { class: "muted" },
            [planned(tracks[0], "date"), plural(tracks.length, "track", "tracks"),
-            row.added ? `first seen ${showTime(row.added)}` : null].filter(Boolean).join(" · ")),
+            row.nd_added ? `in Navidrome since ${showTime(row.nd_added)}`
+              : row.added ? `first seen ${showTime(row.added)}` : null].filter(Boolean).join(" · ")),
         issues.length ? issueChips(issues)
                       : el("ul", { class: "chips" }, el("li", { class: "chip ok" }, "Complete")),
         searchButtons(artist, name))),
@@ -1592,8 +1572,6 @@ async function albumPage(id) {
     el("div", { class: "album-body" },
       sharedTags(id, tracks, readOnly, redraw),
       trackList(tracks, readOnly, saveEdits)),
-    picturesSection(id, tracks, readOnly),
-    straysSection(id, tracks, readOnly),
     savedBefore(history),
     everyTag(id, tracks, readOnly, redraw, saveEdits),
     readOnly || !o.available ? null
@@ -1610,37 +1588,34 @@ const STRAYS_ABOUT = "Stray tags are copies of the disc and track numbers and th
   "writes, so a stale one hides nylm's value. Writing a disc number, track number or date " +
   "removes that tag's stray copies.";
 
-/* The album's stray tags, if its files have any: which, and a button that
- * queues their removal (the album must have no pending change and no
- * missing or invalid tag). */
-function straysSection(id, tracks, readOnly) {
+/* The album's stray tags, if its files have any: which, and Remove stray
+ * tags, which queues their removal (the album must have no pending
+ * change and no missing or invalid tag). null if none has any. */
+function straysLine(id, tracks, readOnly) {
   const withStrays = tracks.filter((t) => t.strays);
   if (!withStrays.length) return null;
   const keys = [...new Set(withStrays.flatMap((t) => t.strays.split(" ")))];
   const queued = withStrays.every((t) => STRAYS_FIELD in t.pending);
   const clean = el("button", {
-    class: "btn", type: "button", disabled: readOnly || queued,
+    class: "btn", type: "button", disabled: readOnly || queued, title: STRAYS_ABOUT,
     onclick: async () => {
-      if (!sure("Remove the stray tags of this album's files? The change is queued; nothing " +
-                "is written until you write it.")) return;
-      clean.disabled = true;
+      if (!await sure("Remove the stray tags of this album's files? The change is queued; nothing " +
+                "is written until you save it.", "Remove stray tags")) return;
       try {
-        const r = await api("POST", "/api/music/fix/strays", { album: id });
+        const r = await working(clean, () => api("POST", "/api/music/fix/strays", { album: id }));
         setStatus(`Queued: ${plural(r.queued, "track", "tracks")}. Save it from the album or Unsaved.`);
         await refresh();
       } catch (err) {
         handleError(err);
-        clean.disabled = false;
       }
     },
   }, "Remove stray tags");
-  return el("section", { class: "card stack" },
-    el("h2", {}, "Stray tags"),
-    el("p", {}, `${plural(withStrays.length, "track has", "tracks have")} stray tags: ` +
-                `${keys.join(", ")}.`),
-    el("p", { class: "muted small" }, STRAYS_ABOUT),
-    queued ? el("p", { class: "edited-text" }, "Their removal is queued: save it from the album or Unsaved.")
-           : el("div", { class: "actions" }, clean));
+  return el("div", { class: "strays-line" },
+    el("p", { class: "small" },
+       queued ? el("span", { class: "edited-text" }, "Removing the stray tags is queued.")
+              : [`Stray tags on ${plural(withStrays.length, "track", "tracks")}: `,
+                 el("span", { class: "muted" }, keys.join(", "))]),
+    queued ? null : clean);
 }
 
 /* Buttons that search other sites for the album, each in a new tab. */
@@ -1693,8 +1668,9 @@ function pendingText(c) {
 function discardButton(body, what, total, disabled) {
   const button = el("button", { class: "btn danger", type: "button", disabled,
                                 onclick: async () => {
-    if (!sure(`Discard ${what}: ${plural(total, "change", "changes")}?`)) return;
+    if (!await sure(`Discard ${what}: ${plural(total, "change", "changes")}?`, "Discard")) return;
     button.disabled = true;
+    button.classList.add("working");
     try {
       const r = await api("POST", "/api/music/discard", body);
       setStatus(`Discarded ${plural(r.discarded, "change", "changes")}`);
@@ -1702,6 +1678,7 @@ function discardButton(body, what, total, disabled) {
     } catch (err) {
       handleError(err);
       button.disabled = false;
+      button.classList.remove("working");
     }
   } }, `Discard ${what}`);
   return button;
@@ -2052,8 +2029,8 @@ function renameEditor(anchor, field, v) {
       error.textContent = `${spec.label} ${why}.`;
       return;
     }
-    if (!sure(`Change "${v.name}" to "${to}" on ${plural(v.tracks, "track", "tracks")}? ` +
-              "The changes are queued; nothing is written until you write them.")) return;
+    if (!await sure(`Change "${v.name}" to "${to}" on ${plural(v.tracks, "track", "tracks")}? ` +
+              "The changes are queued; nothing is written until you write them.", "Rename")) return;
     try {
       await changeName("/api/music/rename", { field, from: v.name, to });
       close(false);
@@ -2074,14 +2051,16 @@ function removeButton(field, v, busy) {
   const button = el("button", {
     class: "btn danger", type: "button", disabled: busy,
     onclick: async () => {
-      if (!sure(`Remove "${v.name}" from ${plural(v.tracks, "track", "tracks")}? ` +
-                "The changes are queued; nothing is written until you write them.")) return;
+      if (!await sure(`Remove "${v.name}" from ${plural(v.tracks, "track", "tracks")}? ` +
+                "The changes are queued; nothing is written until you write them.", "Remove")) return;
       button.disabled = true;
+      button.classList.add("working");
       try {
         await changeName("/api/music/remove", { field, name: v.name });
       } catch (err) {
         handleError(err);
         button.disabled = false;
+        button.classList.remove("working");
       }
     },
   }, "Remove");
@@ -2288,9 +2267,10 @@ function mergeButton(field, into, others, disabled) {
     class: "btn go", type: "button", disabled,
     "aria-label": `Change ${names} to "${into.value}"`,
     onclick: async () => {
-      if (!sure(`Change ${names} to "${into.value}" on ${plural(tracks, "track", "tracks")}? ` +
-                "The changes are queued; nothing is written until you write them.")) return;
+      if (!await sure(`Change ${names} to "${into.value}" on ${plural(tracks, "track", "tracks")}? ` +
+                "The changes are queued; nothing is written until you write them.", "Merge")) return;
       button.disabled = true;
+      button.classList.add("working");
       try {
         const r = await api("POST", "/api/music/merge",
                             { field, from: others.map((v) => v.value), to: into.value });
@@ -2300,6 +2280,7 @@ function mergeButton(field, into, others, disabled) {
       } catch (err) {
         handleError(err);
         button.disabled = false;
+        button.classList.remove("working");
       }
     },
   }, "Use this one");
@@ -2444,6 +2425,7 @@ function fixResult(last, why, queue) {
 function fixSection(key, title, about, controls, path, body, busy, why) {
   const run = async (dry, button) => {
     button.disabled = true;
+    button.classList.add("working");
     try {
       fixResults[key] = { dry, r: await api("POST", path, { ...body(), dry }) };
       if (!dry) valueCache.clear();
@@ -2451,6 +2433,7 @@ function fixSection(key, title, about, controls, path, body, busy, why) {
     } catch (err) {
       handleError(err);
       button.disabled = false;
+      button.classList.remove("working");
     }
   };
   const preview = el("button", { class: "btn go", type: "button", disabled: busy },
@@ -2560,6 +2543,7 @@ function straysFix(busy) {
     class: "btn", type: "button",
     onclick: async () => {
       dry.disabled = true;
+      dry.classList.add("working");
       try {
         strayDryRun = await api("GET", "/api/music/strays");
         delete fixResults.strays;
@@ -2567,15 +2551,17 @@ function straysFix(busy) {
       } catch (err) {
         handleError(err);
         dry.disabled = false;
+        dry.classList.remove("working");
       }
     },
   }, "Dry run");
   const run = el("button", {
     class: "btn go", type: "button", disabled: busy,
     onclick: async () => {
-      if (!sure("Remove the stray tags of every album whose tags are all valid and written? " +
-                "The changes are queued; nothing is written until you write them.")) return;
+      if (!await sure("Remove the stray tags of every album whose tags are all valid and written? " +
+                "The changes are queued; nothing is written until you write them.", "Clean up")) return;
       run.disabled = true;
+      run.classList.add("working");
       try {
         fixResults.strays = await api("POST", "/api/music/fix/strays", {});
         strayDryRun = null;
@@ -2584,6 +2570,7 @@ function straysFix(busy) {
       } catch (err) {
         handleError(err);
         run.disabled = false;
+        run.classList.remove("working");
       }
     },
   }, "Clean up");
@@ -2722,13 +2709,12 @@ function undoable(changes) {
 /* Undo of write run for the album of track: the replaced values are
  * queued (nothing is written), then the album opens to save them. */
 function undoButton(run, track) {
-  const button = el("button", { class: "btn", type: "button" }, "Undo…");
+  const button = el("button", { class: "btn mini danger", type: "button" }, "Undo…");
   button.addEventListener("click", async () => {
-    if (!sure("Put back the values this save replaced? They are kept as unsaved changes; " +
-              "nothing is written until you save them.")) return;
-    button.disabled = true;
+    if (!await sure("Put back the values this save replaced? They are kept as unsaved changes; " +
+              "nothing is written until you save them.", "Undo")) return;
     try {
-      const r = await api("POST", "/api/music/undo", { run, track });
+      const r = await working(button, () => api("POST", "/api/music/undo", { run, track }));
       setStatus((r.queued ? `Undo: ${plural(r.queued, "change", "changes")} to save`
                           : "Nothing to put back") +
                 (r.skipped ? ` (${r.skipped} left: changed since, or already unsaved)` : ""));
@@ -2736,7 +2722,6 @@ function undoButton(run, track) {
       go(`#/album/${track}`);
     } catch (err) {
       handleError(err);
-      button.disabled = false;
     }
   });
   return button;
@@ -2756,7 +2741,7 @@ function groupBy(list, key) {
 
 /* A group of written changes that opens and closes (foldGroup): the label,
  * how many changes and how many failed or warned. */
-function historyGroup(label, changes, content) {
+function historyGroup(label, changes, content, aside) {
   const failed = changes.filter((c) => c.state === "failed").length;
   const warned = changes.filter((c) => c.state === "warning").length;
   return foldGroup([
@@ -2764,11 +2749,12 @@ function historyGroup(label, changes, content) {
     el("span", { class: "count" }, String(changes.length)),
     failed ? el("span", { class: "due late" }, ` ${failed} failed`) : null,
     warned ? el("span", { class: "due today" }, ` ${warned} warned`) : null,
-  ], content);
+  ], content, aside);
 }
 
 /* The written changes by write (by day before nylm numbered them), then
- * album (with Undo), then track; each opens and closes. A track a scan
+ * album (Open album and Undo at the right of its pill), then track; each
+ * opens and closes. A track a scan
  * removed is in "No longer in the library". */
 function historyList(history) {
   const day = (c) => {
@@ -2790,11 +2776,10 @@ function historyList(history) {
     groupBy(list, album).map(([key, changes]) => historyGroup(
       key === "" ? "No longer in the library"
                  : `${changes[0].album ?? "No album name"} · ${changes[0].albumartist ?? "No album artist"}`,
-      changes, () => el("div", { class: "stack" },
-        key !== "" && undoable(changes)
-          ? el("div", { class: "actions" }, undoButton(changes[0].run, changes[0].track))
-          : null,
-        tracks(changes)))));
+      changes, () => tracks(changes),
+      key === "" ? null
+        : [navButton("Open album", `#/album/${changes[0].track}`, "mini"),
+           undoable(changes) ? undoButton(changes[0].run, changes[0].track) : null])));
   return el("ul", { class: "fold-list" },
     groupBy(history, day).map(([d, changes]) =>
       historyGroup(when(d, changes), changes, () => albums(changes))));

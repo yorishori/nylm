@@ -149,9 +149,11 @@ cJSON *sysinfo_smart(const char *text);
  * starting with a letter or digit (deploy/lib.sh: valid_container). */
 int sysinfo_container_valid(const char *s);
 
-/* Docker's time ("2026-10-04T12:00:00.123456789Z", UTC) -> unix seconds;
- * -1 for its "never" (year 1) or anything else. */
-long long sysinfo_docker_time(const char *s);
+/* An RFC 3339 time as Docker and Navidrome write it
+ * ("2026-10-04T12:00:00.123456789Z", or with "+02:00" for Z) -> unix
+ * seconds; -1 for Docker's "never" (year 1), before 1970, or anything
+ * else. */
+long long sysinfo_time(const char *s);
 
 /* Docker's size ("12.5MiB", "1.2GB", "0B") -> bytes; -1 if not one. */
 double sysinfo_docker_size(const char *s);
@@ -191,19 +193,18 @@ cJSON *sysinfo_wireguard(const char *text);
 /* A WireGuard public key: 44 characters of base64 ending in '='. */
 int sysinfo_wg_key_valid(const char *s);
 
-/* ---- updates ------------------------------------------------------------- */
+/* ---- SSH logins ---------------------------------------------------------- */
 
-/* The end of a file (its last max bytes at most), NUL-terminated in the
- * arena; NULL if it can not be read (logged). */
-char *sysinfo_read_tail(const char *path, size_t max);
-
-/* The update check's log (checkupdates: "name old -> new" lines, after the
- * journal's prefix) -> [{name, old, new}], at most SYSINFO_MAX_UPDATES. */
-#define SYSINFO_MAX_UPDATES 5000
-cJSON *sysinfo_updates(const char *log);
-
-/* The time of the last "starting full system upgrade" in pacman.log text
- * ("[2026-10-04T12:00:00+0200] [PACMAN] ..."), unix seconds; -1 if none. */
-long long sysinfo_last_upgrade(const char *text);
+/*
+ * sshd's journal (action ssh-logins: "SECONDS.MICROS HOST IDENT[PID]:
+ * MESSAGE" lines, oldest first) -> its logins, newest first, at most
+ * SYSINFO_MAX_SSH: [{time, ok, method, user, invalid, address}] from
+ * "Accepted|Failed METHOD for [invalid user ]USER from ADDRESS port N ...".
+ * Other lines, and lines whose parts are not what sshd writes, are
+ * skipped. NULL only when out of memory.
+ */
+#define SYSINFO_MAX_SSH      50
+#define SYSINFO_SSH_USER_MAX 64 /* bytes */
+cJSON *sysinfo_ssh_logins(const char *text);
 
 #endif

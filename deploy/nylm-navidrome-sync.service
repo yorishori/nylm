@@ -1,0 +1,19 @@
+[Unit]
+Description=nylm Navidrome sync
+Documentation=file:///usr/local/share/nylm/README.md
+
+# Started from the web app (root action job-start), every night by
+# nylm-navidrome-sync.timer, or by hand:
+#   sudo systemctl start nylm-navidrome-sync
+# Has Navidrome scan the library, then reads what it has (every song and
+# album, when each was added and starred) into nylm's music database, for
+# the Navidrome tab and the Library's stars. Never touches a music file.
+[Service]
+Type=oneshot
+User=nylm
+Group=nylm
+EnvironmentFile=/etc/nylm.conf
+ExecStart=/usr/local/bin/nylm navidrome-sync
+WorkingDirectory=/var/lib/nylm
+Nice=10
+IOSchedulingClass=idle

@@ -37,8 +37,8 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    HTTPS only; `install.sh` runs the `openssl` command to make the
    certificate; and (approved 2026-11-26) zlib (`zlib`), for gzip answers.
    (approved) The server app's actions and jobs run these distro tools:
-   `pacman-contrib` (checkupdates, which needs `fakeroot`), `smartmontools`,
-   `wireguard-tools`, `zstd`, and `rsync` for copying backups to a PC.
+   `smartmontools`, `wireguard-tools`, `zstd`, and `rsync` for copying
+   backups to a PC.
    NEVER add another library, tool, framework, package manager or build step,
    and NEVER copy library source into the repo, without the user's explicit
    approval.
@@ -61,12 +61,15 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    app is a plain `#/<app>/...` link). Home is `public/home.js`.
    `public/<app>/index.html` only redirects old links. Anything more than
    one app needs (helpers, session, router, dropdown, calendar, colour
-   picker, `steppedList`, `watchRunning`) lives in `public/common.js`.
+   picker, `steppedList`, `watchRunning`, the question dialog `sure()`,
+   the waiting signs `loadingNote()` and `working()`) lives in
+   `public/common.js`.
    The look shared by all apps is in `public/style.css`; each app's own
    look is in its `<app>.css`, which may import a look shared by some apps
    (`public/catalogue.css`, the dark look of Library and Music). Every page
    works on a phone and on a desk: test both widths. Use the common
-   dropdown and calendar, never native `<select>` or date inputs. Data goes in with `textContent` /
+   dropdown and calendar, never native `<select>` or date inputs, and
+   `sure()`, never `confirm()`. Data goes in with `textContent` /
    `createTextNode` (the `el()` helper) and NEVER with `innerHTML`,
    `outerHTML`, `insertAdjacentHTML`, `document.write` or `eval`.
 3. NEVER add inline `<script>`, inline `style=""` attributes or `on*=""`

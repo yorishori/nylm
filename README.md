@@ -20,8 +20,14 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 - The frontend (`public/`) builds the whole UI in JavaScript on one page:
   `common.js` has the app bar, the session and the router, and loads each
   app (an ES module) when it is first opened (`#/plants/...`); the server
-  only serves files and JSON. The Jobs button in the bar shows what runs,
-  in every app.
+  only serves files and JSON. In the bar, the brand opens the app picker
+  and the name of the app showing is beside it; the Jobs button shows
+  what runs, in every app. Home (`home.js`) is a card per app in that
+  app's look, with no request, so it shows at once. Every page works on a
+  phone and on a desk. A question before something that can not be undone
+  is a dialog in the app's own look (`sure()`), never the browser's. A
+  page that takes a moment dims, with a bar on top; a part still loading
+  shows a spinner, and a button at work spins.
 - Files from `public/` carry an ETag: the browser keeps them and asks each
   time whether they changed (304 Not Modified when they did not). Text
   files and JSON of 1 KiB or more go as gzip (zlib) to a browser that
@@ -34,7 +40,9 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 - Background work is a job: a systemd unit of its own (the music services,
   the server app's jobs; `src/jobs.c`), started from the web app by one
   root action, `job-start UNIT`, which starts only nylm's jobs
-  (`deploy/lib.sh`, the same list). `GET /api/jobs` has every app's jobs
+  (`deploy/lib.sh`, the same list), by a timer (the nightly music scan
+  and MusicBrainz lookups) or by udev (a DAP plugged in).
+  `GET /api/jobs` has every app's jobs
   and what systemd says of each now, for one view of what runs.
 
 ## Where things are
@@ -48,7 +56,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/router.c`    | route table: method, path, handler, login required       |
 | `src/api_*.c`     | handlers, one file per feature                           |
 | `src/care.c`      | plant care dates: when a care rule is next due           |
-| `src/notes.c`     | the notes app's ids, and names for clashing tags         |
+| `src/notes.c`     | the notes app's ids                                      |
 | `src/music.c`     | music folder, lock, `nylm music-scan` and `music-write`  |
 | `src/move.c`      | the naming rule, `nylm music-move`                       |
 | `src/dupes.c`     | when two names are the same, for the duplicates          |
@@ -57,6 +65,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/musicbrainz*.c` | `nylm-musicbrainz`, album ids and genres from MusicBrainz |
 | `src/https.c`     | HTTP client: HTTPS (libssl) for the two services above, plain HTTP to Navidrome |
 | `src/navidrome.c` | Navidrome's Subsonic API: login, calls, song paths       |
+| `src/navidrome_sync.c` | `nylm navidrome-sync`: Navidrome's songs and albums into the cache |
 | `src/dap.c`       | DAPs: the USB drives with FAT or exFAT, from /sys and udev |
 | `src/dapsync.c`   | `nylm dap-sync`: the selection copied to the DAP; `nylm dap-plug` |
 | `src/tags.c`      | music file tags through TagLib: read, write, verify      |
@@ -191,14 +200,13 @@ Quick reminders and notes (`src/api_notes.c`, `public/notes/`). Reminders
 are one line each (200 bytes), added and ticked off. Notes have no title,
 up to 20000 bytes of text with a little Markdown (`#` headings, `**bold**`,
 `*italic*`, `` `code` ``, lists, `- [ ]` tasks ticked in place, `>`
-quotes, ```` ``` ```` code blocks; never HTML), and up to 20 tags. Tags
-have a name and a colour from the palette. The app is the list (search,
-tags, the reminders, then the notes, newest first, each its first line as
-a title) and a note beside it on a wide screen, or on its own on a phone:
-read, its tasks ticked in place, Edit, Delete. Ticking a reminder off has
-Undo (it adds it again, as a new one). Edit tags (`#/tags`) renames,
-recolours, deletes and adds tags. The look follows the device: paper by
-day, ink when it is dark.
+quotes, ```` ``` ```` code blocks; never HTML). The app is the list
+(search, the reminders, then the notes, newest first, each its first line
+as a title) and a note beside it on a wide screen, or on its own on a
+phone: read, its tasks ticked in place, Edit, Delete. Ticking a reminder
+off has Undo (it adds it again, as a new one). The look follows the
+device: paper by day, ink when it is dark. (Notes had tags until notes
+migration 2 removed them.)
 
 Each device keeps everything in the browser (IndexedDB) and works on that,
 with or without the server; logging out clears it. One call,
@@ -206,8 +214,7 @@ with or without the server; logging out clears it. One call,
 and brings back every row changed since the device's last sync, 100 at a
 time. Ids are made by the device (32 hex characters) and every row has a
 rev, the value of one counter when it last changed. When two devices
-changed the same thing: a removed reminder stays removed; a tag's latest
-change wins, and a name another tag has gets a number ("work 2"); a note
+changed the same thing: a removed reminder stays removed; a note
 edited from an older rev keeps the server's note and comes back as a new
 note next to it (nothing is lost), and removing such a note does nothing.
 A change sent twice changes nothing. Removed rows stay, emptied, so other
@@ -293,7 +300,7 @@ suggestions (below) with Accept and Dismiss, then the albums with
 unsaved changes, those that break the minimum (a required tag missing or
 invalid, the date or compilation differing between tracks, a track
 without a cover, covers that differ, several artists without being a
-compilation), newest first (`added`), then those without a genre
+compilation), newest first (Navidrome's `nd_added`, else `added`), then those without a genre
 (encouraged, not required); each opens its album. The album page: the
 cover, the names and what is wrong; Save to files (that album's changes
 only) and Discard; the album's tags, set for every track at once, genres
@@ -305,12 +312,14 @@ never moves a file: that is Files, a job of its own. Albums finds an
 album: a search (album, album artist, year, genres, composers), a filter
 (all, needs work, not saved, no genre, no cover, new) and an order (A-Z,
 newest, by year); each opens its page. The album page also has buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
-(in a new tab), its pictures (each once: type, size, on how many tracks, full
-size) with Set cover, and every track with every tag, edited in place, under an album line
+(in a new tab), Change cover… under the cover (and Use this cover on all
+tracks while the tracks' pictures differ), Remove stray tags at the foot
+of the album's form when its files have some, a read-only ★ on what is
+starred in Navidrome, and every track with every tag, edited in place, under an album line
 that sets a tag for every track at once (not the tags each track has its
 own: disc, track, title, BPM, ISRC, MusicBrainz track; for BPM it has
 Clear all, which removes the BPM of every track);
-a value that differs from the rest of the album is outlined in red. Set
+a value that differs from the rest of the album is outlined in red. Change
 cover reads a picture file in the browser, scales it to at most 1200
 pixels on a canvas and makes it a JPEG of at most 700 KiB, shows it, and
 queues it.
@@ -359,7 +368,7 @@ artist is left alone. Clean up stray tags, every album at once: Dry run
 (`GET /api/music/strays`) lists the albums whose files have stray tags,
 those it takes and those it leaves alone (why); Clean up (`POST
 /api/music/fix/strays {}`, or `{album}` from the album page, which
-shows an album's stray tags) queues, as one batch, a change (field
+says which stray tags its files have) queues, as one batch, a change (field
 `strays`) that removes all the stray tags of each such track, only for
 albums with no pending change and no missing or invalid tag. Album ids
 and genres from MusicBrainz (below). Files: the naming
@@ -370,7 +379,8 @@ and what the moves did (`GET /api/music/moves`). Duplicates shows a chip
 per list with its count. Qobuz: connect, download albums,
 and what came of each download. History: the
 written changes with their results, by save (by day before saves were
-numbered), then album (with Undo), then track. Stats: library counts,
+numbered), then album (Open album and a red Undo at the right of its
+pill), then track. Stats: library counts,
 albums by genre (a donut of the 12 largest, the rest as "other", and
 every genre in a table) and by year (`GET /api/music/charts`, from the
 files' tags), and the rules.
@@ -431,7 +441,7 @@ A new album cover is a JPEG of at most 700 KiB, sent as base64 in JSON
 checks only that it is base64 and starts like a JPEG, stores it in the
 art folder, and queues a `picture` change (its hash) for every track of
 the album. A picture already stored can be used the same way by its hash
-(`{album, hash}`, Use on all tracks under it) when it is a JPEG of at
+(`{album, hash}`, Use this cover on all tracks) when it is a JPEG of at
 most 700 KiB, as it is; any other the browser makes a JPEG and sends like
 an upload. The write service checks that the stored bytes still have
 that hash and decode completely (which makes the thumbnail), then
@@ -540,11 +550,25 @@ keeps it (`POST /api/music/navidrome/login`, nylm's password again,
 audited) once Navidrome accepts it, in `music.db` (`navidrome_account`),
 as the token login needs the password itself; it never goes to the
 browser, the log or Navidrome (each call sends MD5(password + a new
-salt)). The tab lists Navidrome's starred albums and songs and its
-playlists (`GET /api/music/navidrome/starred`, `.../playlists`,
-`.../playlist?id=`), each matched to nylm's library: a song by its path
-(turn on Report Real Path for the player `nylm` in Navidrome: Settings,
-Players), an album by its name and album artist.
+salt)). A song is matched to nylm's library by its path (turn on Report
+Real Path for the player `nylm` in Navidrome: Settings, Players).
+
+The sync (`nylm navidrome-sync`, `nylm-navidrome-sync.service`, every
+night at 04:50 by `nylm-navidrome-sync.timer`, which `install.sh`
+enables with both `NYLM_MUSIC` and `NYLM_NAVIDROME`, or Scan in
+Navidrome on the tab: `POST /api/music/navidrome/sync`, nylm's password
+again, audited) holds the library lock, has Navidrome scan, then reads
+every song (`search3`, 500 a call) and album (`getAlbumList2`) into
+`music.db` (`navidrome_songs`, `navidrome_albums`, `navidrome_sync`),
+with when each was added and starred. The tab shows from it how the two
+compare (`GET /api/music/navidrome`: in both, only in nylm, only in
+Navidrome, starred, Navidrome's last scan) and what differs (`GET
+/api/music/navidrome/differences`, the first 200 each way). The Library
+shows a read-only star on an album or track starred in Navidrome, and
+orders "newest" by when Navidrome added the album (`nd_added`), else by
+when nylm first saw it. The DAP still asks Navidrome live for its
+starred albums and songs and playlists (`GET
+/api/music/navidrome/starred`, `.../playlists`).
 
 Navidrome's scans (`navidrome_scans`): Navidrome matches a moved file to
 the one it knew by its tags (its persistent id: the MusicBrainz track id,
@@ -558,7 +582,8 @@ until `getScanStatus` says it ended (at most an hour). When Navidrome
 does not answer, the server refuses Write and Move (502; 409 without a
 login) and the services change nothing; a scan after the files changed
 that fails is recorded, and the Files and Unsaved tabs say to start one
-in Navidrome by hand. The Navidrome tab lists the last 20.
+in Navidrome by hand. Each sync scans too. The Navidrome tab lists the
+last 20.
 
 DAP (`src/dap.c`, `src/api_dap.c`, API under `/api/music/dap`): a digital
 audio player plugged into the server as a USB drive (mass storage). The
@@ -626,28 +651,33 @@ edited, but scans, writes, moves, Qobuz and unmounting wait (409).
 Maintenance of the machine nylm runs on (`src/api_server.c`, API under
 `/api/server`). Reads never ask for anything; everything that changes the
 machine asks for the password again and is recorded in the `audit` table
-of `server.db` (shown as the latest actions). Status that needs no root
+of `server.db` (shown on Maintenance). nylm never updates or reboots the
+machine: do that over SSH. Status that needs no root
 comes from `/proc`, `/sys` and `statvfs()` (parsed by `src/sysinfo.c`);
 what needs root goes through a root action.
 
-The app has five tabs. Overview: what needs attention, worst first (a
-service stopped or failed, a container unhealthy or exited, a reboot
-needed (a unit of `NYLM_UNITS` that is not installed shows on Services
-only), a disk or memory nearly full, a hot sensor, a backup that never
-ran, failed or is over 30 days old, an update that failed, a VPN peer
-that never connected, a source that could not be read), each with what
-fixes it (Log, Restart…, Reboot…, Back up now…); then the machine in
-figures. Services: the units and the containers. Network: WireGuard and
-the open ports. Storage: disks, their health and what takes the room.
-Maintenance: updates, reboot, backups and the latest actions. Every list
-is rows of status (a dot and a word), name, details and buttons; a log
-opens in a sheet over the page, and a root action asks for the password
-in a dialog (`public/server/server.css` has the look).
+The app has five tabs. Overview, read only: whether each service and
+container is up (nylm's own jobs only when one failed), the ports open
+beyond this machine, the latest SSH logins, and the machine in figures
+(uptime, load, memory, disks, the hottest sensor, the newest backup, and
+what SMART worries about). Services: the units and the containers.
+Network: WireGuard, the open ports and the SSH logins. Storage: disks,
+their health, what takes the room, and the backups. Maintenance: what
+nylm did, newest first, by app: the actions recorded in Server's and in
+Library and Music's audit tables (`GET /api/server/audit`,
+`GET /api/music/audit`), and each job's last run. Each section shows a
+spinner until its answer comes. Every list is rows of status (a dot and
+a word), name, details and buttons; a log opens in a sheet over the
+page, and a root action asks for the password in a dialog
+(`public/server/server.css` has the look).
 
-Host: host name, kernel, uptime, load, memory and swap, temperatures
-(`/sys/class/hwmon`), and "reboot needed" when the running kernel's
-modules folder (`/usr/lib/modules/$(uname -r)`) is gone, i.e. a newer
-kernel was installed. Disks: each filesystem on a disk (ext4, btrfs, xfs,
+SSH logins (`GET /api/server/ssh`, action `ssh-logins`: sshd's latest
+2000 journal lines, read only): the latest 50 accepted and failed logins,
+newest first: who (and whether that user exists), from which address,
+how and when.
+
+Host: host name, kernel, uptime, load, memory and swap, and temperatures
+(`/sys/class/hwmon`). Disks: each filesystem on a disk (ext4, btrfs, xfs,
 vfat, ...; each device once), its size and free space; network and pseudo
 filesystems are left out (a network mount that is gone would hang the
 server). Red from 90 % used, amber from 80 %. Disk health: each disk's
@@ -700,19 +730,6 @@ minutes old), its VPN address and traffic, and a name you give it
 ports: the listening TCP and unconnected UDP sockets of
 `/proc/net/{tcp,udp}{,6}` (no root), each with what it is: nylm,
 WireGuard, the container that publishes it, or a well-known service.
-
-Updates: Check (password; `nylm-updates-check.service` runs
-`checkupdates` as user nylm, which syncs a copy of the package databases,
-never the system's own, so nothing is ever half-upgraded) lists each
-package with an update, read back from the journal. Update now
-(password; `nylm-update.service`, a root job) runs `pacman -Sy
-archlinux-keyring` and then `pacman -Su`, unattended (`--noconfirm`), on
-its own: closing the page or restarting nylm does not stop it, and it is
-never stopped halfway. Read the Arch news first: an update that needs
-steps by hand fails or needs them after. The page shows the last full
-upgrade (from `/var/log/pacman.log`), the update's log, and whether a
-reboot is needed. Reboot (password, action `reboot`) is refused while a
-job runs; the page comes back when the server is up again.
 
 Backups: by hand, one entry at a time: `nylm` (nylm's data) and each
 entry of `NYLM_BACKUP` (an app: its folders). Back up now (password;
@@ -808,7 +825,8 @@ sudo systemctl start nylm-qobuz        # Qobuz: what the web app queued
 sudo systemctl start nylm-dap-sync     # copy the queued selection to the mounted DAP
 sudo systemctl start nylm-musicbrainz@ids     # MusicBrainz album ids, 10 albums
 sudo systemctl start nylm-musicbrainz@genres  # genres from MusicBrainz, 10 albums
-systemctl list-timers 'nylm-*'         # the nightly scan and MusicBrainz lookups
+sudo systemctl start nylm-navidrome-sync      # Navidrome scans; nylm reads its songs
+systemctl list-timers 'nylm-*'         # the nightly scan, lookups and Navidrome sync
 journalctl -u 'nylm-dap-plug@*'        # what a DAP did when it was plugged in
 sudo -u nylm env NYLM_DATA=/mnt/data/nylm NYLM_MUSIC=/mnt/data/music \
     nylm music-scan /mnt/data/music/Some/Album   # scan one folder or file
@@ -816,9 +834,6 @@ journalctl -u nylm-music-scan -u nylm-music-write -u nylm-music-move -u nylm-qob
     -u nylm-dap-sync -u 'nylm-musicbrainz@*'
 sudo systemctl start nylm-disk-usage    # measure the folders (see the Storage tab)
 journalctl -u nylm-disk-usage
-sudo systemctl start nylm-updates-check # list the package updates
-sudo systemctl start nylm-update       # update every package (what Update now does)
-journalctl -u nylm-updates-check -u nylm-update
 sudo systemctl start nylm-backup@davis  # back up an entry (nylm: nylm's data)
 journalctl -u nylm-backup@davis
 ```
@@ -846,6 +861,6 @@ Build needs `gcc`, `make` and the system libraries `sqlite` (3.44+), `cjson`,
 `taglib` (2.0+),
 `libjpeg-turbo`, `libpng` and `zlib`, linked dynamically: `pacman -Syu` brings their
 fixes. `make` builds `nylm`, `nylm-qobuz` and `nylm-musicbrainz`. The server app's root
-actions also use `smartmontools`, `wireguard-tools`, `pacman-contrib`,
-`fakeroot`, `zstd`, and `rsync` for the copy to your PC (`install.sh`
-installs them).
+actions also use `smartmontools`, `wireguard-tools`, `zstd`, and `rsync` for
+the copy to your PC (`install.sh` installs them; it also removes the
+actions, jobs and units of nylm's that are no longer in `deploy/`).

@@ -708,10 +708,10 @@ sync() {
 # nid N: the id 000...N (32 characters).
 nid() { printf '%032d' "$1"; }
 NOW=$(date +%s)
-R1=$(nid 1) N1=$(nid 2) N2=$(nid 3) T1=$(nid 4) T2=$(nid 5)
+R1=$(nid 1) N1=$(nid 2) N2=$(nid 3)
 REM="{\"kind\":\"reminder\",\"id\":\"$R1\",\"deleted\":false,\"text\":\"buy milk\",\"created\":1700000000}"
-TAG="{\"kind\":\"tag\",\"id\":\"$T1\",\"deleted\":false,\"name\":\"Work\",\"color\":\"mint\"}"
-NOTE="{\"kind\":\"note\",\"id\":\"$N1\",\"base\":0,\"deleted\":false,\"text\":\"# Hi\\n- [ ] eggs\",\"tags\":[\"$T1\"],\"created\":1700000000,\"updated\":1700000000}"
+NOTE="{\"kind\":\"note\",\"id\":\"$N1\",\"base\":0,\"deleted\":false,\"text\":\"# Hi\\n- [ ] eggs\",\"created\":1700000000,\"updated\":1700000000}"
+nquery "0" "notes have no tags" "SELECT count(*) FROM sqlite_master WHERE name = 'tags'"
 
 # validation: nothing is written
 expect 415 "sync needs json"    -b "$JAR" -d '{"since":0,"changes":[]}' "$B/api/notes/sync"
@@ -732,7 +732,8 @@ expect_body "at most 500 changes" "sync 501 changes message"
 sync "change not object"        400 0 '[1]'
 sync "change no kind"           400 0 "[{\"id\":\"$R1\",\"deleted\":true}]"
 sync "change bad kind"          400 0 "[{\"kind\":\"todo\",\"id\":\"$R1\",\"deleted\":true}]"
-expect_body "changes[0]: 'kind' must be reminder, note or tag" "change error names its index"
+expect_body "changes[0]: 'kind' must be reminder or note" "change error names its index"
+sync "change kind tag"          400 0 "[{\"kind\":\"tag\",\"id\":\"$R1\",\"deleted\":true}]"
 sync "change no id"             400 0 '[{"kind":"reminder","deleted":true}]'
 sync "change id short"          400 0 "[{\"kind\":\"reminder\",\"id\":\"$(printf '%031d' 0)\",\"deleted\":true}]"
 sync "change id long"           400 0 "[{\"kind\":\"reminder\",\"id\":\"$(printf '%033d' 0)\",\"deleted\":true}]"
@@ -749,111 +750,81 @@ sync "reminder two lines"       400 0 "[{\"kind\":\"reminder\",\"id\":\"$R1\",\"
 sync "reminder no created"      400 0 "[{\"kind\":\"reminder\",\"id\":\"$R1\",\"deleted\":false,\"text\":\"a\"}]"
 sync "reminder created 0"       400 0 "[{\"kind\":\"reminder\",\"id\":\"$R1\",\"deleted\":false,\"text\":\"a\",\"created\":0}]"
 N="\"kind\":\"note\",\"id\":\"$N1\",\"deleted\":false"
-sync "note no base"             400 0 "[{$N,\"text\":\"a\",\"tags\":[],\"created\":1,\"updated\":1}]"
-sync "note base negative"       400 0 "[{$N,\"base\":-1,\"text\":\"a\",\"tags\":[],\"created\":1,\"updated\":1}]"
+sync "note no base"             400 0 "[{$N,\"text\":\"a\",\"created\":1,\"updated\":1}]"
+sync "note base negative"       400 0 "[{$N,\"base\":-1,\"text\":\"a\",\"created\":1,\"updated\":1}]"
 sync "note removal no base"     400 0 "[{\"kind\":\"note\",\"id\":\"$N1\",\"deleted\":true}]"
-sync "note no text"             400 0 "[{$N,\"base\":0,\"tags\":[],\"created\":1,\"updated\":1}]"
-sync "note empty text"          400 0 "[{$N,\"base\":0,\"text\":\"\",\"tags\":[],\"created\":1,\"updated\":1}]"
-sync "note 20001 bytes"         400 0 "[{$N,\"base\":0,\"text\":\"$(printf '%020001d' 0)\",\"tags\":[],\"created\":1,\"updated\":1}]"
-sync "note tab"                 400 0 "[{$N,\"base\":0,\"text\":\"a\\tb\",\"tags\":[],\"created\":1,\"updated\":1}]"
-sync "note no tags"             400 0 "[{$N,\"base\":0,\"text\":\"a\",\"created\":1,\"updated\":1}]"
-sync "note tags string"         400 0 "[{$N,\"base\":0,\"text\":\"a\",\"tags\":\"$T1\",\"created\":1,\"updated\":1}]"
-TAGS21=$(i=0; printf '['; while [ $i -lt 21 ]; do
-    [ $i -gt 0 ] && printf ','
-    printf '"%032d"' "$i"; i=$((i + 1)); done; printf ']')
-sync "note 21 tags"             400 0 "[{$N,\"base\":0,\"text\":\"a\",\"tags\":$TAGS21,\"created\":1,\"updated\":1}]"
-sync "note bad tag id"          400 0 "[{$N,\"base\":0,\"text\":\"a\",\"tags\":[\"x\"],\"created\":1,\"updated\":1}]"
-sync "note tag twice"           400 0 "[{$N,\"base\":0,\"text\":\"a\",\"tags\":[\"$T1\",\"$T1\"],\"created\":1,\"updated\":1}]"
-sync "note no updated"          400 0 "[{$N,\"base\":0,\"text\":\"a\",\"tags\":[],\"created\":1}]"
-sync "note created string"      400 0 "[{$N,\"base\":0,\"text\":\"a\",\"tags\":[],\"created\":\"1\",\"updated\":1}]"
-T="\"kind\":\"tag\",\"id\":\"$T1\",\"deleted\":false"
-sync "tag no name"              400 0 "[{$T,\"color\":\"mint\"}]"
-sync "tag empty name"           400 0 "[{$T,\"name\":\"\",\"color\":\"mint\"}]"
-sync "tag 51 bytes"             400 0 "[{$T,\"name\":\"$(printf '%051d' 0)\",\"color\":\"mint\"}]"
-sync "tag name two lines"       400 0 "[{$T,\"name\":\"a\\nb\",\"color\":\"mint\"}]"
-sync "tag no color"             400 0 "[{$T,\"name\":\"a\"}]"
-sync "tag rose"                 400 0 "[{$T,\"name\":\"a\",\"color\":\"rose\"}]"
-sync "a bad change after good"  400 0 "[$REM,$TAG,{\"kind\":\"tag\",\"id\":\"$T2\",\"deleted\":false}]"
-nquery "0|0|0|0" "nothing written by a refused sync" \
-    "SELECT (SELECT count(*) FROM reminders), (SELECT count(*) FROM notes),
-            (SELECT count(*) FROM tags), (SELECT rev FROM sync)"
+sync "note no text"             400 0 "[{$N,\"base\":0,\"created\":1,\"updated\":1}]"
+sync "note empty text"          400 0 "[{$N,\"base\":0,\"text\":\"\",\"created\":1,\"updated\":1}]"
+sync "note 20001 bytes"         400 0 "[{$N,\"base\":0,\"text\":\"$(printf '%020001d' 0)\",\"created\":1,\"updated\":1}]"
+sync "note tab"                 400 0 "[{$N,\"base\":0,\"text\":\"a\\tb\",\"created\":1,\"updated\":1}]"
+sync "note no updated"          400 0 "[{$N,\"base\":0,\"text\":\"a\",\"created\":1}]"
+sync "note created string"      400 0 "[{$N,\"base\":0,\"text\":\"a\",\"created\":\"1\",\"updated\":1}]"
+sync "a bad change after good"  400 0 "[$REM,{\"kind\":\"note\",\"id\":\"$N2\",\"deleted\":false}]"
+nquery "0|0|0" "nothing written by a refused sync" \
+    "SELECT (SELECT count(*) FROM reminders), (SELECT count(*) FROM notes), (SELECT rev FROM sync)"
 
 # boundaries that pass
 sync "nothing to sync"          200 0 '[]'
-expect_body '"applied":{},"reset":false,"reminders":[],"notes":[],"tags":[],"rev":0,"more":false' \
+expect_body '"applied":{},"reset":false,"reminders":[],"notes":[],"rev":0,"more":false' \
     "an empty sync"
 sync "500 removals of nothing"  200 0 "$(printf '%s' "$MANY" | sed 's/,{[^{]*}]$/]/')"
-sync "maximum sizes"            200 0 "[{\"kind\":\"reminder\",\"id\":\"$(nid 90)\",\"deleted\":false,\"text\":\"$(printf '%0200d' 0)\",\"created\":1},{\"kind\":\"note\",\"id\":\"$(nid 91)\",\"base\":0,\"deleted\":false,\"text\":\"$(printf '%020000d' 0)\",\"tags\":$(printf '%s' "$TAGS21" | sed 's/,"[0-9]*"]$/]/'),\"created\":1,\"updated\":1},{\"kind\":\"tag\",\"id\":\"$(nid 92)\",\"deleted\":false,\"name\":\"$(printf '%050d' 0)\",\"color\":\"orchid\"}]"
-nquery "200|20000|20|50" "maximum sizes stored" \
-    "SELECT (SELECT length(text) FROM reminders), (SELECT length(text) FROM notes),
-            (SELECT json_array_length(tags) FROM notes), (SELECT length(name) FROM tags)"
-sync "remove them"              200 3 "[{\"kind\":\"reminder\",\"id\":\"$(nid 90)\",\"deleted\":true},{\"kind\":\"note\",\"id\":\"$(nid 91)\",\"base\":2,\"deleted\":true},{\"kind\":\"tag\",\"id\":\"$(nid 92)\",\"deleted\":true}]"
-expect_body '"applied":{"00000000000000000000000000000091":5},' "a removal applied"
-expect_body '{"id":"00000000000000000000000000000091","text":"","tags":[],"created":1,"updated":1,"rev":5,"deleted":true}' \
+sync "maximum sizes"            200 0 "[{\"kind\":\"reminder\",\"id\":\"$(nid 90)\",\"deleted\":false,\"text\":\"$(printf '%0200d' 0)\",\"created\":1},{\"kind\":\"note\",\"id\":\"$(nid 91)\",\"base\":0,\"deleted\":false,\"text\":\"$(printf '%020000d' 0)\",\"created\":1,\"updated\":1}]"
+nquery "200|20000" "maximum sizes stored" \
+    "SELECT (SELECT length(text) FROM reminders), (SELECT length(text) FROM notes)"
+sync "remove them"              200 2 "[{\"kind\":\"reminder\",\"id\":\"$(nid 90)\",\"deleted\":true},{\"kind\":\"note\",\"id\":\"$(nid 91)\",\"base\":2,\"deleted\":true}]"
+expect_body '"applied":{"00000000000000000000000000000091":4},' "a removal applied"
+expect_body '{"id":"00000000000000000000000000000091","text":"","created":1,"updated":1,"rev":4,"deleted":true}' \
     "a removed note comes back emptied"
-nquery "1|1|1" "removed rows stay, emptied" \
-    "SELECT (SELECT deleted FROM reminders WHERE text = ''), (SELECT deleted FROM notes WHERE text = ''),
-            (SELECT deleted FROM tags WHERE name = '')"
+nquery "1|1" "removed rows stay, emptied" \
+    "SELECT (SELECT deleted FROM reminders WHERE text = ''), (SELECT deleted FROM notes WHERE text = '')"
 
 # a new device (since 0) gets no removed rows
-sync "first sync of a device"   200 0 "[$REM,$TAG,$NOTE]"
-expect_body '"applied":{"00000000000000000000000000000002":9},"reset":false' "applied note rev"
-expect_body '"reminders":[{"id":"00000000000000000000000000000001","text":"buy milk","created":1700000000,"rev":7,"deleted":false}]' \
+sync "first sync of a device"   200 0 "[$REM,$NOTE]"
+expect_body '"applied":{"00000000000000000000000000000002":6},"reset":false' "applied note rev"
+expect_body '"reminders":[{"id":"00000000000000000000000000000001","text":"buy milk","created":1700000000,"rev":5,"deleted":false}]' \
     "reminder sent back"
-expect_body '"notes":[{"id":"00000000000000000000000000000002","text":"# Hi\n- [ ] eggs","tags":["00000000000000000000000000000004"],"created":1700000000,"updated":1700000000,"rev":9,"deleted":false}]' \
-    "note sent back, tags a list"
-expect_body '"tags":[{"id":"00000000000000000000000000000004","name":"Work","color":"mint","rev":8,"deleted":false}],"rev":9,"more":false' \
-    "tag sent back, and the rev"
-sync "the same again"           200 9 "[$REM,$TAG,$NOTE]"
-expect_body '"applied":{"00000000000000000000000000000002":9},"reset":false,"reminders":[],"notes":[],"tags":[]' \
+expect_body '"notes":[{"id":"00000000000000000000000000000002","text":"# Hi\n- [ ] eggs","created":1700000000,"updated":1700000000,"rev":6,"deleted":false}],"rev":6,"more":false' \
+    "note sent back, and the rev"
+sync "the same again"           200 6 "[$REM,$NOTE]"
+expect_body '"applied":{"00000000000000000000000000000002":6},"reset":false,"reminders":[],"notes":[]' \
     "a change sent twice changes nothing"
-nquery "1|1|1" "no copies of a change sent twice" \
-    "SELECT (SELECT count(*) FROM reminders WHERE deleted = 0), (SELECT count(*) FROM notes WHERE deleted = 0),
-            (SELECT count(*) FROM tags WHERE deleted = 0)"
+nquery "1|1" "no copies of a change sent twice" \
+    "SELECT (SELECT count(*) FROM reminders WHERE deleted = 0), (SELECT count(*) FROM notes WHERE deleted = 0)"
 
 # notes: an edit from the rev it started from; one from an older rev is kept as a new note
-EDIT="{\"kind\":\"note\",\"id\":\"$N1\",\"base\":9,\"deleted\":false,\"text\":\"on A\",\"tags\":[],\"created\":1700000000,\"updated\":1700000100}"
-sync "edit a note"              200 9 "[$EDIT]"
-expect_body '"applied":{"00000000000000000000000000000002":10}' "edit applied"
-OLD="{\"kind\":\"note\",\"id\":\"$N1\",\"base\":9,\"deleted\":false,\"text\":\"on B\",\"tags\":[\"$T1\"],\"created\":1700000000,\"updated\":1700000200}"
-sync "edit from an older rev"   200 9 "[$OLD]"
+EDIT="{\"kind\":\"note\",\"id\":\"$N1\",\"base\":6,\"deleted\":false,\"text\":\"on A\",\"created\":1700000000,\"updated\":1700000100}"
+sync "edit a note"              200 6 "[$EDIT]"
+expect_body '"applied":{"00000000000000000000000000000002":7}' "edit applied"
+OLD="{\"kind\":\"note\",\"id\":\"$N1\",\"base\":6,\"deleted\":false,\"text\":\"on B\",\"created\":1700000000,\"updated\":1700000200}"
+sync "edit from an older rev"   200 6 "[$OLD]"
 expect_body '"applied":{},' "a conflicting edit is not applied"
 expect_body '"text":"on A"' "the server's version comes back"
-expect_body '"text":"on B","tags":["00000000000000000000000000000004"],"created":1700000000,"updated":1700000200,"rev":11' \
+expect_body '"text":"on B","created":1700000000,"updated":1700000200,"rev":8' \
     "the device's version comes back as a new note"
 nquery "2|1" "both versions kept" \
     "SELECT count(*), sum(id = '$N1') FROM notes WHERE deleted = 0 AND text IN ('on A', 'on B')"
-sync "removal from an older rev" 200 11 "[{\"kind\":\"note\",\"id\":\"$N1\",\"base\":9,\"deleted\":true}]"
+sync "removal from an older rev" 200 8 "[{\"kind\":\"note\",\"id\":\"$N1\",\"base\":6,\"deleted\":true}]"
 nquery "on A|0" "a conflicting removal is dropped" "SELECT text, deleted FROM notes WHERE id = '$N1'"
-sync "removal of an unknown note" 200 11 "[{\"kind\":\"note\",\"id\":\"$N2\",\"base\":0,\"deleted\":true}]"
+sync "removal of an unknown note" 200 8 "[{\"kind\":\"note\",\"id\":\"$N2\",\"base\":0,\"deleted\":true}]"
 nquery "0" "an unknown removal adds nothing" "SELECT count(*) FROM notes WHERE id = '$N2'"
-sync "a note from the future"   200 11 "[{\"kind\":\"note\",\"id\":\"$N2\",\"base\":0,\"deleted\":false,\"text\":\"x\",\"tags\":[],\"created\":9000000000,\"updated\":9000000000}]"
+sync "a note from the future"   200 8 "[{\"kind\":\"note\",\"id\":\"$N2\",\"base\":0,\"deleted\":false,\"text\":\"x\",\"created\":9000000000,\"updated\":9000000000}]"
 nquery "1" "a time in the future is now" \
     "SELECT created BETWEEN $NOW AND $NOW + 60 AND updated = created FROM notes WHERE id = '$N2'"
 
 # reminders: removed once, never back
-sync "remove a reminder"        200 12 "[{\"kind\":\"reminder\",\"id\":\"$R1\",\"deleted\":true}]"
-sync "add it again"             200 12 "[$REM]"
+sync "remove a reminder"        200 9 "[{\"kind\":\"reminder\",\"id\":\"$R1\",\"deleted\":true}]"
+sync "add it again"             200 9 "[$REM]"
 nquery "1|" "a removed reminder stays removed" "SELECT deleted, text FROM reminders WHERE id = '$R1'"
 
-# tags: the latest change wins; a name another tag has gets a number
-sync "tag of another device"    200 12 "[{\"kind\":\"tag\",\"id\":\"$T2\",\"deleted\":false,\"name\":\"WORK\",\"color\":\"sky\"}]"
-expect_body '"name":"WORK 2","color":"sky"' "a clashing name gets a number"
-sync "rename a tag"             200 12 "[{\"kind\":\"tag\",\"id\":\"$T1\",\"deleted\":false,\"name\":\"Job\",\"color\":\"teal\"}]"
-nquery "Job|teal" "the latest change of a tag wins" "SELECT name, color FROM tags WHERE id = '$T1'"
-CLASH=$(i=10; printf '['; while [ $i -lt 110 ]; do
-    [ $i -gt 10 ] && printf ','
-    printf '{"kind":"tag","id":"%032d","deleted":false,"name":"x","color":"mint"}' "$i"
-    i=$((i + 1)); done; printf ']')
-sync "100 tags named x"         409 12 "$CLASH"
-nquery "0" "a refused sync writes nothing" "SELECT count(*) FROM tags WHERE name LIKE 'x%'"
-sync "99 tags named x"          200 12 "$(printf '%s' "$CLASH" | sed 's/,{[^{]*}]$/]/')"
-nquery "x 99" "up to x 99" "SELECT max(name) FROM tags WHERE name LIKE 'x 9_'"
-
 # a page is 100 rows, oldest change first
+LOTS=$(i=10; printf '['; while [ $i -lt 130 ]; do
+    [ $i -gt 10 ] && printf ','
+    printf '{"kind":"reminder","id":"%032d","deleted":false,"text":"r","created":1}' "$i"
+    i=$((i + 1)); done; printf ']')
+sync "120 reminders"            200 10 "$LOTS"
 sync "next page"                200 0 '[]'
 expect_body '"more":true' "a device with nothing gets a page and more"
-nquery "1" "past a page" "SELECT (SELECT count(*) FROM tags WHERE deleted = 0) > 100"
+nquery "1" "past a page" "SELECT (SELECT count(*) FROM reminders WHERE deleted = 0) > 100"
 # a since past the server's counter (data from a backup) gets everything again
 sync "since from the future"    200 999999 '[]'
 expect_body '"reset":true' "reset"
@@ -873,7 +844,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/fix/strays" "GET /api/music/musicbrainz" \
              "POST /api/music/musicbrainz/start" "GET /api/music/navidrome" \
              "POST /api/music/navidrome/login" "GET /api/music/navidrome/starred" \
-             "GET /api/music/navidrome/playlists" "GET /api/music/navidrome/playlist?id=x" \
+             "GET /api/music/navidrome/playlists" "GET /api/music/navidrome/differences" \
+             "POST /api/music/navidrome/sync" \
              "GET /api/music/dap" "POST /api/music/dap/mount" "POST /api/music/dap/unmount" \
              "POST /api/music/dap/name" "POST /api/music/dap/auto" \
              "GET /api/music/dap/items?uuid=0A1B-C2D3" \
@@ -2095,14 +2067,17 @@ sqlite3 "$MDB" "DELETE FROM uploads"
 # Not set up: the page says so, the rest answers 503.
 NL=/api/music/navidrome/login
 expect 200 "navidrome, not set up" -b "$JAR" "$B/api/music/navidrome"
-expect_body '{"configured":false,"url":null,"music":null,"user":null,"connected":false,"version":null,"error":"","scans":[]}' "navidrome off"
+expect_body '{"configured":false,"url":null,"music":null,"user":null,"connected":false,"version":null,"error":"","sync":null,"scans":[]}' "navidrome off"
 expect 200 "overview, navidrome not set up" -b "$JAR" "$B/api/music"
 expect_body '"navidrome":false,"navidrome_scan":null}' "overview: no Navidrome"
 post "navidrome login, not set up" 503 $NL "{$PW,\"user\":\"admin\",\"navidrome_password\":\"x\"}"
 expect_body "set NYLM_NAVIDROME in /etc/nylm.conf" "not set up message"
-for route in starred playlists "playlist?id=x"; do
+for route in starred playlists differences; do
     expect 503 "navidrome $route, not set up" -b "$JAR" "$B/api/music/navidrome/$route"
 done
+post "navidrome sync, not set up" 503 /api/music/navidrome/sync "{$PW}"
+service 0 "navidrome-sync, not set up" navidrome-sync
+logged "Navidrome is not set up (NYLM_NAVIDROME): nothing to do" "sync without Navidrome"
 # Its settings are checked at start, by every command.
 for bad in http://10.0.0.1:4533 https://127.0.0.1:4533 http://localhost:4533 \
            "http://127.0.0.1:4533/a/../b" "http://127.0.0.1:4533/?x=1"; do
@@ -2155,8 +2130,11 @@ stop
 export NYLM_NAVIDROME="http://127.0.0.1:$NDPORT/" NYLM_NAVIDROME_MUSIC=/music
 start "http://127.0.0.1:$PORT/"
 expect 200 "navidrome, no login" -b "$JAR" "$B/api/music/navidrome"
-expect_body "{\"configured\":true,\"url\":\"http://127.0.0.1:$NDPORT\",\"music\":\"/music\",\"user\":null,\"connected\":false,\"version\":null,\"error\":\"\",\"scans\":[]}" "navidrome set up, no login"
-for route in starred playlists "playlist?id=x"; do
+expect_body "{\"configured\":true,\"url\":\"http://127.0.0.1:$NDPORT\",\"music\":\"/music\",\"user\":null,\"connected\":false,\"version\":null,\"error\":\"\",\"sync\":null,\"scans\":[]}" "navidrome set up, no login"
+post "navidrome sync, no login" 409 /api/music/navidrome/sync "{$PW}"
+expect_body "nylm has no Navidrome login yet" "sync: no login message"
+expect 200 "differences, never synced" -b "$JAR" "$B/api/music/navidrome/differences"
+for route in starred playlists; do
     expect 409 "navidrome $route, no login" -b "$JAR" "$B/api/music/navidrome/$route"
     expect_body "nylm has no Navidrome login yet" "$route: no login message"
 done
@@ -2242,21 +2220,8 @@ if [ "$(grep -o '"id":"s[0-9]*"' "$TMP/body" | wc -l)" = 3000 ]; then PASSED=$((
 cp "$TMP/starred.json" "$ND/getStarred2.json"
 expect 200 "playlists"         -b "$JAR" "$B/api/music/navidrome/playlists"
 expect_body '{"playlists":[{"id":"pl-1","name":"Road","songs":2,"duration":400,"owner":"admin"},{"id":"pl-2","name":"Empty","songs":0,"duration":0,"owner":"admin"}]}' "playlists"
-expect 200 "playlist"          -b "$JAR" "$B/api/music/navidrome/playlist?id=pl-1"
-expect_body "{\"id\":\"pl-1\",\"name\":\"Road\",\"songs\":[{\"id\":\"so-2\",\"title\":\"Two\",\"artist\":null,\"album\":null,\"duration\":null,\"track\":$NT2},{\"id\":\"so-9\",\"title\":\"Nine\",\"artist\":null,\"album\":null,\"duration\":null,\"track\":null}]}" "a playlist's songs"
-if grep -q '^getPlaylist .*&f=json&id=pl-1$' "$ND/requests.log"; then PASSED=$((PASSED + 1)); else
-    FAILED=$((FAILED + 1)); echo "FAIL: the playlist's id was not sent"; fi
-expect 400 "playlist no id"    -b "$JAR" "$B/api/music/navidrome/playlist"
-expect_body "query parameter 'id' must be a Navidrome playlist id" "id message"
-expect 400 "playlist id empty" -b "$JAR" "$B/api/music/navidrome/playlist?id="
-expect 400 "playlist id &"     -b "$JAR" "$B/api/music/navidrome/playlist?id=a%26u%3Dx"
-expect 400 "playlist id /"     -b "$JAR" "$B/api/music/navidrome/playlist?id=a/b"
-expect 400 "playlist id 65"    -b "$JAR" "$B/api/music/navidrome/playlist?id=$(printf '%065d' 0)"
-expect 200 "playlist id 64"    -b "$JAR" "$B/api/music/navidrome/playlist?id=$(printf '%064d' 0)"
-# Navidrome refuses (a playlist it does not have), or does not answer.
-printf '{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"playlist not found"}}}' > "$ND/getPlaylist.json"
-expect 502 "playlist navidrome refuses" -b "$JAR" "$B/api/music/navidrome/playlist?id=pl-3"
-expect_body "Navidrome says: playlist not found (code 70)" "refusal passed on"
+expect 404 "one playlist: no route" -b "$JAR" "$B/api/music/navidrome/playlist?id=pl-1"
+# Navidrome refuses, or does not answer.
 printf 'not json' > "$ND/getPlaylists.json"
 expect 502 "playlists not json" -b "$JAR" "$B/api/music/navidrome/playlists"
 expect_body "Navidrome's answer is not one nylm can read" "garbage answer"
@@ -2369,7 +2334,69 @@ nd_answers false@T6
 expect 200 "navidrome, its scans" -b "$JAR" "$B/api/music/navidrome"
 expect_body '"scans":[{"id":' "the scans are listed"
 expect_body '"reason":"before-move","started":' "newest first"
+
+# The sync (nylm navidrome-sync): Navidrome scans, then nylm reads every
+# song (search3, 500 a call) and album (getAlbumList2) into its cache.
+NS1=$(sqlite3 "$MDB" "SELECT substr(path, length('$M') + 2) FROM tracks WHERE id = $NT1")
+NS2=$(sqlite3 "$MDB" "SELECT substr(path, length('$M') + 2) FROM tracks WHERE id = $NT2")
+NTRACKS=$(sqlite3 "$MDB" "SELECT count(*) FROM tracks")
+nd_answers false@2026-11-01T10:00:00Z true false@2026-11-30T10:00:00Z
+awk -v ok="$NDOK" -v p1="$NS1" -v p2="$NS2" 'BEGIN {
+    printf "{\"subsonic-response\":{%s,\"searchResult3\":{\"song\":[", ok
+    printf "{\"id\":\"so-1\",\"title\":\"Song One\",\"artist\":\"A\",\"album\":\"B\",\"albumId\":\"al-1\",\"path\":\"/music/%s\",\"created\":\"2026-11-02T08:00:00.5Z\",\"starred\":\"2026-11-03T08:00:00+01:00\"},", p1
+    printf "{\"id\":\"so-2\",\"title\":\"Two\",\"albumId\":\"al-1\",\"path\":\"%s\",\"created\":\"2026-11-04T08:00:00Z\"},", p2
+    printf "{\"id\":\"so-3\",\"title\":\"Outside\",\"path\":\"/other/x.mp3\",\"created\":\"never\"},"
+    printf "{\"id\":\"a/b\",\"title\":\"Bad id\"}"
+    for (i = 1; i <= 496; i++) printf ",{\"id\":\"f%d\",\"title\":\"F %d\",\"path\":\"/music/zz/%03d.flac\"}", i, i, i
+    printf "]}}}"
+}' > "$ND/search3.1.json"
+printf '{"subsonic-response":{%s,"searchResult3":{"song":[{"id":"f497","title":"Last","path":"/music/zz/497.flac"}]}}}' "$NDOK" > "$ND/search3.json"
+printf '{"subsonic-response":{%s,"albumList2":{"album":[{"id":"al-1","name":"B","artist":"A","created":"2026-11-02T08:00:00Z","starred":"2026-11-05T00:00:00Z"},{"id":"al-2","name":"C","artist":"D"}]}}}' "$NDOK" > "$ND/getAlbumList2.json"
+service 0 "navidrome-sync" navidrome-sync
+logged "navidrome-sync: 500 songs, 2 albums" "the sync says what it read"
+expect_calls "getScanStatus startScan getScanStatus getScanStatus getScanStatus search3 search3 getAlbumList2 " "sync: scan, then read page by page"
+if grep -q '^search3 .*&query=&artistCount=0&albumCount=0&songCount=500&songOffset=500$' "$ND/requests.log"
+then PASSED=$((PASSED + 1)); else FAILED=$((FAILED + 1)); echo "FAIL: the second page was not asked for"; fi
+query "sync|done|" "the sync's scan" "SELECT reason, state, note FROM navidrome_scans ORDER BY id DESC LIMIT 1"
+query "500" "every song with an id is kept" "SELECT count(*) FROM navidrome_songs"
+query "$M/$NS1|1793606400|1793689200" "a song: its path, added, starred (+01:00)" \
+    "SELECT path, created, starred FROM navidrome_songs WHERE id = 'so-1'"
+query "$M/$NS2||0" "a relative path; not starred" \
+    "SELECT path, starred, created IS NULL FROM navidrome_songs WHERE id = 'so-2'"
+query "|1" "outside the music folder: no path; no time" \
+    "SELECT path, created IS NULL FROM navidrome_songs WHERE id = 'so-3'"
+query "1796032800" "Navidrome's last scan" "SELECT last_scan FROM navidrome_sync"
+expect 200 "navidrome, the sync" -b "$JAR" "$B/api/music/navidrome"
+expect_body "\"songs\":500,\"albums\":2,\"starred_songs\":1,\"starred_albums\":1,\"tracks\":$NTRACKS,\"both_have\":2,\"only_navidrome\":498,\"only_nylm\":$((NTRACKS - 2))}" "the sync in figures"
+expect 200 "differences"         -b "$JAR" "$B/api/music/navidrome/differences"
+if [ "$(grep -o '"id":"f[0-9]*"' "$TMP/body" | wc -l)" = 200 ]; then PASSED=$((PASSED + 1)); else
+    FAILED=$((FAILED + 1)); echo "FAIL: differences: not the first 200 of Navidrome's"; fi
+expect_body '"only_nylm":[{"track":' "differences: nylm's tracks"
+expect_body '"id":"f1","path":"'"$M"'/zz/001.flac","title":"F 1","artist":"","album":""}' "differences: Navidrome's songs, by path"
+expect 405 "differences is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/navidrome/differences"
+expect 200 "album: starred, added to Navidrome" -b "$JAR" "$B/api/music/albums?track=$NT1"
+expect_body '"nd_added":1793779200,"starred":true,' "the album's star and date"
+expect 200 "album page: a starred track" -b "$JAR" "$B/api/music/album?track=$NT1"
+expect_body "\"id\":$NT1,\"path\":\"$M/$NS1\"," "the track"
+expect_body '"starred":1793689200,' "the track's star"
+# Navidrome down: the sync fails and the cache stays as it was.
 kill "$NDPID"; wait "$NDPID" 2>/dev/null
+service 1 "navidrome-sync, navidrome down" navidrome-sync
+logged "navidrome-sync: songs: Navidrome does not answer at" "why the sync failed"
+query "500" "a failed sync keeps the last one" "SELECT count(*) FROM navidrome_songs"
+# Starting it from the page: the password; the root action is not here (500).
+NSY=/api/music/navidrome/sync
+post "sync no password"        400 $NSY '{}'
+post "sync wrong password"     403 $NSY '{"password":"nope"}'
+expect 415 "sync needs json"   -b "$JAR" -d '{"password":"x"}' "$B$NSY"
+flock "$LOCK" sleep 2 &
+LOCKER=$!
+sleep 0.3
+post "sync while busy"         409 $NSY "{$PW}"
+wait "$LOCKER"
+post "sync, no action here"    500 $NSY "{$PW}"
+query 'navidrome-sync|{}|failed: the action did not start the service' "the sync start is recorded" \
+    "SELECT action, detail, result FROM audit ORDER BY id DESC LIMIT 1"
 expect 502 "starred, navidrome down" -b "$JAR" "$B/api/music/navidrome/starred"
 expect_body "Navidrome does not answer at" "down message"
 expect 200 "navidrome, down"   -b "$JAR" "$B/api/music/navidrome"
@@ -2572,24 +2599,35 @@ for route in "GET /api/server" "GET /api/server/audit" "GET /api/server/log?unit
              "GET /api/server/disk-usage" "POST /api/server/disk-usage" "GET /api/server/smart" \
              "GET /api/server/containers" "GET /api/server/containers/log?name=web" \
              "POST /api/server/containers/restart" "GET /api/server/units" "GET /api/server/ports" \
-             "GET /api/server/wireguard" "POST /api/server/wireguard/name" "GET /api/server/updates" \
-             "POST /api/server/updates/check" "POST /api/server/update" "POST /api/server/reboot" \
-             "GET /api/server/backups" "POST /api/server/backups/start"; do
+             "GET /api/server/wireguard" "POST /api/server/wireguard/name" "GET /api/server/ssh" \
+             "GET /api/server/backups" "POST /api/server/backups/start" "GET /api/music/audit"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
 # The host, read from /proc, /sys and statvfs (this machine's).
 expect 200 "server host"         -b "$JAR" "$B/api/server"
 for key in '"hostname":"' '"kernel":"' '"uptime":' '"load":[' '"cpus":' '"memory":{"total":' \
-           '"temperatures":[' '"reboot_needed":' '"mounts":[{"path":"' '"used":'; do
+           '"temperatures":[' '"mounts":[{"path":"' '"used":'; do
     expect_body "$key" "server host has $key"
 done
 expect 200 "server audit, empty" -b "$JAR" "$B/api/server/audit"
 expect_body '{"actions":[]}' "no actions yet"
 sqlite3 "$TMP/data/server/server.db" \
-    "INSERT INTO audit (client, action, detail, result) VALUES ('127.0.0.1', 'reboot', '', 'ok: started')"
+    "INSERT INTO audit (client, action, detail, result) VALUES ('127.0.0.1', 'backup', 'nylm', 'ok: started')"
 expect 200 "server audit"        -b "$JAR" "$B/api/server/audit"
-expect_body '"client":"127.0.0.1","action":"reboot","detail":"","result":"ok: started"}]}' "an action"
+expect_body '"client":"127.0.0.1","action":"backup","detail":"nylm","result":"ok: started"}]}' "an action"
+# The removed routes are gone.
+for route in "GET /api/server/updates" "POST /api/server/updates/check" "POST /api/server/update" \
+             "POST /api/server/reboot"; do
+    expect 404 "${route#* } is gone" -b "$JAR" -X "${route%% *}" -H "$J" -d '{}' "$B${route#* }"
+done
+# Music's actions, for Server's Maintenance (its own database).
+expect 200 "music audit"         -b "$JAR" "$B/api/music/audit"
+expect_body '{"actions":[' "music audit lists actions"
+expect 405 "music audit is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/audit"
+# SSH logins, through the root action (not installed here: 502).
+expect_either 200 502 "ssh logins" -b "$JAR" "$B/api/server/ssh"
+expect 405 "ssh logins is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/server/ssh"
 expect 405 "server is GET only"  -b "$JAR" -X POST -H "$J" "$B/api/server"
 
 # expect_either A B DESCRIPTION curl-args...: the status is A or B (what
@@ -2638,7 +2676,7 @@ expect 401 "jobs need login"     "$B/api/jobs"
 expect 200 "jobs"                -b "$JAR" "$B/api/jobs"
 expect_body '{"jobs":[{"unit":"nylm-music-scan.service",' "jobs start with the music scan"
 expect_body '"app":"music","label":"Library scan"}' "a job's app and label"
-expect_body '"unit":"nylm-update.service",' "the server app's jobs"
+expect_body '"unit":"nylm-disk-usage.service",' "the server app's jobs"
 expect_body '"app":"server","label":"Backup of nylm"}' "nylm's own backup"
 expect_body '"unit":"nylm-backup@immich.service",' "a backup entry's job"
 expect_body '"app":"server","label":"Backup of immich"}]}' "backup entries last"
@@ -2676,23 +2714,6 @@ post "peer name, control"      400 $WN "{\"public_key\":\"$KEY\",\"name\":\"a\\n
 post "peer name, 100"          200 $WN "{\"public_key\":\"$KEY\",\"name\":\"$(printf '%0100d' 0)\"}"
 post "peer name, 101"          400 $WN "{\"public_key\":\"$KEY\",\"name\":\"$(printf '%0101d' 0)\"}"
 expect 415 "peer name needs json" -b "$JAR" -d "{\"public_key\":\"$KEY\",\"name\":\"x\"}" "$B$WN"
-
-# Updates: the jobs' state, the last upgrade, whether a reboot is needed.
-# Starting anything needs the password; the right one is never tried here
-# (on a server it would update or reboot it).
-expect 200 "updates"             -b "$JAR" "$B/api/server/updates"
-expect_body '"check":{"unit":"nylm-updates-check.service"' "update check state"
-expect_body '"update":{"unit":"nylm-update.service"' "update job state"
-for key in '"packages":' '"last_upgrade":' '"reboot_needed":' '"busy":'; do
-    expect_body "$key" "updates has $key"
-done
-for path in /api/server/updates/check /api/server/update /api/server/reboot; do
-    post "$path, no password"    400 "$path" '{}'
-    post "$path, wrong password" 403 "$path" '{"password":"nope"}'
-    post "$path, password not text" 400 "$path" '{"password":1}'
-    expect 415 "$path needs json" -b "$JAR" -d '{"password":"x"}' "$B$path"
-    expect 405 "$path is POST only" -b "$JAR" "$B$path"
-done
 
 # Backups: nylm's data and each entry, its job and its backups (newest
 # first); only files named like a backup of that entry count.
@@ -2894,6 +2915,7 @@ refused "dap-mount, no drive"  "no drive has a file system with the UUID 0000-00
     "$TMP/dap-mount" 0000-0000
 refused "dap-umount, argument" "takes no arguments" "$TMP/dap-umount" x
 refused "dap-umount, nothing"  "no drive is mounted at $TMP/dap" "$TMP/dap-umount"
+refused "ssh-logins, argument" "takes no arguments" deploy/actions/ssh-logins x
 # job-start, on a copy with a stand-in systemctl that notes what it starts.
 printf '#!/bin/sh\necho "$*" >>"%s/started"\n' "$TMP" >"$TMP/systemctl"
 chmod 755 "$TMP/systemctl"
@@ -2908,8 +2930,8 @@ for bad in nylm.service docker.service nylm-qobuz nylm-musicbrainz@other.service
 done
 for good in nylm-music-scan.service nylm-music-write.service nylm-music-move.service \
             nylm-dap-sync.service nylm-qobuz.service nylm-musicbrainz@ids.service \
-            nylm-musicbrainz@genres.service nylm-disk-usage.service \
-            nylm-updates-check.service nylm-update.service nylm-backup@nylm.service \
+            nylm-musicbrainz@genres.service nylm-navidrome-sync.service \
+            nylm-disk-usage.service nylm-backup@nylm.service \
             nylm-backup@davis.service nylm-backup@immich.service; do
     rm -f "$TMP/started"
     if sh "$TMP/job-start" "$good" >"$TMP/lib.out" 2>&1 &&
@@ -2929,7 +2951,7 @@ if sh "$TMP/unit-log" nylm-disk-usage.service >"$TMP/lib.out" 2>&1 &&
     PASSED=$((PASSED + 1))
 else FAILED=$((FAILED + 1)); echo "FAIL: unit-log: $(cat "$TMP/lib.out" "$TMP/journalctl.args")"; fi
 refused "unit-log, not shown"  "not a unit nylm shows" "$TMP/unit-log" sshd.service
-lib ok "job unit, own"      'job_unit nylm-update.service'
+lib ok "job unit, own"      'job_unit nylm-disk-usage.service'
 lib ok "job unit, entry"    'job_unit nylm-backup@davis.service'
 lib no "job unit, nylm"     'job_unit nylm.service'
 lib no "job unit, no entry" 'job_unit nylm-backup@x.service'

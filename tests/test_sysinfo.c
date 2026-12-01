@@ -541,15 +541,21 @@ static void test_containers(void)
     s[129] = '\0';
     CHECK(!sysinfo_container_valid(s));
 
-    CHECK(sysinfo_docker_time("1970-01-01T00:00:00Z") == 0);
-    CHECK(sysinfo_docker_time("2026-10-04T12:30:15.123456789Z") == 1791117015);
-    CHECK(sysinfo_docker_time("2024-02-29T00:00:00Z") == 1709164800);
-    CHECK(sysinfo_docker_time("0001-01-01T00:00:00Z") == -1); /* never */
-    CHECK(sysinfo_docker_time("2026-10-04T12:30:15+02:00") == -1);
-    CHECK(sysinfo_docker_time("2026-13-04T12:30:15Z") == -1);
-    CHECK(sysinfo_docker_time("2026-10-04 12:30:15Z") == -1);
-    CHECK(sysinfo_docker_time("") == -1);
-    CHECK(sysinfo_docker_time("2026-10-04T12:30:15.Zx") == -1);
+    CHECK(sysinfo_time("1970-01-01T00:00:00Z") == 0);
+    CHECK(sysinfo_time("2026-10-04T12:30:15.123456789Z") == 1791117015);
+    CHECK(sysinfo_time("2024-02-29T00:00:00Z") == 1709164800);
+    CHECK(sysinfo_time("0001-01-01T00:00:00Z") == -1); /* never */
+    CHECK(sysinfo_time("2026-10-04T12:30:15+02:00") == 1791117015 - 7200);
+    CHECK(sysinfo_time("2026-10-04T12:30:15.5-01:30") == 1791117015 + 5400);
+    CHECK(sysinfo_time("1970-01-01T00:30:00+01:00") == -1); /* before 1970 */
+    CHECK(sysinfo_time("2026-10-04T12:30:15+24:00") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15+02:60") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15+0200") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15+02:00x") == -1);
+    CHECK(sysinfo_time("2026-13-04T12:30:15Z") == -1);
+    CHECK(sysinfo_time("2026-10-04 12:30:15Z") == -1);
+    CHECK(sysinfo_time("") == -1);
+    CHECK(sysinfo_time("2026-10-04T12:30:15.Zx") == -1);
 
     CHECK(sysinfo_docker_size("0B") == 0);
     CHECK(sysinfo_docker_size("12.5MiB") == 12.5 * 1048576);
@@ -719,48 +725,83 @@ static void test_wireguard(void)
     CHECK(sysinfo_wireguard(text) == NULL);
 }
 
-static void test_updates(void)
+static void test_ssh_logins(void)
 {
-    cJSON *u = sysinfo_updates(
-        "2026-10-04T12:00:00+0200 koi systemd[1]: Starting nylm check for package updates...\n"
-        "2026-10-04T12:00:05+0200 koi checkupdates[42]: linux 6.10.1.arch1-1 -> 6.10.2.arch1-1\n"
-        "2026-10-04T12:00:05+0200 koi checkupdates[42]: python-foo 1:2.0-1 -> 1:2.1-1\n"
-        "2026-10-04T12:00:05+0200 koi checkupdates[42]: gtk3 1:3.24.43-4 -> 1:3.24.43-5\n"
-        "2026-10-04T12:00:05+0200 koi checkupdates[42]: bad name; 1 -> 2\n"
-        "2026-10-04T12:00:05+0200 koi checkupdates[42]: ==> ERROR: something\n"
-        "x -> y\n"
-        "linux-firmware 20240909-1 -> 20241010-1");
-    CHECK(cJSON_GetArraySize(u) == 4);
-    cJSON *a = cJSON_GetArrayItem(u, 0);
-    CHECK_STR(str(a, "name"), "linux");
-    CHECK_STR(str(a, "old"), "6.10.1.arch1-1");
-    CHECK_STR(str(a, "new"), "6.10.2.arch1-1");
-    CHECK_STR(str(cJSON_GetArrayItem(u, 1), "old"), "1:2.0-1");
-    CHECK_STR(str(cJSON_GetArrayItem(u, 3), "name"), "linux-firmware");
-    u = sysinfo_updates("");
-    CHECK(u != NULL && cJSON_GetArraySize(u) == 0);
+    cJSON *l = sysinfo_ssh_logins(
+        "1796080000.100000 koi sshd[10]: Server listening on 0.0.0.0 port 22.\n"
+        "1796080001.100000 koi sshd-session[11]: Accepted publickey for alice from 10.0.0.2 "
+        "port 51234 ssh2: ED25519 SHA256:abc\n"
+        "1796080002.100000 koi sshd-session[12]: Failed password for invalid user ad min from "
+        "203.0.113.9 port 40000 ssh2\n"
+        "1796080003.100000 koi sshd-session[13]: Failed password for root from fe80::1 port 1 ssh2\n"
+        "1796080004.100000 koi sshd[14]: Accepted keyboard-interactive/pam for bob from 10.0.0.3 "
+        "port 2 ssh2\n" /* "/" is not a method's character: skipped */
+        "1796080005.100000 koi sshd[15]: Accepted password for carol from 10.0.0.4 port 3 ssh2");
+    CHECK(cJSON_GetArraySize(l) == 4);
+    cJSON *a = cJSON_GetArrayItem(l, 0); /* newest first */
+    CHECK_STR(str(a, "user"), "carol");
+    CHECK_STR(str(a, "method"), "password");
+    CHECK(num(a, "time") == 1796080005);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a, "ok")));
+    a = cJSON_GetArrayItem(l, 1);
+    CHECK_STR(str(a, "user"), "root");
+    CHECK_STR(str(a, "address"), "fe80::1");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(a, "ok")));
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(a, "invalid")));
+    a = cJSON_GetArrayItem(l, 2);
+    CHECK_STR(str(a, "user"), "ad min");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a, "invalid")));
+    CHECK_STR(str(cJSON_GetArrayItem(l, 3), "user"), "alice");
 
-    CHECK(sysinfo_last_upgrade(
-              "[2026-10-01T10:00:00+0200] [PACMAN] starting full system upgrade\n"
-              "[2026-10-01T10:00:09+0200] [ALPM] upgraded linux (1 -> 2)\n"
-              "[2026-10-03T12:30:15+0200] [PACMAN] starting full system upgrade\n"
-              "[2026-10-03T12:31:00+0200] [ALPM] transaction completed\n") ==
-          1791117015 - 86400 - 7200); /* 12:30:15 at +02:00 is 10:30:15 UTC */
-    CHECK(sysinfo_last_upgrade("[2026-10-04T12:30:15-0130] [PACMAN] starting full system upgrade") ==
-          1791117015 + 5400);
-    CHECK(sysinfo_last_upgrade("[2026-10-04T12:30:15+0000] [PACMAN] Running 'pacman -S x'\n") == -1);
-    CHECK(sysinfo_last_upgrade("") == -1);
-    CHECK(sysinfo_last_upgrade("] [PACMAN] starting full system upgrade") == -1);
-    CHECK(sysinfo_last_upgrade("[2026-10-04 12:30:15+0000] [PACMAN] starting full system upgrade") == -1);
+    /* Empty, and each rejection. */
+    l = sysinfo_ssh_logins("");
+    CHECK(l != NULL && cJSON_GetArraySize(l) == 0);
+    static const char *const bad[] = {
+        "x.1 koi sshd[1]: Accepted password for a from 10.0.0.1 port 1 ssh2",  /* time */
+        "1796080000 koi sshd[1]: Accepted password for a from 10.0.0.1 port 1", /* no micros */
+        "0.1 koi sshd[1]: Accepted password for a from 10.0.0.1 port 1 ssh2",  /* time 0 */
+        "1796080000.1 koi sshd[1] Accepted password for a from 10.0.0.1 port 1", /* no ": " */
+        "1796080000.1 koi sshd[1]: Accepted  for a from 10.0.0.1 port 1",      /* no method */
+        "1796080000.1 koi sshd[1]: Accepted Password for a from 10.0.0.1 port 1", /* case */
+        "1796080000.1 koi sshd[1]: Accepted password a from 10.0.0.1 port 1",  /* no "for" */
+        "1796080000.1 koi sshd[1]: Accepted password for  from 10.0.0.1 port 1", /* no user */
+        "1796080000.1 koi sshd[1]: Accepted password for a\tb from 10.0.0.1 port 1", /* control */
+        "1796080000.1 koi sshd[1]: Accepted password for a 10.0.0.1 port 1",   /* no "from" */
+        "1796080000.1 koi sshd[1]: Accepted password for a from 10.0.0.1",     /* no port */
+        "1796080000.1 koi sshd[1]: Accepted password for a from 10.0.0.256 port 1", /* address */
+        "1796080000.1 koi sshd[1]: Accepted password for a from host.lan port 1", /* a name */
+        "1796080000.1 koi sshd[1]: Disconnected from user a 10.0.0.1 port 1",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        l = sysinfo_ssh_logins(bad[i]);
+        CHECK(l != NULL && cJSON_GetArraySize(l) == 0);
+    }
 
-    char path[512];
-    snprintf(path, sizeof path, "%s/tail", tmp);
-    write_file(tmp, "tail", "0123456789");
-    CHECK_STR(sysinfo_read_tail(path, 4), "6789");
-    CHECK_STR(sysinfo_read_tail(path, 10), "0123456789");
-    CHECK_STR(sysinfo_read_tail(path, 100), "0123456789");
-    CHECK(remove(path) == 0);
-    CHECK(sysinfo_read_tail(path, 4) == NULL);
+    /* The user's length: 64 bytes, not 65. */
+    char line[512], user[SYSINFO_SSH_USER_MAX + 2];
+    memset(user, 'u', sizeof user - 1);
+    user[SYSINFO_SSH_USER_MAX] = '\0';
+    snprintf(line, sizeof line, "1796080000.1 k sshd[1]: Failed none for %s from 10.0.0.1 port 1",
+             user);
+    CHECK(cJSON_GetArraySize(sysinfo_ssh_logins(line)) == 1);
+    user[SYSINFO_SSH_USER_MAX] = 'u';
+    user[SYSINFO_SSH_USER_MAX + 1] = '\0';
+    snprintf(line, sizeof line, "1796080000.1 k sshd[1]: Failed none for %s from 10.0.0.1 port 1",
+             user);
+    CHECK(cJSON_GetArraySize(sysinfo_ssh_logins(line)) == 0);
+
+    /* At most SYSINFO_MAX_SSH, the newest. */
+    char *many = arena_alloc((SYSINFO_MAX_SSH + 5) * 100);
+    CHECK(many != NULL);
+    size_t used = 0;
+    for (int i = 0; i < SYSINFO_MAX_SSH + 5; i++)
+        used += (size_t)snprintf(many + used, 100,
+                                 "%d.0 k sshd[1]: Accepted password for a from 10.0.0.1 port 1\n",
+                                 1796080000 + i);
+    l = sysinfo_ssh_logins(many);
+    CHECK(cJSON_GetArraySize(l) == SYSINFO_MAX_SSH);
+    CHECK(num(cJSON_GetArrayItem(l, 0), "time") == 1796080000 + SYSINFO_MAX_SSH + 4);
+    CHECK(num(cJSON_GetArrayItem(l, SYSINFO_MAX_SSH - 1), "time") == 1796080005);
 }
 
 static void test_backup_names(void)
@@ -825,7 +866,7 @@ int main(void)
     test_containers();
     test_listening();
     test_wireguard();
-    test_updates();
+    test_ssh_logins();
     test_backup_names();
     static const char *const made[] = {
         "hwmon0/name", "hwmon0/temp1_input", "hwmon0/temp1_label", "hwmon0/temp3_input",

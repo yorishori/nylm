@@ -83,10 +83,9 @@ textarea:focus-visible, [role="listbox"]:focus-visible {
 /* ---- header -------------------------------------------------------------- */
 
 /*
- * The bar: on a wide screen one row (brand, apps, what just happened,
- * Jobs and Log out); on a phone the brand and the buttons, then the apps
- * across the whole width, then what just happened, only when there is
- * something.
+ * The bar: the brand, which opens the app picker; the name of the app
+ * showing; what just happened; Jobs and Log out. On a phone what just
+ * happened goes under, only when there is something.
  */
 .bar {
   display: grid;
@@ -98,34 +97,45 @@ textarea:focus-visible, [role="listbox"]:focus-visible {
   margin: 0 auto;
   padding: 1rem var(--gap) 0.5rem;
 }
-.brand { grid-area: brand; font-weight: 700; font-size: 1.2rem; color: var(--text); text-decoration: none; }
-.bar > .apps { grid-area: apps; }
+.app-picker { grid-area: brand; position: relative; }
+.brand {
+  padding: 0.15rem 0.1rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+.brand::after { content: " ▾"; font-size: 0.7em; color: var(--muted); }
+.brand:disabled { cursor: default; }
+.brand:disabled::after { content: none; }
+.app-name { grid-area: apps; font-size: 1.2rem; color: var(--muted); white-space: nowrap; }
+.app-name:not(:empty)::before { content: "/ "; opacity: 0.5; }
+.app-menu { min-width: 12rem; padding: 0.35rem; list-style: none; margin: 0; z-index: 40; }
+.app-menu a {
+  display: block;
+  padding: 0.45rem 0.75rem;
+  border-radius: 8px;
+  color: var(--text);
+  text-decoration: none;
+}
+.app-menu a:hover, .app-menu a:focus-visible { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.app-menu a[aria-current] { font-weight: 700; }
 .bar > .actions { grid-area: actions; flex-wrap: nowrap; gap: 0.5rem; }
 .status { grid-area: status; color: var(--muted); font-size: 0.85rem; min-height: 1.3em; }
 .status.error { color: var(--rose); }
 @media (max-width: 40rem) {
   .bar {
     grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas: "brand . actions" "apps apps apps" "status status status";
-    gap: 0.4rem var(--gap);
+    grid-template-areas: "brand apps actions" "status status status";
+    gap: 0.4rem 0.6rem;
   }
-  .bar > .apps { justify-content: space-between; gap: 0.25rem 0.75rem; }
   .status { min-height: 0; }
   .status:empty { display: none; }
   .bar .btn { padding: 0.3rem 0.7rem; font-size: 0.85rem; min-height: 0; }
 }
-
-/* The apps, always one tap away; the one showing is underlined. */
-.apps { display: flex; gap: 0.25rem 1rem; overflow-x: auto; scrollbar-width: none; }
-.apps a {
-  color: var(--muted);
-  text-decoration: none;
-  padding: 0.2rem 0;
-  border-bottom: 2px solid transparent;
-  white-space: nowrap;
-}
-.apps a:hover { color: var(--text); }
-.apps a[aria-current] { color: var(--text); border-bottom-color: var(--sky); }
 
 /* Jobs: how many run, in every app; the panel lists them, under the bar's
  * right end (the bar holds it, so it fits on a phone too). */
@@ -144,6 +154,50 @@ textarea:focus-visible, [role="listbox"]:focus-visible {
 .jobs-panel h2:not(:first-child) { margin-top: 0.9rem; }
 .jobs-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
 .loading { color: var(--muted); }
+
+/* Waiting: a spinner (loadingNote), a button at work (working(), a form's
+ * submit), and a page that takes a moment (#app.pending, from refresh()). */
+.spin {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.5em;
+  vertical-align: -0.1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+.btn.working::before {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.45em;
+  vertical-align: -0.05em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+.btn.working { cursor: progress; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#app.pending { opacity: 0.55; pointer-events: none; transition: opacity 0.2s; }
+#app.pending::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  width: 35%;
+  height: 3px;
+  background: currentColor;
+  animation: progress 1.1s ease-in-out infinite;
+}
+@keyframes progress { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) {
+  .spin, .btn.working::before, #app.pending::before { animation-duration: 3s; }
+}
 
 main {
   max-width: 46rem;
@@ -295,7 +349,7 @@ legend { padding: 0; }
 .due.today { color: var(--peach); }
 .due.paused { color: var(--muted); font-weight: 400; }
 
-/* Counts on the home tile, tinted only when urgent. */
+/* A small rounded label (a care type in Plants). */
 .pill {
   display: inline-block;
   padding: 0.15rem 0.65rem;
@@ -306,8 +360,6 @@ legend { padding: 0; }
   color: var(--muted);
   background: color-mix(in srgb, var(--muted) 12%, transparent);
 }
-.pill.late { color: var(--rose); background: color-mix(in srgb, var(--rose) 15%, transparent); }
-.pill.today { color: var(--peach); background: color-mix(in srgb, var(--peach) 15%, transparent); }
 
 /* ---- colour picker ------------------------------------------------------- */
 
@@ -328,43 +380,143 @@ legend { padding: 0; }
 
 /* ---- home ---------------------------------------------------------------- */
 
-/* Home: the day, then a tile per app with what needs a look there. A
- * phone shows them as rows: the app's name, its pills at the end. */
-.home-day { color: var(--muted); margin-top: 0.25rem; }
-.tiles {
+/* Home: a card per app, each in its app's look (its colours and type),
+ * with a small picture of what it is: ruled paper, leaves, covers, a
+ * level meter, a ledger of status dots. */
+.home-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
-  gap: 1.25rem;
-  margin-top: 1.25rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
 }
-.tile {
+.home-card {
+  position: relative;
   display: grid;
-  gap: 0.9rem;
-  min-height: 7.5rem;
-  align-content: space-between;
-  padding: 1.2rem 1.3rem;
-  border-radius: 20px;
-  background: var(--surface);
-  box-shadow: var(--raised);
-  color: var(--text);
+  align-content: end;
+  gap: 0.2rem;
+  min-height: 11rem;
+  padding: 1.1rem 1.2rem;
+  border-radius: 14px;
+  overflow: hidden;
   text-decoration: none;
+  transition: transform 120ms ease;
 }
-.tile:active { box-shadow: var(--pressed); }
-.tile h2 { font-size: 1.3rem; }
-.tile .pills { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.home-card:hover { transform: translateY(-2px); }
+.home-card strong { font-size: 1.35rem; position: relative; }
+.home-about { font-size: 0.85rem; opacity: 0.75; position: relative; }
+/* The picture keeps to the card's top: the name and line stay clear. */
+.home-art { position: absolute; inset: 0 0 4.6rem 0; overflow: hidden; }
+.home-art > span { position: absolute; display: block; }
+
+.home-notes { background: #f7f5f0; color: #26231e; font-family: "Iowan Old Style", Palatino, Georgia, serif; }
+.home-notes .home-art {
+  background: repeating-linear-gradient(transparent 0 1.6rem, #e6e0d4 1.6rem calc(1.6rem + 1px));
+}
+.home-notes .home-art > span { left: 1.2rem; height: 0.35rem; border-radius: 2px; background: #d9d2c4; }
+.home-notes .home-art > span:nth-child(1) { top: 1.1rem; width: 45%; background: #b4532a; }
+.home-notes .home-art > span:nth-child(2) { top: 2.7rem; width: 70%; }
+.home-notes .home-art > span:nth-child(3) { top: 4.3rem; width: 55%; }
+.home-notes .home-art > span:nth-child(4) { top: 5.9rem; width: 62%; }
+.home-notes .home-art > span:nth-child(5) { top: 7.5rem; width: 30%; }
+
+.home-plants { background: #f3efe6; color: #1f3326; font-family: "Iowan Old Style", Palatino, Georgia, serif; }
+.home-plants .home-art > span {
+  width: 3.2rem;
+  height: 3.2rem;
+  border-radius: 0 100% 0 100%;
+  background: #2f6b45;
+  opacity: 0.85;
+}
+.home-plants .home-art > span:nth-child(1) { right: 1.4rem; top: 1rem; }
+.home-plants .home-art > span:nth-child(2) { right: 3.6rem; top: 2.6rem; transform: rotate(80deg); opacity: 0.6; }
+.home-plants .home-art > span:nth-child(3) { right: 0.6rem; top: 3.9rem; transform: rotate(-30deg) scale(0.8); opacity: 0.45; }
+
+.home-library { background: #121211; color: #ecebe7; font-family: system-ui, sans-serif; }
+.home-library .home-art > span { top: 1rem; width: 2.4rem; height: 2.4rem; border-radius: 4px; }
+.home-library .home-art > span:nth-child(1) { left: 1.2rem; background: #b08a3a; }
+.home-library .home-art > span:nth-child(2) { left: 3.9rem; background: #2a4d7a; }
+.home-library .home-art > span:nth-child(3) { left: 6.6rem; background: #7a3b2a; }
+.home-library .home-art > span:nth-child(4) { left: 1.2rem; top: 3.7rem; background: #3d5a4a; }
+.home-library .home-art > span:nth-child(5) { left: 3.9rem; top: 3.7rem; background: #8a3a6a; }
+.home-library .home-art > span:nth-child(6) { left: 6.6rem; top: 3.7rem; border: 1px dashed #f2836b; }
+
+.home-music { background: #1b1b19; color: #ecebe7; font-family: system-ui, sans-serif; }
+.home-music .home-art > span {
+  bottom: 0;
+  width: 0.7rem;
+  border-radius: 3px 3px 0 0;
+  background: #86b4ee;
+}
+.home-music .home-art > span:nth-child(1) { left: 1.2rem; height: 2rem; }
+.home-music .home-art > span:nth-child(2) { left: 2.3rem; height: 4rem; }
+.home-music .home-art > span:nth-child(3) { left: 3.4rem; height: 3rem; }
+.home-music .home-art > span:nth-child(4) { left: 4.5rem; height: 5rem; background: #74cf98; }
+.home-music .home-art > span:nth-child(5) { left: 5.6rem; height: 2.6rem; }
+.home-music .home-art > span:nth-child(6) { left: 6.7rem; height: 3.6rem; }
+.home-music .home-art > span:nth-child(7) { left: 7.8rem; height: 1.6rem; }
+
+.home-server { background: #16181b; color: #ececea; font-family: ui-monospace, Menlo, monospace; }
+.home-server .home-art > span {
+  left: 1.2rem;
+  width: 55%;
+  height: 1px;
+  background: #2c2f33;
+}
+.home-server .home-art > span::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -0.85rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: #7cc79a;
+}
+.home-server .home-art > span::after {
+  content: "";
+  position: absolute;
+  left: 1rem;
+  top: -0.75rem;
+  width: 60%;
+  height: 0.3rem;
+  border-radius: 2px;
+  background: #3a3e44;
+}
+.home-server .home-art > span:nth-child(1) { top: 1.8rem; }
+.home-server .home-art > span:nth-child(2) { top: 3.2rem; }
+.home-server .home-art > span:nth-child(3) { top: 4.6rem; }
+.home-server .home-art > span:nth-child(3)::before { background: #e6b450; }
+.home-server .home-art > span:nth-child(4) { top: 6rem; }
+
 @media (max-width: 40rem) {
-  .tiles { grid-template-columns: 1fr; gap: 0.75rem; }
-  .tile {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 0;
-    padding: 0.9rem 1rem;
-    border-radius: 16px;
-  }
-  .tile h2 { font-size: 1.1rem; }
-  .tile .pills { justify-content: flex-end; }
+  .home-cards { grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+  .home-card { min-height: 11rem; padding: 0.9rem; }
+  .home-card strong { font-size: 1.15rem; }
+}
+
+/* The question before something that can not be undone (sure()): in
+ * the app's own colours. */
+.sure {
+  width: min(26rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 50px rgb(0 0 0 / 0.35);
+}
+.sure::backdrop { background: rgb(0 0 0 / 0.45); }
+.sure p { margin: 0 0 1rem; line-height: 1.5; }
+.sure .actions { justify-content: flex-end; }
+
+/* Read by screen readers only (a page's title the bar already shows). */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* ---- app shell ----------------------------------------------------------- */
@@ -547,6 +699,15 @@ legend { padding: 0; }
 .btn.fold::before { content: "▸"; margin-right: 0.5rem; color: var(--muted); }
 .btn.fold[aria-expanded="true"]::before { content: "▾"; }
 .fold-label { font-weight: 700; }
+/* A pill with buttons at its right end: they sit over it on a wide screen,
+ * under it on a phone. */
+.fold-row { display: grid; align-items: center; }
+.fold-aside { display: flex; gap: 0.4rem; margin: 0.4rem 0 0 0.75rem; }
+@media (min-width: 40.01rem) {
+  .fold-row > * { grid-area: 1 / 1; }
+  .fold-row > .btn.fold { padding-right: 13rem; }
+  .fold-aside { justify-self: end; margin: 0 0.45rem 0 0; }
+}
 .fold-body { padding-left: 1rem; border-left: 1px solid var(--edge); margin-left: 0.75rem; }
 
 /* ---- wide: two columns --------------------------------------------------- */
@@ -575,7 +736,6 @@ legend { padding: 0; }
   h1 { font-size: 1.4rem; }
   header.section > h2 { font-size: 1.25rem; }
   .app-head { margin-bottom: 1.25rem; }
-  .bar > .apps { justify-content: flex-start; }
   /* Four tabs as a 2 x 2 grid instead of a cramped row. */
   .tabs { display: grid; grid-template-columns: 1fr 1fr; border-radius: 18px; }
   .card, .raised { padding: 0.8rem; border-radius: 12px; }

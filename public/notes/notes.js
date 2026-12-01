@@ -1,11 +1,10 @@
 /*
  * Notes app, a module of nylm's one page (public/common.js). Sections, after #/notes:
- *   #/notes           the reminders, then the notes (found by text and tag);
+ *   #/notes           the reminders, then the notes (found by their text);
  *                     on a wide screen the newest (or last opened) note
  *                     shows beside them
  *   #/note/ID         one note: its Markdown, ticked off in place; Edit
  *   #/new             a new note
- *   #/tags            the tags: rename, recolour, delete, add
  *
  * Everything is kept on this device first (localGet / localSet, key
  * "notes"), so the app works without the server. Each change waits in
@@ -19,8 +18,6 @@
 
 const REMINDER_MAX = 200;        /* bytes, as on the server */
 const NOTE_MAX = 20000;
-const TAG_MAX = 50;
-const NOTE_TAGS_MAX = 20;
 const CHANGES_MAX = 500;         /* changes in one sync */
 const BATCH_BYTES = 900 * 1024;  /* a sync's body stays under the server's 1 MiB */
 const SYNC_DELAY_MS = 1500;
@@ -29,7 +26,7 @@ const SYNC_ROUNDS = 100;         /* requests in one sync, at most */
 /* ---- the data on this device ------------------------------------------ */
 
 /*
- * {since: the last rev synced, reminders / notes / tags: {id: the row as
+ * {since: the last rev synced, reminders / notes: {id: the row as
  * the server sends it, without deleted}, pending: {"kind:id": {seq,
  * change}}, seq, synced: time of the last sync (ms) or null, unsynced:
  * how many changes wait}
@@ -37,12 +34,22 @@ const SYNC_ROUNDS = 100;         /* requests in one sync, at most */
 let state = null;
 
 function emptyState() {
-  return { since: 0, reminders: {}, notes: {}, tags: {}, pending: {}, seq: 0, synced: null,
-           unsynced: 0 };
+  return { since: 0, reminders: {}, notes: {}, pending: {}, seq: 0, synced: null, unsynced: 0 };
+}
+
+/* Notes had tags until 2026-12: what this device kept of them goes. */
+function dropTags(s) {
+  delete s.tags;
+  for (const n of Object.values(s.notes)) delete n.tags;
+  for (const [key, p] of Object.entries(s.pending)) {
+    if (p.change.kind === "tag") delete s.pending[key];
+    else delete p.change.tags;
+  }
+  return s;
 }
 
 async function loadState() {
-  state = (await localGet("notes")) || emptyState();
+  state = dropTags((await localGet("notes")) || emptyState());
 }
 
 async function saveState() {
@@ -105,14 +112,14 @@ async function restoreReminder(r) {
 }
 
 /* Saves a note: a new one (id null) or a change to one. */
-async function saveNote(id, text, tags) {
+async function saveNote(id, text) {
   const old = id ? state.notes[id] : null;
   const base = id ? noteBase(id) : 0;
   const t = nowSeconds();
-  const note = { id: id || newId(), text, tags, created: old ? old.created : t, updated: t,
+  const note = { id: id || newId(), text, created: old ? old.created : t, updated: t,
                  rev: old ? old.rev : 0 };
   state.notes[note.id] = note;
-  await record("note", note.id, { base, deleted: false, text, tags, created: note.created,
+  await record("note", note.id, { base, deleted: false, text, created: note.created,
                                   updated: t });
   return note.id;
 }
@@ -121,19 +128,6 @@ async function deleteNote(id) {
   const base = noteBase(id);
   delete state.notes[id];
   await record("note", id, { base, deleted: true });
-}
-
-async function saveTag(id, name, color) {
-  const old = id ? state.tags[id] : null;
-  const tag = { id: id || newId(), name, color, rev: old ? old.rev : 0 };
-  state.tags[tag.id] = tag;
-  await record("tag", tag.id, { deleted: false, name, color });
-}
-
-/* A deleted tag's id may stay on notes: it is skipped wherever shown. */
-async function deleteTag(id) {
-  delete state.tags[id];
-  await record("tag", id, { deleted: true });
 }
 
 /* ---- sync ------------------------------------------------------------- */
@@ -184,15 +178,14 @@ function takeReply(reply, sent) {
   let changed = false;
   if (reply.reset) {
     /* The server's data came back from a backup: drop what it lacks. */
-    for (const kind of ["reminder", "note", "tag"]) {
+    for (const kind of ["reminder", "note"]) {
       for (const id of Object.keys(state[kind + "s"])) {
         if (!state.pending[`${kind}:${id}`]) delete state[kind + "s"][id];
       }
     }
     changed = true;
   }
-  for (const [kind, rows] of [["reminder", reply.reminders], ["note", reply.notes],
-                              ["tag", reply.tags]]) {
+  for (const [kind, rows] of [["reminder", reply.reminders], ["note", reply.notes]]) {
     const local = state[kind + "s"];
     for (const { deleted, ...row } of rows) {
       if (state.pending[`${kind}:${row.id}`]) continue; /* this device's change goes first */
@@ -372,58 +365,12 @@ function button(label, onclick, variant) {
   return el("button", { class: variant ? `btn ${variant}` : "btn", type: "button", onclick }, label);
 }
 
-function liveTags() {
-  return Object.values(state.tags).sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function tagChip(tag) {
-  return el("span", { class: `chip c-${tag.color}` }, tag.name);
-}
-
-/* How many notes have each tag, by tag id. */
-function noteCountByTag() {
-  const counts = new Map();
-  for (const n of Object.values(state.notes)) {
-    for (const id of n.tags) counts.set(id, (counts.get(id) || 0) + 1);
-  }
-  return counts;
-}
-
-/*
- * A button per tag that switches on and off; selected (a Set of ids) is
- * changed in place, then onchange() runs. extra: more buttons at the end.
- */
-function tagToggles(label, selected, onchange, ...extra) {
-  const tags = liveTags();
-  if (!tags.length && !extra.length) return null;
-  return el("div", { class: "tag-toggles", role: "group", "aria-label": label },
-    tags.map((t) => {
-      const b = el("button", {
-        type: "button", class: `chip toggle c-${t.color}`,
-        "aria-pressed": String(selected.has(t.id)),
-        onclick: () => {
-          if (selected.has(t.id)) selected.delete(t.id);
-          else selected.add(t.id);
-          b.setAttribute("aria-pressed", String(selected.has(t.id)));
-          if (onchange) onchange();
-        },
-      }, t.name);
-      return b;
-    }),
-    extra);
-}
-
 /* Focuses the first element matching selector once the page is drawn. */
 function focusLater(selector) {
   setTimeout(() => {
     const node = app.querySelector(selector);
     if (node) node.focus();
   }, 0);
-}
-
-/* The ids in tags (a Set or a list) of tags that still exist. */
-function liveIds(tags) {
-  return [...tags].filter((id) => state.tags[id]);
 }
 
 /* A note's title: its first line without Markdown marks. */
@@ -457,10 +404,10 @@ const REMINDERS_SHOWN = 4;
 
 /* What is being typed, kept when the page is drawn again (a sync may). */
 const draft = { reminder: "" };
-/* The note being written: {id: null for a new one, text, tags: Set}, or null. */
+/* The note being written: {id: null for a new one, text}, or null. */
 let editing = null;
-/* Which notes are shown. */
-const filter = { text: "", tags: new Set(), untagged: false };
+/* Which notes are shown: those holding this text. */
+const filter = { text: "" };
 /* Every reminder shows (else the first REMINDERS_SHOWN). */
 let allReminders = false;
 /* The note shown beside the list on a wide screen. */
@@ -532,18 +479,14 @@ function remindersBox() {
 /* ---- the list -------------------------------------------------------- */
 
 /* The note's text as the server takes it, or throws why not. */
-function checkNote(raw, tags) {
+function checkNote(raw) {
   const text = cleanText(raw, true).trimEnd();
   if (!text.trim()) throw invalid("Write the note first.");
   if (utf8Length(text) > NOTE_MAX) throw invalid(`A note is at most ${NOTE_MAX} bytes.`);
-  if (tags.length > NOTE_TAGS_MAX) throw invalid(`A note has at most ${NOTE_TAGS_MAX} tags.`);
   return text;
 }
 
 function matches(note) {
-  const tags = liveIds(note.tags);
-  if (filter.untagged && tags.length) return false;
-  for (const id of filter.tags) if (!tags.includes(id)) return false;
   return !filter.text || note.text.toLowerCase().includes(filter.text.toLowerCase());
 }
 
@@ -552,51 +495,27 @@ function sortedNotes() {
     .sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
 }
 
-/* Search, the tags to show (and Untagged), and Edit tags; onchange()
- * shows the list again. */
+/* Search and New note; onchange() shows the list again. */
 function filterBar(onchange) {
-  for (const id of [...filter.tags]) if (!state.tags[id]) filter.tags.delete(id);
   const search = el("input", { type: "search", "aria-label": "Search the notes",
                                "data-draft": true,
                                placeholder: `Search ${plural(Object.keys(state.notes).length, "note", "notes")}`,
                                value: filter.text,
                                oninput: () => { filter.text = search.value; onchange(); } });
-  const chips = el("div");
-  /* Untagged shows only notes without tags: it and the tags exclude each other. */
-  const drawChips = () => {
-    const untagged = el("button", {
-      type: "button", class: "chip toggle untagged", "aria-pressed": String(filter.untagged),
-      onclick: () => {
-        filter.untagged = !filter.untagged;
-        if (filter.untagged) filter.tags.clear();
-        drawChips();
-        onchange();
-      },
-    }, "untagged");
-    chips.replaceChildren(tagToggles("Show the notes with", filter.tags, () => {
-      filter.untagged = false;
-      drawChips();
-      onchange();
-    }, untagged, el("a", { class: "edit-tags", href: appHref("#/tags") }, "Edit tags")));
-  };
-  drawChips();
   return el("div", { class: "filters" },
     el("div", { class: "find" }, search,
-      el("a", { class: "btn go", href: appHref("#/new") }, "New note")),
-    chips);
+      el("a", { class: "btn go", href: appHref("#/new") }, "New note")));
 }
 
-/* A line of the list: title, what follows, when, tags. */
+/* A line of the list: title, what follows, when. */
 function listItem(note, current) {
-  const tags = liveIds(note.tags).map((id) => state.tags[id]);
   const waiting = state.pending[`note:${note.id}`];
   return el("li", {},
     el("a", { class: "item", href: appHref(`#/note/${note.id}`),
               "aria-current": current ? "true" : null },
       el("strong", {}, titleOf(note)),
       snippetOf(note) ? el("span", { class: "snip" }, snippetOf(note)) : null,
-      el("span", { class: "meta" }, dayOf(note.updated), waiting ? " · not synced" : null,
-         tags.map(tagChip))));
+      el("span", { class: "meta" }, dayOf(note.updated), waiting ? " · not synced" : null)));
 }
 
 /* The left side: reminders, the filters, the notes. */
@@ -631,18 +550,17 @@ async function toggleTask(note, line) {
   lines[line] = lines[line].replace(/^(\s*[-*] \[)([ xX])\]/,
                                     (all, start, mark) => `${start}${mark === " " ? "x" : " "}]`);
   try {
-    await saveNote(note.id, lines.join("\n"), liveIds(note.tags));
+    await saveNote(note.id, lines.join("\n"));
   } catch (err) {
     handleError(err);
   }
 }
 
-/* A note as you read it: when, its tags, Edit and Delete, its Markdown. */
+/* A note as you read it: when, Edit and Delete, its Markdown. */
 function noteView(note) {
-  const tags = liveIds(note.tags).map((id) => state.tags[id]);
   const more = el("div", { class: "note-more", hidden: true },
     button("Delete this note", async () => {
-      if (!sure("Delete this note?")) return;
+      if (!await sure("Delete this note?", "Delete")) return;
       try {
         await deleteNote(note.id);
         setStatus("Deleted the note");
@@ -656,10 +574,10 @@ function noteView(note) {
     el("header", { class: "note-bar" },
       el("a", { class: "back", href: appHref("#/notes") }, "‹ Notes"),
       el("span", { class: "meta" }, `Edited ${showTime(note.updated)}`,
-         state.pending[`note:${note.id}`] ? " · not synced yet" : null, tags.map(tagChip)),
+         state.pending[`note:${note.id}`] ? " · not synced yet" : null),
       el("span", { class: "acts" },
         button("Edit", () => {
-          editing = { id: note.id, text: note.text, tags: new Set(liveIds(note.tags)) };
+          editing = { id: note.id, text: note.text };
           refresh();
           focusLater(".editor textarea");
         }),
@@ -668,7 +586,7 @@ function noteView(note) {
     el("div", { class: "md" }, markdown(note.text, (line) => toggleTask(note, line))));
 }
 
-/* The note being written (editing): its text, its tags, Done. */
+/* The note being written (editing): its text, Done. */
 function noteEditor(note) {
   const text = el("textarea", { "aria-label": "Note", "data-draft": true,
                                 placeholder: "# A title\n\nWrite… **bold**, *italic*, `code`, " +
@@ -680,14 +598,13 @@ function noteEditor(note) {
     else go("#/notes");
   };
   return el("article", { class: "note" }, form({ class: "editor" }, async () => {
-    const tags = liveIds(editing.tags);
-    const body = checkNote(text.value, tags);
-    if (note && body === note.text && tags.join() === liveIds(note.tags).join()) {
+    const body = checkNote(text.value);
+    if (note && body === note.text) {
       leave();
       return;
     }
     editing = null;
-    const id = await saveNote(note ? note.id : null, body, tags);
+    const id = await saveNote(note ? note.id : null, body);
     lastOpen = id;
     if (!note) go(`#/note/${id}`);
   },
@@ -696,8 +613,7 @@ function noteEditor(note) {
       el("span", { class: "acts" },
         button("Cancel", leave),
         el("button", { class: "btn go", type: "submit" }, "Done"))),
-    text,
-    tagToggles("Tags of this note", editing.tags)));
+    text));
 }
 
 /* The right side: the note asked for (id), else the last one opened or
@@ -720,7 +636,7 @@ const listScroll = { side: 0, page: 0 };
  * or "note" (a phone shows the note, from its top). */
 function notesPage(id, shown) {
   if (id === "new" && !(editing && editing.id === null)) {
-    editing = { id: null, text: "", tags: new Set(filter.tags) };
+    editing = { id: null, text: "" };
     focusLater(".editor textarea");
   }
   const old = app.querySelector(".notes-layout .side");
@@ -737,91 +653,6 @@ function notesPage(id, shown) {
   return page;
 }
 
-/* ---- tags page -------------------------------------------------------- */
-
-/* A tag's name as the server takes it, or throws why not. id: the tag
- * being renamed (null: a new one). */
-function checkTagName(raw, id) {
-  const name = cleanText(raw, false).trim();
-  if (!name) throw invalid("Give the tag a name.");
-  if (utf8Length(name) > TAG_MAX) throw invalid(`A tag's name is at most ${TAG_MAX} bytes.`);
-  const lower = name.toLowerCase();
-  if (liveTags().some((t) => t.id !== id && t.name.toLowerCase() === lower)) {
-    throw invalid(`There is a tag named ${name} already.`);
-  }
-  return name;
-}
-
-/* A tag: its chip and how many notes have it; Edit opens its name, its
- * colour, Delete. */
-function tagRow(tag, count) {
-  const body = el("div", { class: "tag-edit", hidden: true });
-  const edit = button("Edit", () => {
-    if (!body.hidden) {
-      body.hidden = true;
-      return;
-    }
-    const name = el("input", { value: tag.name, required: true, maxlength: TAG_MAX,
-                               "aria-label": "Name" });
-    const color = colorPicker(tag.color);
-    body.replaceChildren(form({}, async () => {
-      const n = checkTagName(name.value, tag.id);
-      await saveTag(tag.id, n, color.value);
-      setStatus(`Saved ${n}`);
-    },
-      field("Name", name),
-      color,
-      el("div", { class: "actions" },
-        button("Delete", async () => {
-          if (!sure(`Delete the tag ${tag.name}?` +
-                    (count ? ` ${plural(count, "note loses", "notes lose")} it; ` +
-                             "their text stays." : ""))) return;
-          try {
-            await deleteTag(tag.id);
-            setStatus(`Deleted ${tag.name}`);
-          } catch (err) {
-            handleError(err);
-          }
-        }, "danger"),
-        el("span", { class: "grow" }),
-        button("Cancel", () => { body.hidden = true; }),
-        el("button", { class: "btn go", type: "submit" }, "Save"))));
-    body.hidden = false;
-  }, "quiet");
-  return el("li", { class: "tag-row" },
-    tagChip(tag),
-    count ? el("a", { class: "muted", href: appHref("#/notes"), onclick: () => {
-      filter.tags = new Set([tag.id]);
-      filter.untagged = false;
-      filter.text = "";
-    } }, plural(count, "note", "notes")) : el("span", { class: "muted" }, "no notes"),
-    edit,
-    body);
-}
-
-function tagsPage() {
-  const tags = liveTags();
-  const counts = noteCountByTag();
-  const name = el("input", { required: true, maxlength: TAG_MAX, "aria-label": "New tag",
-                             placeholder: "e.g. Shopping" });
-  const color = colorPicker(nextColor(tags.map((t) => t.color)));
-  return shell(el("div", { class: "tags-page" },
-    el("a", { class: "back", href: appHref("#/notes") }, "‹ Notes"),
-    el("h2", {}, "Tags"),
-    tags.length ? el("ul", { class: "tag-rows" }, tags.map((t) => tagRow(t, counts.get(t.id) || 0)))
-                : el("p", { class: "empty" }, "No tags yet."),
-    el("h3", {}, "New tag"),
-    form({ class: "tag-new" }, async () => {
-      const n = checkTagName(name.value, null);
-      await saveTag(null, n, color.value);
-      setStatus(`Added ${n}`);
-    },
-      name,
-      color,
-      el("div", { class: "actions" },
-        el("button", { class: "btn go", type: "submit" }, "Add tag")))));
-}
-
 /* ---- routing ---------------------------------------------------------- */
 
 /* ["note", id] -> that note, etc. Unknown hashes go to the list. Each page
@@ -833,7 +664,6 @@ export function route(parts) {
     if (section === "notes" && id === undefined) page = () => notesPage(null, "list");
     else if (section === "note" && id && state.notes[id]) page = () => notesPage(id, "note");
     else if (section === "new" && id === undefined) page = () => notesPage("new", "note");
-    else if (section === "tags" && id === undefined) page = tagsPage;
   }
   if (!page) {
     go("#/notes");

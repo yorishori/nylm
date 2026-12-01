@@ -7,8 +7,7 @@
  *   Type     the note in a large serif, to read; everything around it in
  *            the system's sans, smaller
  *   Colour   warm paper by day, warm ink by night (the device's dark mode:
- *            notes are often written at night); one rust accent; tags in
- *            their own colours
+ *            notes are often written at night); one rust accent
  */
 
 :root {
@@ -53,7 +52,6 @@ html { font-size: 15px; }
 
 .bar .btn { background: none; box-shadow: none; color: var(--muted); padding: 0.3rem 0.5rem; }
 .bar .btn:hover { color: var(--text); }
-.apps a[aria-current] { border-bottom-color: var(--accent); }
 .jobs-panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 10px; padding: 1rem; }
 .paper .app-head { display: none; } /* the app bar says Notes; the space is the notes' */
 main:has(> .paper) { max-width: 76rem; padding-top: 0.5rem; }
@@ -80,29 +78,6 @@ main:has(> .paper) { max-width: 76rem; padding-top: 0.5rem; }
   box-shadow: inset 0 0 0 1px var(--edge);
 }
 .paper input:focus, .paper textarea:focus { box-shadow: inset 0 0 0 2px var(--accent); outline: none; }
-.grow { flex: 1; }
-
-/* Tags: chips in their colour; a filter is outlined until it is on. */
-.chip {
-  display: inline-block;
-  padding: 0.05rem 0.55rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--c, var(--muted)) 55%, var(--panel));
-  color: var(--text);
-  font-size: 0.8rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.tag-toggles { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
-.chip.toggle { border: 0; cursor: pointer; font: inherit; font-size: 0.8rem; font-weight: 600; }
-.chip.toggle[aria-pressed="false"] {
-  background: none;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--muted)) 70%, var(--edge));
-  color: var(--text);
-}
-.chip.toggle.untagged[aria-pressed="true"] { background: var(--text); color: var(--surface); }
-.edit-tags { margin-left: 0.4rem; font-size: 0.85rem; color: var(--accent); text-decoration: none; }
-
 /* ---- the layout: list | note ---------------------------------------------- */
 
 /* Wide: the list and the note scroll each in its own place; the page
@@ -230,27 +205,6 @@ main:has(> .paper) { max-width: 76rem; padding-top: 0.5rem; }
   resize: vertical;
 }
 
-/* ---- tags --------------------------------------------------------------------- */
-
-.tags-page { display: grid; gap: 0.8rem; max-width: 40rem; }
-.tags-page h2, .tags-page h3 { font-family: var(--serif); font-weight: 600; }
-.tags-page h2 { font-size: 1.8rem; }
-.tags-page h3 { font-size: 1.2rem; margin-top: 1rem; }
-.tags-page .back { display: inline; }
-.tag-rows { list-style: none; margin: 0; padding: 0; }
-.tag-row {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 0.4rem 1rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--line);
-}
-.tag-row .muted { color: var(--muted); font-size: 0.9rem; text-decoration: none; }
-.tag-edit { grid-column: 1 / -1; padding: 0.4rem 0 0.6rem; }
-.tag-edit .form, .tag-new { display: grid; gap: 0.8rem; }
-.swatches { border: 0; padding: 0; margin: 0; }
-
 /* ---- the bar with Undo ----------------------------------------------------------- */
 
 .undo-bar {
@@ -284,5 +238,4 @@ main:has(> .paper) { max-width: 76rem; padding-top: 0.5rem; }
   .back { display: inline; }
   .md { font-size: 1.15rem; }
   .editor textarea { min-height: 70vh; }
-  .tags-page { padding: 0 1rem; }
 }

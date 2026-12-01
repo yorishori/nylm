@@ -15,6 +15,7 @@
 
 :root {
   --surface: #16181b;
+  --panel: #1e2125;
   --text: #ececea;
   --muted: #9a9b97;
   --edge: #2c2f33;
@@ -192,6 +193,30 @@ input, textarea {
 }
 input:focus { box-shadow: inset 0 0 0 1px var(--run); outline: none; }
 
+/* ---- the overview's lists of states ----------------------------------- */
+
+.checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  align-content: start;
+  border-top: 1px solid var(--line);
+}
+.checks > li {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+  gap: 0 0.75rem;
+  align-items: baseline;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.checks .name { overflow-wrap: anywhere; }
+.checks .note { font-size: 0.85rem; text-align: right; }
+.overview-grid { display: grid; gap: 0 2.5rem; align-items: start; }
+.log-filter { max-width: 18rem; }
+.sec > .loading { margin: 0.5rem 0; }
+
 /* ---- bars and figures --------------------------------------------------- */
 
 .meter { height: 0.3rem; border-radius: 2px; background: var(--line); overflow: hidden; }
@@ -285,6 +310,7 @@ dialog.sheet[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 
 @media (min-width: 56rem) {
   .bar, main { max-width: 72rem; }
+  .overview-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 
 /* ---- phone: rows stack, buttons widen ----------------------------------- */
@@ -299,6 +325,8 @@ dialog.sheet[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
   .row .bar-line { grid-template-columns: 1fr; gap: 0.3rem; }
   .figs { grid-template-columns: 1fr 1fr; gap: 1rem; }
   .figs dd { font-size: 1.15rem; }
+  .checks > li { grid-template-columns: 6rem minmax(0, 1fr); }
+  .checks .note { grid-column: 2; text-align: left; }
   dialog.sheet { width: 100vw; border-left: 0; }
   .ledger .hide-narrow { display: none; }
 }

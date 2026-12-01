@@ -39,7 +39,6 @@ html { font-size: 16px; }
 
 .bar .btn { background: none; box-shadow: none; color: var(--muted); padding: 0.3rem 0.5rem; }
 .bar .btn:hover { color: var(--text); }
-.apps a[aria-current] { border-bottom-color: var(--green); }
 .jobs-panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 1rem; }
 
 .greenhouse h1, .greenhouse h2, .greenhouse h3 { font-family: var(--serif); }
@@ -369,7 +368,17 @@ button.square { cursor: pointer; }
 
 @media (min-width: 56rem) {
   .bar, main { max-width: 60rem; }
-  .year-grid { grid-template-columns: repeat(52, minmax(0, 1fr)); gap: 3px; max-width: none; }
+  /* The year as 4 rows of 13 weeks (a quarter each) with big squares, and
+   * the week picked beside it. */
+  .year-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 34rem) minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+  .year-grid { gap: 0.55rem 6px; max-width: none; }
+  .year-grid .square { border-radius: 6px; }
+  .year-legend .square { border-radius: 3px; }
   .ticks, .plants { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
 

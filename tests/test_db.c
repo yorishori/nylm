@@ -127,7 +127,7 @@ int main(void)
     CHECK(!has_table(plants_db, "user") && !has_table(plants_db, "sessions"));
     CHECK(version(core_db) == core_migration_count);
     CHECK(version(plants_db) == plants_migration_count);
-    CHECK(has_table(notes_db, "notes") && has_table(notes_db, "tags") &&
+    CHECK(has_table(notes_db, "notes") && !has_table(notes_db, "tags") &&
           has_table(notes_db, "reminders") && !has_table(plants_db, "notes"));
     CHECK(version(notes_db) == notes_migration_count);
 

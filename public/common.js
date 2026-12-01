@@ -79,10 +79,11 @@ function field(label, control, hint) {
  */
 /*
  * A group that opens and closes: a button with label (text or nodes) and
- * the content it shows, made by content() when it first opens. -> an li
- * for a ul.fold-list.
+ * the content it shows, made by content() when it first opens; aside:
+ * buttons at the right end of its pill (none if null). -> an li for a
+ * ul.fold-list.
  */
-function foldGroup(label, content) {
+function foldGroup(label, content, aside) {
   const body = el("div", { class: "fold-body stack", hidden: true });
   const button = el("button", { class: "btn fold", type: "button", "aria-expanded": "false",
                                 onclick: () => {
@@ -90,7 +91,9 @@ function foldGroup(label, content) {
     body.hidden = !body.hidden;
     button.setAttribute("aria-expanded", String(!body.hidden));
   } }, label);
-  return el("li", { class: "stack" }, button, body);
+  const head = aside ? el("div", { class: "fold-row" }, button, el("span", { class: "fold-aside" }, aside))
+                     : button;
+  return el("li", { class: "stack" }, head, body);
 }
 
 /*
@@ -106,6 +109,7 @@ function form(attrs, action, ...children) {
       e.preventDefault();
       const buttons = node.querySelectorAll("button");
       buttons.forEach((b) => { b.disabled = true; });
+      if (e.submitter) e.submitter.classList.add("working");
       error.textContent = "";
       try {
         await action(node);
@@ -115,11 +119,29 @@ function form(attrs, action, ...children) {
           error.textContent = err.message;
         }
       } finally {
-        buttons.forEach((b) => { b.disabled = false; });
+        buttons.forEach((b) => { b.disabled = false; b.classList.remove("working"); });
       }
     },
   }, ...children, error);
   return node;
+}
+
+/* A spinner and text, for a part of a page that is still loading. */
+function loadingNote(text = "Loading…") {
+  return el("p", { class: "loading", role: "status" },
+            el("span", { class: "spin", "aria-hidden": "true" }), text);
+}
+
+/* Runs fn() with button disabled and spinning until it settles; its result. */
+async function working(button, fn) {
+  button.disabled = true;
+  button.classList.add("working");
+  try {
+    return await fn();
+  } finally {
+    button.disabled = false;
+    button.classList.remove("working");
+  }
 }
 
 /* A form error raised before anything is sent. */
@@ -185,9 +207,36 @@ function base64Of(blob) {
   });
 }
 
-/* Asks before something that cannot be undone. */
-function sure(question) {
-  return window.confirm(question);
+/*
+ * Asks before something that can not be undone, in a dialog in the app's
+ * own look (its stylesheet's colours): the question, Cancel, and yes, the
+ * button that does it. Resolves true when yes is pressed; false on
+ * Cancel, Escape or a press beside the dialog.
+ */
+function sure(question, yes) {
+  return new Promise((resolve) => {
+    const cancel = el("button", { class: "btn", type: "button" }, "Cancel");
+    const ok = el("button", { class: "btn danger", type: "button" }, yes);
+    const box = el("dialog", { class: "sure" }, el("p", {}, question),
+                   el("div", { class: "actions" }, cancel, ok));
+    const done = (answer) => {
+      box.close();
+      box.remove();
+      resolve(answer);
+    };
+    cancel.addEventListener("click", () => done(false));
+    ok.addEventListener("click", () => done(true));
+    box.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      done(false);
+    });
+    box.addEventListener("click", (e) => {
+      if (e.target === box) done(false); /* the backdrop */
+    });
+    document.body.append(box);
+    box.showModal();
+    cancel.focus();
+  });
 }
 
 function plural(n, one, many) {
@@ -711,7 +760,7 @@ function steppedList(cls, items, render) {
 }
 
 /* What each of Navidrome's scans (or checks) is for: Library and Music. */
-const NAVIDROME_REASON = { "before-write": "before the write", "after-write": "after the write",
+const NAVIDROME_REASON = { sync: "to sync", "before-write": "before the write", "after-write": "after the write",
                            "before-move": "before the move", "after-move": "after the move",
                            "after-qobuz": "after the Qobuz downloads" };
 
@@ -834,7 +883,7 @@ function navButton(label, href, extra) {
 function appPage(title, tabs, active, ...content) {
   return el("section", { class: "page" },
     el("header", { class: "app-head" },
-      el("h1", {}, title),
+      el("h1", { class: "visually-hidden" }, title), /* the bar names the app */
       el("nav", { class: "tabs", "aria-label": `${title} sections` },
         tabs.map(([key, label]) =>
           el("a", { href: appHref(`#/${key}`), "data-tab": key,
@@ -873,12 +922,13 @@ function loadApp(a) {
 function showApp(a) {
   if (currentApp !== a.id) {
     setStatus(""); /* the last app's news */
-    app.replaceChildren(el("p", { class: "loading" }, "Loading…"));
+    app.replaceChildren(loadingNote());
   }
   currentApp = a.id;
   for (const [id, link] of appSheets) link.disabled = id !== a.id;
   document.title = a.id ? `${a.name} · nylm` : "nylm";
-  for (const link of appNav.querySelectorAll("a")) {
+  appName.textContent = a.id ? a.name : "";
+  for (const link of appMenu.querySelectorAll("a")) {
     link.toggleAttribute("aria-current", link.dataset.app === a.id);
   }
 }
@@ -902,8 +952,15 @@ async function refresh() {
     }
     if (seq !== renderSeq) return;
     showApp(a);
-    const page = await mod.route(a.id ? all.slice(1) : all);
-    if (page && seq === renderSeq) app.replaceChildren(page);
+    /* A page that takes a moment dims the one before it, with a bar on top. */
+    const slow = setTimeout(() => { if (seq === renderSeq) app.classList.add("pending"); }, 150);
+    try {
+      const page = await mod.route(a.id ? all.slice(1) : all);
+      if (page && seq === renderSeq) app.replaceChildren(page);
+    } finally {
+      clearTimeout(slow);
+      if (seq === renderSeq) app.classList.remove("pending");
+    }
   } catch (err) {
     if (seq === renderSeq) handleError(err);
   }
@@ -914,7 +971,8 @@ async function refresh() {
 /* The app bar's parts that need a login. */
 function showBar(loggedIn) {
   logoutButton.hidden = !loggedIn;
-  appNav.hidden = !loggedIn;
+  brand.disabled = !loggedIn;
+  if (!loggedIn) appName.textContent = "";
   jobsBox.hidden = !loggedIn;
   if (loggedIn && jobsTimer === null) pollJobs();
 }
@@ -1035,9 +1093,34 @@ function toggleJobs() {
 
 /* ---- start ------------------------------------------------------------------ */
 
-const appNav = el("nav", { class: "apps", "aria-label": "Apps", hidden: true },
-  APP_LIST.filter((a) => a.id).map((a) =>
-    el("a", { href: `#/${a.id}`, "data-app": a.id }, a.name)));
+/* The app picker: the brand opens a menu of Home and the apps; next to it
+ * the bar names the app showing (nothing on Home). */
+const brand = document.querySelector(".brand");
+const appName = el("span", { class: "app-name" });
+const appMenu = el("ul", { id: "app-menu", class: "popover app-menu", role: "menu", hidden: true },
+  APP_LIST.map((a) => el("li", { role: "none" },
+    el("a", { role: "menuitem", href: a.id ? `#/${a.id}` : "#/", "data-app": a.id }, a.name))));
+const appPicker = el("div", { class: "app-picker" });
+
+function closeAppMenu(refocus) {
+  if (appMenu.hidden) return;
+  appMenu.hidden = true;
+  brand.setAttribute("aria-expanded", "false");
+  popoverClosed(appPicker);
+  if (refocus) brand.focus();
+}
+
+function toggleAppMenu() {
+  if (!appMenu.hidden) {
+    closeAppMenu(false);
+    return;
+  }
+  appMenu.hidden = false;
+  brand.setAttribute("aria-expanded", "true");
+  popoverOpened(appPicker, appMenu, closeAppMenu);
+  const current = appMenu.querySelector("a[aria-current]") || appMenu.querySelector("a");
+  current.focus();
+}
 const jobsButton = el("button", { class: "btn jobs", type: "button", "aria-expanded": "false",
                                   "aria-controls": "jobs-panel", onclick: toggleJobs }, "Jobs");
 const jobsPanel = el("div", { id: "jobs-panel", class: "jobs-panel raised", hidden: true });
@@ -1050,14 +1133,27 @@ async function startShell() {
     navigator.serviceWorker.register("/sw.js")
       .catch((err) => setStatus("Offline use is off: " + err.message, true));
   }
-  document.querySelector(".brand").after(appNav);
+  brand.replaceWith(appPicker);
+  appPicker.append(brand, appMenu);
+  appPicker.after(appName);
+  brand.addEventListener("click", toggleAppMenu);
+  appMenu.addEventListener("click", (e) => {
+    if (e.target.closest("a")) closeAppMenu(false);
+  });
+  appMenu.addEventListener("keydown", (e) => {
+    const links = [...appMenu.querySelectorAll("a")];
+    const at = links.indexOf(document.activeElement);
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    links[(at + (e.key === "ArrowDown" ? 1 : links.length - 1)) % links.length].focus();
+  });
   logoutButton.before(jobsBox);
   logoutButton.addEventListener("click", async () => {
     /* What this device keeps goes with the session. */
     try {
       const unsynced = await localUnsynced();
-      if (unsynced && !sure(`${plural(unsynced, "change", "changes")} on this device ` +
-                            "did not reach nylm yet. Log out and lose them?")) return;
+      if (unsynced && !await sure(`${plural(unsynced, "change", "changes")} on this device ` +
+                            "did not reach nylm yet. Log out and lose them?", "Log out")) return;
       await api("POST", "/api/logout");
       await localClear();
       if (window.caches) await caches.delete("nylm-photos"); /* public/sw.js's PHOTOS */
