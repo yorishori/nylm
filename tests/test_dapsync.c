@@ -327,6 +327,7 @@ static void test_plan_recipes(void)
     put("lib/A/2.flac", "a2", 0);
     put("lib/B/1.flac", "b1", 0);
     put("lib/C/1.flac", "c1", 0);
+    put("lib/A/cover.jpg", "jpeg", 0); /* only music goes: never a folder's picture */
     char sql[1024];
     snprintf(sql, sizeof sql,
              "INSERT INTO tracks (path, size, ext, scanned, album, albumartist, added) VALUES"

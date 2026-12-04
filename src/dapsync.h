@@ -8,8 +8,8 @@
  * its file system's UUID) has a selection in music_db (dap_items): albums,
  * tracks and Navidrome playlists. `nylm dap-sync` (nylm-dap-sync.service,
  * started by the web app with the password) brings the folder DAP_FOLDER on
- * the DAP to that selection: the selected tracks (and the pictures of their
- * folders) where the library has them, each name made safe for FAT, a
+ * the DAP to that selection: the selected tracks (only music: no picture
+ * files; a DAP shows those embedded in the tracks) where the library has them, each name made safe for FAT, a
  * playlist as DAP_FOLDER/NAME.m3u8; what is not in it is deleted. Nothing
  * outside DAP_FOLDER is touched.
  *
@@ -125,8 +125,7 @@ int dap_plug(const char *uuid);
  * room for DAP_MAX_FILES files and max_texts playlists): each album's and
  * track's file, each playlist's songs and its M3U8, the recipes' files
  * (Navidrome's starred albums and songs; count random albums, others each
- * time; the count newest albums), the pictures of their folders, each
- * file once. *missing: selected files the library does not have. 0, or
+ * time; the count newest albums), each file once. *missing: selected files the library does not have. 0, or
  * -1 with why in err.
  */
 int dap_build_plan(const char *uuid, struct dap_plan *plan, size_t max_texts,

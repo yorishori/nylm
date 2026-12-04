@@ -645,9 +645,9 @@ again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):
 
-- the files of the selected albums and tracks, each playlist's songs
-  that the library has, and the JPEG and PNG pictures of their folders,
-  at their paths in the library with each name made safe for FAT (as
+- the files of the selected albums and tracks and each playlist's songs
+  that the library has (only music: a DAP shows the pictures embedded in
+  the tracks; a picture file there is deleted), at their paths in the library with each name made safe for FAT (as
   the naming rule does); each playlist as `Music/NAME.m3u8`, paths
   relative to `Music`;
 - a file already there with the same size and time (2 s) stays; one

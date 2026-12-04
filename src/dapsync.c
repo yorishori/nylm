@@ -11,7 +11,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
@@ -31,7 +30,6 @@
 #include "tags.h"
 
 #define COPY_BUFFER    (1024 * 1024)
-#define MAX_PICTURE    (50 * 1024 * 1024) /* bytes in a folder's picture copied along */
 #define MAX_NOTE       2000               /* bytes of failures kept in a sync's note */
 #define MSDOS_MAGIC    0x4d44             /* statfs f_type of FAT */
 #define EXFAT_MAGIC    0x2011BAB0         /* and of exFAT */
@@ -596,15 +594,6 @@ static int add_rows(struct builder *b, sqlite3_stmt *st, char *err, size_t errle
     return 0;
 }
 
-/* 1 if name is a picture that goes along with its folder's tracks. */
-static int picture(const char *name)
-{
-    const char *dot = strrchr(name, '.');
-    return name[0] != '.' && dot != NULL &&
-           (strcasecmp(dot, ".jpg") == 0 || strcasecmp(dot, ".jpeg") == 0 ||
-            strcasecmp(dot, ".png") == 0);
-}
-
 static int by_src(const void *a, const void *b)
 {
     return strcmp(((const struct dap_file *)a)->src, ((const struct dap_file *)b)->src);
@@ -619,43 +608,6 @@ static void unique_files(struct dap_plan *plan)
         if (n == 0 || strcmp(plan->files[n - 1].src, plan->files[i].src) != 0)
             plan->files[n++] = plan->files[i];
     plan->nfiles = n;
-}
-
-/* Adds the pictures (JPEG, PNG) of the folders of the planned tracks. */
-static int add_pictures(struct builder *b, char *err, size_t errlen)
-{
-    unique_files(b->plan);
-    size_t tracks = b->plan->nfiles;
-    const char *last = NULL;
-    size_t last_len = 0;
-    for (size_t i = 0; i < tracks; i++) {
-        const char *src = b->plan->files[i].src;
-        size_t len = (size_t)(strrchr(src, '/') - src);
-        if (last != NULL && len == last_len && strncmp(src, last, len) == 0)
-            continue;
-        last = src;
-        last_len = len;
-        char folder[TAGS_MAX_PATH];
-        snprintf(folder, sizeof folder, "%.*s", (int)len, src);
-        DIR *d = opendir(folder);
-        struct dirent *e;
-        while (d != NULL && (e = readdir(d)) != NULL) {
-            char path[TAGS_MAX_PATH];
-            struct stat sb;
-            int w = snprintf(path, sizeof path, "%s/%s", folder, e->d_name);
-            if (!picture(e->d_name) || w < 0 || (size_t)w >= sizeof path ||
-                lstat(path, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size > MAX_PICTURE)
-                continue;
-            if (add_file(b, path, err, errlen) != 0) {
-                closedir(d);
-                return -1;
-            }
-        }
-        if (d != NULL)
-            closedir(d);
-    }
-    unique_files(b->plan);
-    return 0;
 }
 
 /* The path below DAP_FOLDER of a track in the library, in the arena. */
@@ -849,8 +801,8 @@ static int add_random_starred(struct builder *b, sqlite3_stmt *known, long long 
 /*
  * The plan for the DAP uuid from its selection (dap_items): each album's
  * and track's file, each playlist's songs and its M3U8, the recipes'
- * files (starred, random, newest, random-starred), the pictures of their
- * folders. 0, or
+ * files (starred, random, newest, random-starred); only music, each file
+ * once (a DAP shows the pictures embedded in the tracks). 0, or
  * -1 with why in err.
  */
 static int build_plan(const char *uuid, struct builder *b, char *err, size_t errlen)
@@ -920,7 +872,9 @@ static int build_plan(const char *uuid, struct builder *b, char *err, size_t err
     sqlite3_finalize(known);
     sqlite3_finalize(random);
     sqlite3_finalize(newest);
-    return rc == 0 ? add_pictures(b, err, errlen) : -1;
+    if (rc == 0)
+        unique_files(b->plan);
+    return rc;
 }
 
 int dap_build_plan(const char *uuid, struct dap_plan *plan, size_t max_texts,
