@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -28,6 +29,7 @@
 #include "arena.h"
 #include "art.h"
 #include "audit.h"
+#include "checks.h"
 #include "db.h"
 #include "dupes.h"
 #include "jobs.h"
@@ -451,7 +453,8 @@ fail:
  * id, the album key (the files' album and album artist), the planned
  * album fields (album_fields order), when it was first scanned, when
  * Navidrome added it and whether its album is starred there (NULL if
- * Navidrome does not have it: navidrome_songs, by path), then
+ * Navidrome does not have it: navidrome_songs, by path), the width of its
+ * first picture (NULL if none or not decoded), its extension, then
  * MUSIC_TAG_COLUMNS.
  */
 #define ALBUMS_SQL                                                                     \
@@ -460,14 +463,18 @@ fail:
     PLANNED_LIST("composer") ", t.added,"                                              \
     " (SELECT max(s.created) FROM navidrome_songs s WHERE s.path = t.path),"           \
     " (SELECT max(a.starred) FROM navidrome_songs s JOIN navidrome_albums a"           \
-    "  ON a.id = s.album_id WHERE s.path = t.path), " MUSIC_TAG_COLUMNS                \
+    "  ON a.id = s.album_id WHERE s.path = t.path),"                                  \
+    " (SELECT a.width FROM track_pictures p JOIN art a ON a.hash = p.hash"            \
+    "  WHERE p.track_id = t.id ORDER BY p.position LIMIT 1), t.ext, " MUSIC_TAG_COLUMNS \
     " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
     " t.album, t.id"
 #define ALBUMS_ADDED_COL (3 + (int)NALBUM_FIELDS)
 #define ALBUMS_ND_ADDED_COL (4 + (int)NALBUM_FIELDS)
 #define ALBUMS_STARRED_COL (5 + (int)NALBUM_FIELDS)
-#define ALBUMS_TAGS_COL (6 + (int)NALBUM_FIELDS)
+#define ALBUMS_WIDTH_COL (6 + (int)NALBUM_FIELDS)
+#define ALBUMS_EXT_COL (7 + (int)NALBUM_FIELDS)
+#define ALBUMS_TAGS_COL (8 + (int)NALBUM_FIELDS)
 
 /* What an album row says about its tracks, gathered track by track. */
 struct album_sum {
@@ -479,6 +486,8 @@ struct album_sum {
     long long added;              /* the newest track's first scan */
     long long nd_added;           /* the newest track's in Navidrome; 0 if none */
     int starred;                  /* Navidrome's album of a track is starred */
+    struct check_album checks;    /* what is worth a look (src/checks.h) */
+    int this_year;
     char cover[ART_HASH_LEN + 1]; /* "" if no track has a picture */
     int cover_front;              /* cover is a "Front Cover" */
 };
@@ -510,8 +519,9 @@ static cJSON *album_row(sqlite3_stmt *st)
     return row;
 }
 
-/* Ends an album row: what was gathered. 0, or -1 when out of memory. */
-static int album_end(const struct album_sum *a)
+/* Ends an album row: what was gathered, and its checks' warnings. 0, or
+ * -1 when out of memory. */
+static int album_end(struct album_sum *a)
 {
     cJSON *row = a->row;
     /* A mixed value is not the album's: the row shows none. */
@@ -521,7 +531,13 @@ static int album_end(const struct album_sum *a)
             !cJSON_ReplaceItemInObjectCaseSensitive(row, name, cJSON_CreateNull()))
             return -1;
     }
-    return cJSON_AddNumberToObject(row, "tracks", a->tracks) != NULL &&
+    unsigned warnings = checks_end(&a->checks, a->this_year);
+    cJSON *list = cJSON_AddArrayToObject(row, "warnings");
+    for (int i = 0; list != NULL && i < CHECK_COUNT; i++)
+        if ((warnings & (1u << i)) &&
+            !cJSON_AddItemToArray(list, cJSON_CreateString(check_name[i])))
+            list = NULL;
+    return list != NULL && cJSON_AddNumberToObject(row, "tracks", a->tracks) != NULL &&
                    cJSON_AddNumberToObject(row, "added", (double)a->added) != NULL &&
                    (a->nd_added > 0 ? cJSON_AddNumberToObject(row, "nd_added", (double)a->nd_added)
                                     : cJSON_AddNullToObject(row, "nd_added")) != NULL &&
@@ -551,6 +567,16 @@ static int new_album(sqlite3_stmt *st, const char **album, const char **artist, 
     return !same;
 }
 
+/* This year (UTC), for the check of dates after it. */
+static int current_year(void)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    if (now == (time_t)-1 || gmtime_r(&now, &tm) == NULL)
+        return 9999; /* no clock: no date is after it */
+    return tm.tm_year + 1900;
+}
+
 /*
  * GET /api/music/albums[?track=N]: every album (or the album of track N),
  * one row each: track (one of its tracks), the planned album fields
@@ -564,7 +590,8 @@ static int new_album(sqlite3_stmt *st, const char **album, const char **artist, 
  * tracks' pictures differ (mixed_art), added (when its newest track
  * was first scanned), nd_added (when Navidrome added its newest track;
  * null if Navidrome has none, as of the last sync) and starred (its
- * album is starred in Navidrome).
+ * album is starred in Navidrome), and warnings: the names of the checks
+ * it fails (src/checks.h), which break no rule.
  */
 void music_albums(struct request *req, struct response *res)
 {
@@ -588,6 +615,7 @@ void music_albums(struct request *req, struct response *res)
 
     struct album_sum a;
     memset(&a, 0, sizeof a);
+    int this_year = current_year();
     const char *key_album = NULL, *key_artist = NULL;
     while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
         if (new_album(st, &key_album, &key_artist, a.row == NULL)) {
@@ -595,6 +623,8 @@ void music_albums(struct request *req, struct response *res)
                 break;
             memset(&a, 0, sizeof a);
             a.all_compilation = 1;
+            a.this_year = this_year;
+            checks_begin(&a.checks);
             a.row = album_row(st);
             const char *k1 = (const char *)sqlite3_column_text(st, 1);
             const char *k2 = (const char *)sqlite3_column_text(st, 2);
@@ -637,6 +667,9 @@ void music_albums(struct request *req, struct response *res)
         long long nd_added = sqlite3_column_int64(st, ALBUMS_ND_ADDED_COL);
         a.nd_added = nd_added > a.nd_added ? nd_added : a.nd_added;
         a.starred |= sqlite3_column_type(st, ALBUMS_STARRED_COL) != SQLITE_NULL;
+        const char *ext = (const char *)sqlite3_column_text(st, ALBUMS_EXT_COL);
+        checks_track(&a.checks, &t, ext != NULL ? ext : "",
+                     sqlite3_column_int(st, ALBUMS_WIDTH_COL));
         a.changed |= changed;
         a.missing |= missing;
         a.invalid |= invalid;

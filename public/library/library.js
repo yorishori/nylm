@@ -212,6 +212,7 @@ function changesLabel(pending) {
 const TOOLS = [
   ["names", "Names", "Every artist, composer and genre: rename one, remove one, open its albums."],
   ["duplicates", "Duplicates", "Tracks, albums and names that may be the same."],
+  ["checks", "Checks", "What breaks no rule but is worth a look: languages, scripts, numbers…"],
   ["fixes", "Fixes", "Changes for many albums at once, and MusicBrainz."],
   ["files", "Files", "Where each file goes, and moving them: a job of its own."],
   ["history", "History", "Every save, what it changed, and Undo."],
@@ -858,8 +859,9 @@ const NEW_SECONDS = 14 * 86400;
 /* The albums the inbox (or the albums list) showed, in its order: for Next
  * on the album page. */
 let inboxOrder = [];
-/* The list the album page goes back to: "inbox" or "albums". */
+/* The list the album page goes back to: "inbox", "albums" or "checks". */
 let backTo = "inbox";
+const BACK_LABEL = { inbox: "Inbox", albums: "Albums", checks: "Checks" };
 
 function fieldNames(fields) {
   return fields.map((f) => fieldLabel(f).toLowerCase()).join(", ");
@@ -885,6 +887,27 @@ function albumIssues(a) {
     out.push({ tone: "soft", text: a.mixed.includes("genre") ? "A track has no genre" : "No genre" });
   }
   return out;
+}
+
+/* The checks (src/checks.h): a short name, and what to look at. */
+const CHECKS = {
+  language: ["No language in the genres",
+             "A track's genres hold no language (\"spanish\", \"japanese\") and not \"instrumental\"."],
+  non_latin: ["Not in Latin letters",
+              "A title, artist, album or album artist is in another script: spell it in Latin " +
+              "letters to find and read it more easily."],
+  numbers: ["Track numbers",
+            "A disc misses a track number, or has one twice (\"1/12\" … \"12/12\")."],
+  formats: ["Mixed formats", "The tracks are not all of one file format (FLAC and MP3…)."],
+  small_cover: ["Small cover", "A track's picture is less than 500 pixels wide."],
+  compilation: ["One-artist compilation",
+                "Marked a compilation, but every track has the same artist."],
+  future: ["Year to come", "The date is after this year."],
+};
+
+/* An album's checks as chips (amber). */
+function warningChips(a) {
+  return a.warnings.map((w) => ({ tone: "edit", text: CHECKS[w][0] }));
 }
 
 function issueChips(list) {
@@ -1560,7 +1583,7 @@ async function albumPage(id) {
     "Read again", "Scan started");
   return shell(backTo, o,
     el("div", { class: "actions album-nav" },
-      navButton(backTo === "inbox" ? "← Inbox" : "← Albums", `#/${backTo}`),
+      navButton(`← ${BACK_LABEL[backTo]}`, `#/${backTo}`),
       next ? navButton(backTo === "inbox" ? "Next in inbox →" : "Next album →",
                        `#/album/${next}`) : null),
     el("header", { class: "album-top" },
@@ -1574,6 +1597,11 @@ async function albumPage(id) {
               : row.added ? `first seen ${showTime(row.added)}` : null].filter(Boolean).join(" · ")),
         issues.length ? issueChips(issues)
                       : el("ul", { class: "chips" }, el("li", { class: "chip ok" }, "Complete")),
+        row.warnings.length
+          ? el("p", { class: "warn small worth" }, "⚠ Worth a look: ",
+               row.warnings.map((w) => CHECKS[w][0]).join(", "), " · ",
+               navButton("Checks", `#/checks`, "mini"))
+          : null,
         searchButtons(artist, name))),
     proposals.length
       ? el("section", { class: "album-suggestions" },
@@ -2374,6 +2402,61 @@ async function duplicatesPage() {
     body);
 }
 
+/* ---- checks -------------------------------------------------------------- */
+
+/* The check shown; kept while the page is drawn again. */
+let checkShown = null;
+
+/*
+ * What breaks no rule but is worth a look, by check: a chip each with how
+ * many albums fail it, then those albums (each opens its page). Never in
+ * the Inbox.
+ */
+async function checksPage() {
+  const [o, albums] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/albums")]);
+  backTo = "checks";
+  const kinds = Object.keys(CHECKS).map((key) => ({
+    key, albums: albums.filter((a) => a.warnings.includes(key))
+      .sort((x, y) => addedAt(y) - addedAt(x)),
+  }));
+  if (!kinds.some((k) => k.key === checkShown)) {
+    checkShown = (kinds.find((k) => k.albums.length) || kinds[0]).key;
+  }
+  const body = el("div", { class: "stack" });
+  const show = () => {
+    const k = kinds.find((x) => x.key === checkShown);
+    inboxOrder = k.albums.map((a) => a.track);
+    body.replaceChildren(
+      el("p", { class: "muted" }, CHECKS[k.key][1]),
+      ...(k.albums.length ? steppedList("inbox-list", k.albums, (a) => inboxItem(a, warningChips(a)))
+                          : [el("p", { class: "empty" }, "No album.")]));
+  };
+  const chips = kinds.map((k) => {
+    const chip = el("button", {
+      type: "button", class: k.albums.length ? "dupe-chip" : "dupe-chip none",
+      "aria-pressed": String(k.key === checkShown),
+    }, `${CHECKS[k.key][0]} `, el("span", { class: "count" }, String(k.albums.length)));
+    chip.addEventListener("click", () => {
+      checkShown = k.key;
+      chips.forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+      show();
+    });
+    return chip;
+  });
+  const found = albums.filter((a) => a.warnings.length).length;
+  show();
+  return shell("checks", o,
+    el("section", { class: "card stack" },
+      el("h2", {}, "Checks"),
+      el("p", {}, "What breaks no rule but is worth a look, by the tags with the unsaved " +
+                  "changes. Albums here stay out of the Inbox; their page shows a warning."),
+      el("p", { class: found ? "" : "all-done" },
+         found ? `${plural(found, "album has", "albums have")} something worth a look.`
+               : "Nothing to look at."),
+      el("div", { class: "dupe-chips", role: "group", "aria-label": "Checks to show" }, chips)),
+    body);
+}
+
 /* ---- fixes --------------------------------------------------------------- */
 
 const MB_ALBUMS = 10;  /* albums one MusicBrainz run looks up (the service's) */
@@ -2850,7 +2933,8 @@ export function route(parts) {
   const id = Number(rawId);
   if (section === "album" && Number.isInteger(id) && id > 0) return albumPage(id);
   const pages = { inbox: inboxPage, albums: albumsPage, changes: changesPage, tools: toolsPage,
-                  names: namesPage, duplicates: duplicatesPage, fixes: fixesPage,
+                  names: namesPage, duplicates: duplicatesPage, checks: checksPage,
+                  fixes: fixesPage,
                   files: filesPage, history: historyPage, stats: statsPage };
   if (section === "info") {
     go("#/stats");

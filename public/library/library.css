@@ -549,3 +549,6 @@ td.col-cover.edited.differs .thumb { box-shadow: 0 0 0 2px var(--lavender), 0 0 
 
 /* Undo at the end of an album's pill in History: red. */
 .fold-aside .btn.danger { background: var(--red-bg); border-color: var(--red); }
+
+/* An album's checks on its page: a small amber line. */
+.worth { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin: 0; }

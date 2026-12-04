@@ -60,6 +60,8 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/music.c`     | music folder, lock, `nylm music-scan` and `music-write`  |
 | `src/move.c`      | the naming rule, `nylm music-move`                       |
 | `src/dupes.c`     | when two names are the same, for the duplicates          |
+| `src/checks.c`    | what is worth a look in an album, though no rule breaks   |
+| `src/languages.c` | the languages as genres (MusicBrainz, the checks)        |
 | `src/qobuz.c`     | Qobuz without the network: links, login, bundle, tags    |
 | `src/qobuz_*.c`   | `nylm-qobuz`, the Qobuz service (its own binary)         |
 | `src/musicbrainz*.c` | `nylm-musicbrainz`, album ids and genres from MusicBrainz |
@@ -376,7 +378,17 @@ shows each track's picture (or "none"): what is embedded in the file. Files: the
 rule, the tracks that can not move (why, Open album), those that move by
 folder (each opening on its files, now and becoming), Move files (a job
 of its own, only with no unsaved change; editing never moves a file),
-and what the moves did (`GET /api/music/moves`). Duplicates shows a chip
+and what the moves did (`GET /api/music/moves`). Checks (`src/checks.c`,
+`warnings` of each row of `GET /api/music/albums`, by the planned tags):
+what breaks no rule but is worth a look, never in the Inbox: a track's
+genres hold no language and not "instrumental" (the languages are those
+MusicBrainz proposes, `src/languages.c`); a title, artist, album or
+album artist in another script than Latin (to spell by hand); a disc
+missing a track number or having one twice; tracks of more than one file
+format; a picture less than 500 pixels wide; a compilation whose tracks
+all have one artist; a year after this one. The Checks tool lists the
+albums by check; an album's page shows a small warning with Checks.
+Duplicates shows a chip
 per list with its count. Qobuz: connect, download albums,
 and what came of each download. History: the
 written changes with their results, by save (by day before saves were

@@ -35,6 +35,7 @@
 
 #include "arena.h"
 #include "db.h"
+#include "languages.h"
 #include "https.h"
 #include "music.h"
 #include "qobuz.h"
@@ -125,28 +126,7 @@ int mb_add_language(struct mb_genres *g, const char *language)
     return 1;
 }
 
-/* ISO 639-3 codes and their names as genres. */
-static const char *const languages[][2] = {
-    { "afr", "afrikaans" }, { "ara", "arabic" },      { "ben", "bengali" },
-    { "bul", "bulgarian" }, { "cat", "catalan" },     { "ces", "czech" },
-    { "cmn", "chinese" },   { "dan", "danish" },      { "deu", "german" },
-    { "ell", "greek" },     { "eng", "english" },     { "est", "estonian" },
-    { "eus", "basque" },    { "fas", "persian" },     { "fin", "finnish" },
-    { "fra", "french" },    { "gle", "irish" },       { "glg", "galician" },
-    { "heb", "hebrew" },    { "hin", "hindi" },       { "hrv", "croatian" },
-    { "hun", "hungarian" }, { "ind", "indonesian" },  { "isl", "icelandic" },
-    { "ita", "italian" },   { "jpn", "japanese" },    { "kor", "korean" },
-    { "lat", "latin" },     { "lav", "latvian" },     { "lit", "lithuanian" },
-    { "msa", "malay" },     { "nld", "dutch" },       { "nor", "norwegian" },
-    { "pol", "polish" },    { "por", "portuguese" },  { "ron", "romanian" },
-    { "rus", "russian" },   { "slk", "slovak" },      { "slv", "slovenian" },
-    { "spa", "spanish" },   { "srp", "serbian" },     { "swa", "swahili" },
-    { "swe", "swedish" },   { "tam", "tamil" },       { "tgl", "filipino" },
-    { "tha", "thai" },      { "tur", "turkish" },     { "ukr", "ukrainian" },
-    { "urd", "urdu" },      { "vie", "vietnamese" },  { "yue", "cantonese" },
-    { "zho", "chinese" },   { "zxx", "instrumental" },
-};
-#define NLANGUAGES (sizeof languages / sizeof languages[0])
+#define NLANGUAGES LANGUAGE_COUNT
 
 /* The index in languages of code (a JSON item), or -1 if it is not a
  * string of 3 lowercase letters (*valid 0) or not in the list. */
