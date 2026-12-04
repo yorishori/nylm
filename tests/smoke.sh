@@ -872,7 +872,7 @@ expect_body "\"configured\":true,\"available\":true,\"root\":\"$M\",\"busy\":nul
 expect_body '"state":"done","files":4,"parsed":0,"removed":0,"failed":1,"others":[{"ext":"jpg","count":2},{"ext":"[blank]","count":1}]},"running":null' "last whole scan"
 
 expect 200 "albums"            -b "$JAR" "$B/api/music/albums"
-expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"warnings":["language","numbers","formats"],"tracks":3,"added":' "album row, with its checks"
+expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"warnings":["language","numbers","formats","no_picture"],"tracks":3,"added":' "album row, with its checks"
 expect_body '"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row's problems"
 ADDED=$(grep -o '"added":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
 [ "$((ADDED - $(date +%s)))" -le 0 ] && [ "$(($(date +%s) - ADDED))" -lt 600 ] && PASSED=$((PASSED + 1)) ||
@@ -915,13 +915,38 @@ sqlite3 "$MDB" "INSERT INTO tracks (path, size, ext, scanned, title, album, albu
                 '1/1', '1/1', '$NEXT_YEAR', '0')"
 TC=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE path = '$M/check/1.flac'")
 expect 200 "album checks"      -b "$JAR" "$B/api/music/albums?track=$TC"
-expect_body '"warnings":["non_latin","future"],' "another script, a year to come"
+expect_body '"warnings":["non_latin","no_picture","future"],' "another script, no picture, a year to come"
 sqlite3 "$MDB" "UPDATE tracks SET title = 'Gruppa krovi', album = 'Kino', date = '$(date -u +%Y)'
                 WHERE id = $TC"
 expect 200 "album checks, fixed" -b "$JAR" "$B/api/music/albums?track=$TC"
-expect_body '"warnings":[],' "nothing worth a look"
+expect_body '"warnings":["no_picture"],' "only the picture is left to look at"
 sqlite3 "$MDB" "DELETE FROM tracks WHERE id = $TC"
 expect 400 "one album, bad id" -b "$JAR" "$B/api/music/albums?track=x"
+# Every track, searched and in pages of 25 (the DAP's All tracks).
+TR=/api/music/tracks
+NTR=$(sqlite3 "$MDB" "SELECT count(*) FROM tracks")
+expect 200 "tracks"            -b "$JAR" "$B$TR"
+expect_body "\"total\":$NTR}" "every track counted"
+expect_body '{"tracks":[{"id":' "tracks listed"
+expect 200 "tracks, a search"  -b "$JAR" "$B$TR?q=song%20TWO"
+expect_body '"title":"Song Two; Other Title"' "found, case aside"
+expect_body '"total":2}' "both tracks called Song Two, no other"
+expect 200 "tracks, by album"  -b "$JAR" "$B$TR?q=some%20album"
+expect_body "\"total\":$(sqlite3 "$MDB" "SELECT count(*) FROM tracks WHERE album = 'Some Album'")}" "an album's tracks"
+expect 200 "tracks, nothing"   -b "$JAR" "$B$TR?q=zzzz"
+expect_body '{"tracks":[],"total":0}' "nothing found"
+expect 200 "tracks, past the end" -b "$JAR" "$B$TR?offset=1000000"
+expect_body "{\"tracks\":[],\"total\":$NTR}" "an empty page, the same total"
+expect 200 "tracks, q 200"     -b "$JAR" "$B$TR?q=$(printf '%0200d' 0)"
+expect 400 "tracks, q 201"     -b "$JAR" "$B$TR?q=$(printf '%0201d' 0)"
+expect_body "query parameter 'q' must be at most 200 bytes of text" "q message"
+expect 400 "tracks, q newline" -b "$JAR" "$B$TR?q=a%0Ab"
+expect 400 "tracks, offset -1" -b "$JAR" "$B$TR?offset=-1"
+expect_body "query parameter 'offset' must be a whole number from 0 to 1000000" "offset message"
+expect 400 "tracks, offset text" -b "$JAR" "$B$TR?offset=x"
+expect 400 "tracks, offset 1000001" -b "$JAR" "$B$TR?offset=1000001"
+expect 400 "tracks, offset 1x" -b "$JAR" "$B$TR?offset=1x"
+expect 405 "tracks is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B$TR"
 expect 200 "artist values"     -b "$JAR" "$B/api/music/values?field=artist"
 expect_body '["Some Artist","Some Artist; Other Artist"]' "artist values"
 expect 200 "genre values"      -b "$JAR" "$B/api/music/values?field=genre"
@@ -1105,7 +1130,7 @@ post "queue album fields"      200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"
 expect_body '"batch":1,"queued":9,"dropped":0' "one change per tag and track, one batch"
 same_file "queueing leaves the file alone" "$TMP/before.mp3" "$M/Artist/Album/01.mp3"
 expect 200 "album row planned" -b "$JAR" "$B/api/music/albums?track=$T1"
-expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"warnings":["language","numbers","formats"],"tracks":3,"added":' "row shows the planned values"
+expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"warnings":["language","numbers","formats","no_picture"],"tracks":3,"added":' "row shows the planned values"
 expect_body '"mixed":[],"changed":["date","genre","composer"]' "row shows what changes"
 post "queue the same again"    200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"}}"
 expect_body '"queued":0,"dropped":0' "the same pending value is not queued again"
@@ -2627,7 +2652,7 @@ for route in "GET /api/server" "GET /api/server/audit" "GET /api/server/log?unit
              "POST /api/server/containers/restart" "GET /api/server/units" "GET /api/server/ports" \
              "GET /api/server/wireguard" "POST /api/server/wireguard/name" "GET /api/server/ssh" \
              "GET /api/server/backups" "POST /api/server/backups/start" "GET /api/music/audit" \
-             "GET /api/music/automation"; do
+             "GET /api/music/automation" "GET /api/music/tracks"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
@@ -2666,9 +2691,6 @@ expect_body '"failures":1,"last_failure":' "a failed search counts"
 expect_body '"note":"MusicBrainz answered 503"}' "with why"
 sqlite3 "$MDB" "DELETE FROM musicbrainz_searches"
 expect 405 "music automation is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/automation"
-# SSH logins, through the root action (not installed here: 502).
-expect_either 200 502 "ssh logins" -b "$JAR" "$B/api/server/ssh"
-expect 405 "ssh logins is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/server/ssh"
 expect 405 "server is GET only"  -b "$JAR" -X POST -H "$J" "$B/api/server"
 
 # expect_either A B DESCRIPTION curl-args...: the status is A or B (what
@@ -2681,6 +2703,10 @@ expect_either() {
         FAILED=$((FAILED + 1)); echo "FAIL: $desc: want $a or $b, got $got ($(head -c 200 "$TMP/body"))"
     fi
 }
+
+# SSH logins, through the root action (not installed here: 502).
+expect_either 200 502 "ssh logins" -b "$JAR" "$B/api/server/ssh"
+expect 405 "ssh logins is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/server/ssh"
 
 # Logs: only of units nylm shows (its own, NYLM_UNITS, the backup jobs).
 L="$B/api/server/log"

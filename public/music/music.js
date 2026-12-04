@@ -12,7 +12,9 @@
  *                  switch to sync by itself when plugged in; mount,
  *                  unmount, name, sync; what goes on it (albums, songs,
  *                  playlists, and rules worked out at each sync) against
- *                  its capacity; what to add; how the syncs went
+ *                  its capacity; what to add (each list searched and in
+ *                  pages)
+ *   #/dap/syncs    how the syncs went
  *   #/automation   what runs by itself (the nightly scan, MusicBrainz,
  *                  the Navidrome sync, DAPs synced when plugged in): when
  *                  next, how the last run went, its failures, Run now
@@ -44,6 +46,43 @@ function logRow(state, label, title, details, time, note, action) {
     el("span", { class: "muted log-when" }, showTime(time)),
     note ? el("p", { class: "note log-note" }, note) : null,
     action ? el("div", { class: "log-action" }, action) : null);
+}
+
+/* How many rows a paged list shows at once. */
+const PAGE_ROWS = 25;
+
+/*
+ * A list with a search and pages: items, render(item) -> li, text(item)
+ * -> what the search looks in (lower case is not needed), listClass the
+ * list's class; placeholder for the search box, empty when nothing is
+ * there (or found).
+ */
+function pagedList({ items, render, text, listClass, placeholder, empty }) {
+  const search = el("input", { type: "search", placeholder, autocomplete: "off", spellcheck: "false",
+                               "aria-label": "Search" });
+  const list = el("ul", { class: listClass });
+  const where = el("span", { class: "muted small" });
+  const prev = el("button", { class: "btn mini", type: "button" }, "← Previous");
+  const next = el("button", { class: "btn mini", type: "button" }, "Next →");
+  let page = 0;
+  const show = () => {
+    const q = search.value.trim().toLowerCase();
+    const hits = q ? items.filter((x) => text(x).toLowerCase().includes(q)) : items;
+    const pages = Math.max(1, Math.ceil(hits.length / PAGE_ROWS));
+    page = Math.min(page, pages - 1);
+    const from = page * PAGE_ROWS;
+    list.replaceChildren(...hits.slice(from, from + PAGE_ROWS).map(render));
+    if (!hits.length) list.append(el("li", { class: "empty" }, q ? "Nothing found." : empty));
+    where.textContent = hits.length ? `${from + 1}–${Math.min(from + PAGE_ROWS, hits.length)} of ${hits.length}` : "";
+    prev.disabled = page === 0;
+    next.disabled = page >= pages - 1;
+  };
+  search.addEventListener("input", () => { page = 0; show(); });
+  prev.addEventListener("click", () => { page--; show(); });
+  next.addEventListener("click", () => { page++; show(); });
+  show();
+  return el("div", { class: "stack paged" }, search, list,
+            el("div", { class: "pager" }, prev, where, next));
 }
 
 /* A button to an album in the Library (another app: not navButton). */
@@ -497,7 +536,6 @@ async function dapAction(button, path, body, done) {
 
 const SYNC_STATE = { queued: "Waiting", running: "Copying", done: "Done",
                      warning: "Done, with problems", failed: "Failed" };
-const ADD_SHOWN = 20; /* library albums listed for a search */
 
 /* One sync in the log: the DAP, how it went. */
 function syncItem(sy, drives) {
@@ -629,13 +667,46 @@ function recipeRows(uuid, items, navidrome) {
 }
 
 /* Where to add from: a chip each; one shown at a time. */
-const ADD_FROM = [["smart", "Each sync"], ["albums", "Albums"], ["playlists", "Playlists"],
-                  ["songs", "Starred songs"]];
+const ADD_FROM = [["smart", "Each sync"], ["albums", "Albums"], ["tracks", "All tracks"],
+                  ["playlists", "Playlists"], ["songs", "Starred songs"]];
 let addFrom = "smart";
 
+/* Every track of the library, searched and paged by the server (GET
+ * /api/music/tracks): a search box, the page (render(track) -> li), pages. */
+function trackSearch(render) {
+  const search = el("input", { type: "search", placeholder: "Title, artist or album",
+                               autocomplete: "off", spellcheck: "false", "aria-label": "Search" });
+  const list = el("ul", { class: "rules" });
+  const where = el("span", { class: "muted small" });
+  const prev = el("button", { class: "btn mini", type: "button" }, "← Previous");
+  const next = el("button", { class: "btn mini", type: "button" }, "Next →");
+  let offset = 0, asked = 0, timer = null;
+  const show = async () => {
+    const mine = ++asked;
+    const q = search.value.trim();
+    const r = await api("GET", `/api/music/tracks?q=${encodeURIComponent(q)}&offset=${offset}`);
+    if (mine !== asked) return; /* a newer search answers instead */
+    list.replaceChildren(...r.tracks.map(render));
+    if (!r.tracks.length) list.append(el("li", { class: "empty" }, q ? "Nothing found." : "The library has no tracks."));
+    where.textContent = r.total ? `${offset + 1}–${offset + r.tracks.length} of ${r.total}` : "";
+    prev.disabled = offset === 0;
+    next.disabled = offset + r.tracks.length >= r.total;
+  };
+  const again = () => show().catch(handleError);
+  search.addEventListener("input", () => {
+    clearTimeout(timer);
+    offset = 0;
+    timer = setTimeout(again, 250);
+  });
+  prev.addEventListener("click", () => { offset = Math.max(0, offset - PAGE_ROWS); again(); });
+  next.addEventListener("click", () => { offset += PAGE_ROWS; again(); });
+  again();
+  return el("div", { class: "stack paged" }, search, list, el("div", { class: "pager" }, prev, where, next));
+}
+
 /* What can be added to the DAP uuid: the rules worked out at each sync,
- * library albums by search, and with Navidrome its playlists and starred
- * songs (each loaded when its chip is chosen). */
+ * library albums and tracks by search, and with Navidrome its playlists
+ * and starred songs (each loaded when its chip is chosen), all in pages. */
 function addPanel(uuid, items, navidrome) {
   const have = new Set(items.map((it) => it.kind === "album" ? `a${it.album}\u0000${it.albumartist}`
                                        : it.kind === "track" ? `t${it.track}` : `p${it.playlist}`));
@@ -658,40 +729,39 @@ function addPanel(uuid, items, navidrome) {
                                      "DAP follows the library."), recipeRows(uuid, items, navidrome));
       } else if (addFrom === "albums") {
         const albums = await api("GET", "/api/music/albums");
-        const search = el("input", { type: "search", placeholder: "Album or album artist",
-                                     autocomplete: "off", spellcheck: "false" });
-        const found = el("ul", { class: "rules" });
-        const showFound = () => {
-          const q = search.value.trim().toLowerCase();
-          const hits = albums.filter((a) => !q || `${a.album ?? ""} ${a.albumartist ?? ""}`.toLowerCase().includes(q));
-          found.replaceChildren(...hits.slice(0, ADD_SHOWN).map((a) =>
-            line(a.album || "No album name",
-                 `${a.albumartist || "No album artist"} · ${plural(a.tracks, "track", "tracks")}`,
-                 addButton(`a${a.album}\u0000${a.albumartist}`, { album: a.track }, a.album || "the album"))),
-            hits.length > ADD_SHOWN ? el("li", { class: "muted small" }, `${hits.length - ADD_SHOWN} more: type more of the name.`)
-              : hits.length ? "" : el("li", { class: "empty" }, "No album has that name."));
-        };
-        search.addEventListener("input", showFound);
-        showFound();
-        body.replaceChildren(field("Search", search), found);
-        search.focus();
+        body.replaceChildren(pagedList({
+          items: albums, listClass: "rules", placeholder: "Album or album artist",
+          empty: "The library has no albums.",
+          text: (a) => `${a.album ?? ""} ${a.albumartist ?? ""}`,
+          render: (a) => line(a.album || "No album name",
+            `${a.albumartist || "No album artist"} · ${plural(a.tracks, "track", "tracks")}`,
+            addButton(`a${a.album}\u0000${a.albumartist}`, { album: a.track }, a.album || "the album")),
+        }));
+      } else if (addFrom === "tracks") {
+        body.replaceChildren(trackSearch((x) => line(x.title || "No title",
+          [x.artist, x.album].filter(Boolean).join(" · "),
+          addButton(`t${x.id}`, { track: x.id }, x.title || "the track"))));
       } else if (addFrom === "playlists") {
         const { playlists } = await api("GET", "/api/music/navidrome/playlists");
         body.replaceChildren(el("p", { class: "muted" }, "A playlist follows its changes in " +
                                      "Navidrome at each sync, and goes on the DAP as an M3U8."),
-          playlists.length ? el("ul", { class: "rules" }, playlists.map((pl) =>
-            line(pl.name || "No name", plural(pl.songs ?? 0, "song", "songs"),
-                 addButton(`p${pl.id}`, { playlist: pl.id, name: pl.name || pl.id }, pl.name || "the playlist"))))
-            : el("p", { class: "empty" }, "Navidrome has no playlists."));
+          pagedList({
+            items: playlists, listClass: "rules", placeholder: "Playlist",
+            empty: "Navidrome has no playlists.", text: (pl) => pl.name || "",
+            render: (pl) => line(pl.name || "No name", plural(pl.songs ?? 0, "song", "songs"),
+              addButton(`p${pl.id}`, { playlist: pl.id, name: pl.name || pl.id }, pl.name || "the playlist")),
+          }));
       } else {
         const { songs } = await api("GET", "/api/music/navidrome/starred");
-        const here = songs.filter((x) => x.track != null);
         body.replaceChildren(el("p", { class: "muted" }, "One song at a time; for all of them, " +
                                      "use Everything starred."),
-          ...(here.length ? steppedList("rules", here, (x) =>
-            line(x.title || "No title", [x.artist, x.album].filter(Boolean).join(" · "),
-                 addButton(`t${x.track}`, { track: x.track }, x.title || "the song")))
-            : [el("p", { class: "empty" }, "No starred song is in the library.")]));
+          pagedList({
+            items: songs.filter((x) => x.track != null), listClass: "rules",
+            placeholder: "Title, artist or album", empty: "No starred song is in the library.",
+            text: (x) => `${x.title ?? ""} ${x.artist ?? ""} ${x.album ?? ""}`,
+            render: (x) => line(x.title || "No title", [x.artist, x.album].filter(Boolean).join(" · "),
+              addButton(`t${x.track}`, { track: x.track }, x.title || "the song")),
+          }));
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) throw err;
@@ -828,14 +898,8 @@ async function dapPage() {
       return chip;
     }));
 
-  const syncList = el("ul", { class: "log" }, dap.syncs.map((sy) => syncItem(sy, dap.drives)));
-  const syncs = el("section", { class: "section" },
-    el("header", {}, el("h2", {}, "Syncs ", el("span", { class: "count" }, dap.syncs.length))),
-    dap.syncs.length ? syncList : el("p", { class: "empty" }, "No syncs yet."));
-  if (dap.syncing) watchSync(syncs, syncList, dap.drives);
-
   const capacity = c && dap.mounted && dap.mounted.uuid === c.uuid ? dap.mounted.total : c && c.capacity;
-  return shell("dap", o,
+  return shell("dap", o, dapNav("selection", dap),
     el("section", { class: "section" },
       el("header", {}, el("h2", {}, "DAPs")),
       choices.length ? picker
@@ -851,8 +915,31 @@ async function dapPage() {
       sel.items.length ? el("ul", { class: "rules" }, sel.items.map(ruleItem))
         : el("p", { class: "empty" }, "Nothing yet: add below. A sync with nothing chosen empties " +
                                      "its Music folder.")) : null,
-    sel ? addPanel(c.uuid, sel.items, o.navidrome) : null,
-    syncs);
+    sel ? addPanel(c.uuid, sel.items, o.navidrome) : null);
+}
+
+/* The DAP's two pages: what goes on it, and how its syncs went. */
+function dapNav(active, dap) {
+  const last = dap.syncs[0];
+  return el("nav", { class: "tool-nav", "aria-label": "DAP" },
+    el("a", { href: appHref("#/dap"), "aria-current": active === "selection" ? "page" : null },
+       "Selection"),
+    el("a", { href: appHref("#/dap/syncs"), "aria-current": active === "syncs" ? "page" : null },
+       dap.syncing ? "Syncs · running" : last && last.state !== "done" && last.state !== "queued"
+         ? `Syncs · ${SYNC_STATE[last.state] || last.state}` : "Syncs"));
+}
+
+/* Every DAP's latest syncs; while one runs it checks back. */
+async function dapSyncsPage() {
+  const [o, dap] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/dap")]);
+  const syncList = el("ul", { class: "log" }, dap.syncs.map((sy) => syncItem(sy, dap.drives)));
+  const syncs = el("section", { class: "section" },
+    el("header", {}, el("h2", {}, "Syncs ", el("span", { class: "count" }, dap.syncs.length))),
+    el("p", { class: "muted" }, "The latest 10, newest first: what each copied, kept and " +
+                                "deleted, and each file that failed, with why."),
+    dap.syncs.length ? syncList : el("p", { class: "empty" }, "No syncs yet."));
+  if (dap.syncing) watchSync(syncs, syncList, dap.drives);
+  return shell("dap", o, dapNav("syncs", dap), syncs);
 }
 
 /* ---- automation ------------------------------------------------------------ */
@@ -889,7 +976,7 @@ const AUTOMATED = {
     run: () => passwordForm("/api/music/musicbrainz/start", { what: "ids" },
       `Looks up the next ${plural(MB_ALBUMS, "album", "albums")} on musicbrainz.org now.`,
       "Find ids", "The MusicBrainz service is running"),
-    list: (mb) => mb.searches.map((l) => mbRow(l, l.mbid)) },
+    list: (mb) => mb.searches, row: (l) => mbRow(l, l.mbid) },
   "musicbrainz-genres": {
     title: "MusicBrainz genres", when: "Every night at 03:55",
     about: `Looks up the next ${MB_ALBUMS} albums without a genre whose tracks share a ` +
@@ -898,7 +985,7 @@ const AUTOMATED = {
     run: () => passwordForm("/api/music/musicbrainz/start", { what: "genres" },
       `Looks up the next ${plural(MB_ALBUMS, "album", "albums")} on musicbrainz.org now.`,
       "Look up genres", "The MusicBrainz service is running"),
-    list: (mb) => mb.lookups.map((l) => mbRow(l, l.genres.join("; "))) },
+    list: (mb) => mb.lookups, row: (l) => mbRow(l, l.genres.join("; ")) },
   "navidrome-sync": {
     title: "Navidrome sync", when: "Every night at 04:50", navidrome: true,
     about: "Navidrome scans the music folder, then nylm reads what it has: stars and added " +
@@ -942,8 +1029,24 @@ function automatedItem(t, mb) {
                : null,
     el("div", { class: "actions" }, runNow),
     start,
-    list.length ? el("details", { class: "fold-section" },
-      el("summary", {}, `What it looked up (${list.length})`), el("ul", { class: "log" }, list)) : null);
+    list.length ? el("div", { class: "actions" },
+      el("a", { class: "btn", href: appHref(`#/automation/${t.id}`) },
+         `What it looked up (${list.length})`)) : null);
+}
+
+/* What a MusicBrainz task looked up lately (the latest 100), on a page of
+ * its own: a search and pages. */
+async function lookupsPage(id) {
+  const a = AUTOMATED[id];
+  const [o, mb] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/musicbrainz")]);
+  return shell("automation", o,
+    el("div", { class: "actions" }, el("a", { class: "btn", href: appHref("#/automation") }, "← Automation")),
+    el("section", { class: "section" },
+      el("header", {}, el("h2", {}, `${a.title}: what it looked up`)),
+      el("p", { class: "muted" }, "The latest 100, newest first. A failed one is tried again next time."),
+      pagedList({ items: a.list(mb), render: a.row, listClass: "log",
+                  text: (l) => `${l.album ?? ""} ${l.albumartist ?? ""} ${l.note}`,
+                  placeholder: "Album or album artist", empty: "Nothing looked up yet." })));
 }
 
 /* A DAP set to sync when plugged in: when it last was, how it went. */
@@ -997,7 +1100,9 @@ export function route(parts) {
   if (section === "qobuz" && rawId === undefined) return qobuzPage();
   if (section === "navidrome" && rawId === undefined) return navidromePage();
   if (section === "dap" && rawId === undefined) return dapPage();
+  if (section === "dap" && rawId === "syncs") return dapSyncsPage();
   if (section === "automation" && rawId === undefined) return automationPage();
+  if (section === "automation" && AUTOMATED[rawId] && AUTOMATED[rawId].list) return lookupsPage(rawId);
   go("#/upload");
   return null;
 }

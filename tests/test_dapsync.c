@@ -327,6 +327,7 @@ static void test_plan_recipes(void)
     put("lib/A/2.flac", "a2", 0);
     put("lib/B/1.flac", "b1", 0);
     put("lib/C/1.flac", "c1", 0);
+    put("lib/A/cover.jpg", "jpeg", 0); /* only music goes: never a folder's picture */
     char sql[1024];
     snprintf(sql, sizeof sql,
              "INSERT INTO tracks (path, size, ext, scanned, album, albumartist, added) VALUES"
@@ -349,6 +350,13 @@ static void test_plan_recipes(void)
     const char *one = plan_of("0A1B-C2D3", &missing);
     CHECK(strcmp(one, "A/1.flac A/2.flac") == 0 || strcmp(one, "B/1.flac") == 0 ||
           strcmp(one, "C/1.flac") == 0 || (one[0] == '\0' && missing == 1)); /* one album */
+    /* Picked again at each sync: over 30 syncs, more than one album comes. */
+    int differs = 0;
+    char first[256];
+    snprintf(first, sizeof first, "%s", plan_of("0A1B-C2D3", &missing));
+    for (int i = 0; i < 30 && !differs; i++)
+        differs = strcmp(plan_of("0A1B-C2D3", &missing), first) != 0;
+    CHECK(differs);
     CHECK(run("UPDATE dap_items SET count = 200") == 0);
     CHECK_STR(plan_of("0A1B-C2D3", &missing), "A/1.flac A/2.flac B/1.flac C/1.flac");
     /* An album selected and in a recipe goes once. */

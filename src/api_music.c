@@ -453,9 +453,8 @@ fail:
  * id, the album key (the files' album and album artist), the planned
  * album fields (album_fields order), when it was first scanned, when
  * Navidrome added it and whether its album is starred there (NULL if
- * Navidrome does not have it: navidrome_songs, by path), the width of its
- * first picture (NULL if none or not decoded), its extension, then
- * MUSIC_TAG_COLUMNS.
+ * Navidrome does not have it: navidrome_songs, by path), its extension,
+ * then MUSIC_TAG_COLUMNS.
  */
 #define ALBUMS_SQL                                                                     \
     "SELECT t.id, t.album, t.albumartist, " PLANNED("album") ", " PLANNED("albumartist") \
@@ -463,18 +462,15 @@ fail:
     PLANNED_LIST("composer") ", t.added,"                                              \
     " (SELECT max(s.created) FROM navidrome_songs s WHERE s.path = t.path),"           \
     " (SELECT max(a.starred) FROM navidrome_songs s JOIN navidrome_albums a"           \
-    "  ON a.id = s.album_id WHERE s.path = t.path),"                                  \
-    " (SELECT a.width FROM track_pictures p JOIN art a ON a.hash = p.hash"            \
-    "  WHERE p.track_id = t.id ORDER BY p.position LIMIT 1), t.ext, " MUSIC_TAG_COLUMNS \
+    "  ON a.id = s.album_id WHERE s.path = t.path), t.ext, " MUSIC_TAG_COLUMNS         \
     " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
     " t.album, t.id"
 #define ALBUMS_ADDED_COL (3 + (int)NALBUM_FIELDS)
 #define ALBUMS_ND_ADDED_COL (4 + (int)NALBUM_FIELDS)
 #define ALBUMS_STARRED_COL (5 + (int)NALBUM_FIELDS)
-#define ALBUMS_WIDTH_COL (6 + (int)NALBUM_FIELDS)
-#define ALBUMS_EXT_COL (7 + (int)NALBUM_FIELDS)
-#define ALBUMS_TAGS_COL (8 + (int)NALBUM_FIELDS)
+#define ALBUMS_EXT_COL (6 + (int)NALBUM_FIELDS)
+#define ALBUMS_TAGS_COL (7 + (int)NALBUM_FIELDS)
 
 /* What an album row says about its tracks, gathered track by track. */
 struct album_sum {
@@ -668,8 +664,7 @@ void music_albums(struct request *req, struct response *res)
         a.nd_added = nd_added > a.nd_added ? nd_added : a.nd_added;
         a.starred |= sqlite3_column_type(st, ALBUMS_STARRED_COL) != SQLITE_NULL;
         const char *ext = (const char *)sqlite3_column_text(st, ALBUMS_EXT_COL);
-        checks_track(&a.checks, &t, ext != NULL ? ext : "",
-                     sqlite3_column_int(st, ALBUMS_WIDTH_COL));
+        checks_track(&a.checks, &t, ext != NULL ? ext : "");
         a.changed |= changed;
         a.missing |= missing;
         a.invalid |= invalid;
@@ -3075,6 +3070,83 @@ void music_qobuz_start(struct request *req, struct response *res)
     snprintf(detail, sizeof detail, "{\"login\":%s,\"albums\":%d}", login != NULL ? "true" : "false",
              nurls);
     start_action(req, res, lock, rc, "qobuz", "nylm-qobuz.service", detail);
+}
+
+/* ---- tracks ------------------------------------------------------------- */
+
+#define TRACKS_PAGE  25     /* tracks a page of GET /api/music/tracks */
+#define TRACKS_MAX_Q 200    /* bytes of what is searched for */
+#define TRACKS_MAX_OFFSET 1000000
+
+/*
+ * GET /api/music/tracks?q=TEXT&offset=N: the tracks whose title, artist,
+ * album or album artist hold q (case aside for A-Z; every track without
+ * q), by album artist, album and path, TRACKS_PAGE from offset (0 if
+ * absent): {tracks: [{id, title, artist, album, albumartist}], total}.
+ * As the files have them (the DAP copies files).
+ */
+void music_tracks(struct request *req, struct response *res)
+{
+    const char *q = "", *o = NULL;
+    int has_q = http_query(req, "q", &q);
+    int has_o = http_query(req, "offset", &o);
+    if (has_q < 0 || (has_q == 0 && (strlen(q) > TRACKS_MAX_Q || !text_valid(q, 0)))) {
+        json_error(res, 400, "query parameter 'q' must be at most 200 bytes of text");
+        return;
+    }
+    if (has_q != 0)
+        q = "";
+    long offset = 0;
+    if (has_o < 0 || (has_o == 0 && (o[0] < '0' || o[0] > '9'))) {
+        json_error(res, 400, "query parameter 'offset' must be a whole number from 0 to 1000000");
+        return;
+    }
+    if (has_o == 0) {
+        char *end;
+        errno = 0;
+        offset = strtol(o, &end, 10);
+        if (errno != 0 || *end != '\0' || offset > TRACKS_MAX_OFFSET) {
+            json_error(res, 400, "query parameter 'offset' must be a whole number from 0 to 1000000");
+            return;
+        }
+    }
+#define TRACKS_WHERE                                                                           \
+    " WHERE ?1 = '' OR instr(lower(coalesce(t.title, '') || ' ' || coalesce(t.artist, '') ||" \
+    " ' ' || coalesce(t.album, '') || ' ' || coalesce(t.albumartist, '')), lower(?1)) > 0"
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT t.id, t.title, t.artist, t.album, t.albumartist FROM tracks t" TRACKS_WHERE
+        " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.path"
+        " LIMIT ?2 OFFSET ?3");
+    sqlite3_stmt *count = st != NULL ? db_prepare(music_db,
+        "SELECT count(*) FROM tracks t" TRACKS_WHERE) : NULL;
+#undef TRACKS_WHERE
+    cJSON *out = cJSON_CreateObject();
+    cJSON *list = out != NULL ? cJSON_AddArrayToObject(out, "tracks") : NULL;
+    int rc = list != NULL && count != NULL &&
+                     sqlite3_bind_text(st, 1, q, -1, SQLITE_STATIC) == SQLITE_OK &&
+                     sqlite3_bind_int(st, 2, TRACKS_PAGE) == SQLITE_OK &&
+                     sqlite3_bind_int64(st, 3, offset) == SQLITE_OK &&
+                     sqlite3_bind_text(count, 1, q, -1, SQLITE_STATIC) == SQLITE_OK
+                 ? SQLITE_ROW
+                 : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        cJSON *row = json_row(st, 5);
+        if (row == NULL || !cJSON_AddItemToArray(list, row))
+            rc = SQLITE_NOMEM;
+    }
+    if (rc == SQLITE_DONE &&
+        (sqlite3_step(count) != SQLITE_ROW ||
+         cJSON_AddNumberToObject(out, "total", (double)sqlite3_column_int64(count, 0)) == NULL))
+        rc = SQLITE_ERROR;
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "tracks");
+    sqlite3_finalize(st);
+    sqlite3_finalize(count);
+    if (rc != SQLITE_DONE) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
 }
 
 /* ---- automation --------------------------------------------------------- */

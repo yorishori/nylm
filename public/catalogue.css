@@ -164,3 +164,14 @@ h1 { font-size: 1.9rem; letter-spacing: -0.02em; }
 .dupe-chip.none { color: var(--muted); }
 .dupe-chip[aria-pressed="true"] { background: var(--text); color: var(--surface); box-shadow: none; }
 .dupe-chip .count { opacity: 0.7; }
+
+/* A second row of tabs (Library's tools, the DAP's pages). */
+.tool-nav { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: -0.25rem 0 1rem; }
+.tool-nav a {
+  padding: 0.2rem 0.7rem;
+  border-radius: 999px;
+  color: var(--muted);
+  text-decoration: none;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.tool-nav a[aria-current="page"] { color: var(--surface); background: var(--text); box-shadow: none; }

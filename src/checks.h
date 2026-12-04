@@ -13,10 +13,10 @@
 
 enum check_warning {
     CHECK_LANGUAGE,    /* a track's genres have no language and not "instrumental" */
-    CHECK_NON_LATIN,   /* a title, artist, album or album artist is not in Latin letters */
+    CHECK_NON_LATIN,   /* a title, artist, album, album artist or composer is not in Latin letters */
     CHECK_NUMBERS,     /* a track number is missing or given twice on a disc */
     CHECK_FORMATS,     /* the tracks are of more than one file format */
-    CHECK_SMALL_COVER, /* a track's picture is less than CHECKS_COVER_MIN pixels wide */
+    CHECK_NO_PICTURE,  /* a track has no picture in its file */
     CHECK_COMPILATION, /* marked a compilation, but every track has the same artist */
     CHECK_FUTURE,      /* the year is after this one */
     CHECK_COUNT
@@ -25,7 +25,6 @@ enum check_warning {
 /* Their names in the API, in enum order. */
 extern const char *const check_name[CHECK_COUNT];
 
-#define CHECKS_COVER_MIN  500  /* pixels: a smaller cover looks blurred on a big screen */
 #define CHECKS_MAX_TRACKS 2000 /* tracks of one album looked at; more are not */
 
 /* A track's place: disc, and track of total on that disc. */
@@ -57,9 +56,9 @@ int checks_non_latin(const char *s);
 /* Starts album a. */
 void checks_begin(struct check_album *a);
 
-/* Adds one track: its planned tags, file extension, and the width of its
- * first picture (0: none or unknown). */
-void checks_track(struct check_album *a, const struct tags *t, const char *ext, int cover_width);
+/* Adds one track: its planned tags (with its planned pictures) and file
+ * extension. */
+void checks_track(struct check_album *a, const struct tags *t, const char *ext);
 
 /* The album's warnings (1u << enum check_warning), given this year. */
 unsigned checks_end(struct check_album *a, int this_year);

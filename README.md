@@ -384,10 +384,10 @@ and what the moves did (`GET /api/music/moves`). Checks (`src/checks.c`,
 `warnings` of each row of `GET /api/music/albums`, by the planned tags):
 what breaks no rule but is worth a look, never in the Inbox: a track's
 genres hold no language and not "instrumental" (the languages are those
-MusicBrainz proposes, `src/languages.c`); a title, artist, album or
-album artist in another script than Latin (to spell by hand); a disc
-missing a track number or having one twice; tracks of more than one file
-format; a picture less than 500 pixels wide; a compilation whose tracks
+MusicBrainz proposes, `src/languages.c`); a title, artist, album, album
+artist or composer in another script than Latin (to spell by hand); a
+disc missing a track number or having one twice; tracks of more than one
+file format; a track without a picture in its file; a compilation whose tracks
 all have one artist; a year after this one. The Checks tool lists the
 albums by check; an album's page shows a small warning with Checks.
 Duplicates shows a chip
@@ -629,8 +629,10 @@ password; each is in the audit table (client `udev`, `dap-autosync`).
 Any drive with that UUID gets the selection. The Sync button stays.
 
 What goes on a DAP (`dap_items`, by its UUID) is a list of rules, added
-from one panel: albums (by album and album artist, found by a search),
-songs (Navidrome's starred ones, one at a time), Navidrome playlists
+from one panel, each list searched and in pages of 25: albums (by album
+and album artist), tracks (all of them: `GET /api/music/tracks?q=&offset=`,
+searched by title, artist, album and album artist, by the server), songs
+(Navidrome's starred ones, one at a time), Navidrome playlists
 (they follow their changes at each sync), and recipes, worked out again
 at each sync (`{recipe, count}`, one of each a DAP): `starred` (Navidrome's
 starred albums and songs then), `random-starred` (count of those songs,
@@ -640,14 +642,15 @@ and `newest` (the count albums nylm saw last), 1 to 200 albums (`GET
 The list says what each comes to now and the whole against the DAP's
 capacity: albums and songs exactly, recipes about (newest exactly, random
 as an average album, the starred ones from the last Navidrome sync), a
-playlist's songs when it syncs. Sync (`POST /api/music/dap/sync`, the password
+playlist's songs when it syncs. The DAP's Syncs page lists the latest
+10 syncs: what each copied, kept and deleted, and each file that failed. Sync (`POST /api/music/dap/sync`, the password
 again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):
 
-- the files of the selected albums and tracks, each playlist's songs
-  that the library has, and the JPEG and PNG pictures of their folders,
-  at their paths in the library with each name made safe for FAT (as
+- the files of the selected albums and tracks and each playlist's songs
+  that the library has (only music: a DAP shows the pictures embedded in
+  the tracks; a picture file there is deleted), at their paths in the library with each name made safe for FAT (as
   the naming rule does); each playlist as `Music/NAME.m3u8`, paths
   relative to `Music`;
 - a file already there with the same size and time (2 s) stays; one
@@ -677,7 +680,9 @@ sync, each with its timer's next run and whether it is on
 the Jobs panel reads it), and its failures of the last 7 days with the
 latest one's note (failed or incomplete scans and unreadable files,
 failed MusicBrainz searches and lookups, failed Navidrome syncs); Run now
-starts it with the password, through the same route as before. Then the
+starts it with the password, through the same route as before. What a
+MusicBrainz task looked up (the latest 100) is a page of its own, searched
+and in pages. Then the
 DAPs set to sync when plugged in: when each last was, and how it went
 (the audit table's `dap-autosync`).
 
