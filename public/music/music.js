@@ -13,11 +13,14 @@
  *                  unmount, name, sync; what goes on it (albums, songs,
  *                  playlists, and rules worked out at each sync) against
  *                  its capacity; what to add; how the syncs went
+ *   #/automation   what runs by itself (the nightly scan, MusicBrainz,
+ *                  the Navidrome sync, DAPs synced when plugged in): when
+ *                  next, how the last run went, its failures, Run now
  */
 
 function shell(active, overview, ...content) {
   const tabs = [["upload", "Upload"], ["qobuz", "Qobuz"], ["navidrome", "Navidrome"],
-                ["dap", "DAP"]];
+                ["dap", "DAP"], ["automation", "Automation"]];
   return appPage("Music", tabs, active, ...content);
 }
 
@@ -852,6 +855,132 @@ async function dapPage() {
     syncs);
 }
 
+/* ---- automation ------------------------------------------------------------ */
+
+const MB_ALBUMS = 10; /* albums one MusicBrainz run looks up (the service's) */
+const MB_GENRES = 3;  /* genres taken from MusicBrainz's votes, at most */
+
+/* How a MusicBrainz lookup or search went: [log state, label]. */
+const MB_STATE = {
+  queued: ["done", "Proposed"], none: ["warning", "No genres"], unsure: ["warning", "No sure match"],
+  not_found: ["warning", "Not on MusicBrainz"], failed: ["failed", "Failed"],
+  skipped: ["queued", "Skipped"],
+};
+
+/* One MusicBrainz lookup or search: the album, what it found. */
+function mbRow(l, found) {
+  const [state, label] = MB_STATE[l.state] || ["queued", l.state];
+  return logRow(state, label, l.album ?? "No album name",
+    [l.albumartist ?? "No album artist", found].filter(Boolean).join(" · "), l.looked, l.note,
+    el("a", { class: "btn mini", href: `#/library/album/${l.track}` }, "Open album"));
+}
+
+/* What each automated task is, and how to run it now. */
+const AUTOMATED = {
+  scan: { title: "Library scan", when: "Every night at 03:10",
+          about: "Reads new and changed files into the Library; new albums come into the Inbox.",
+          run: () => passwordForm("/api/music/scan", {}, "Scans the whole library now.",
+                                  "Scan", "The scan is running") },
+  "musicbrainz-ids": {
+    title: "MusicBrainz album ids", when: "Every night at 03:40",
+    about: `Searches MusicBrainz for the next ${MB_ALBUMS} albums without a valid album id, by ` +
+           "album and album artist (exactly these names, an Official release first). What it " +
+           "finds is proposed in the Inbox, to accept or dismiss; a failed search is tried again.",
+    run: () => passwordForm("/api/music/musicbrainz/start", { what: "ids" },
+      `Looks up the next ${plural(MB_ALBUMS, "album", "albums")} on musicbrainz.org now.`,
+      "Find ids", "The MusicBrainz service is running"),
+    list: (mb) => mb.searches.map((l) => mbRow(l, l.mbid)) },
+  "musicbrainz-genres": {
+    title: "MusicBrainz genres", when: "Every night at 03:55",
+    about: `Looks up the next ${MB_ALBUMS} albums without a genre whose tracks share a ` +
+           `MusicBrainz album id: the ${MB_GENRES} genres with the most votes, and up to 3 ` +
+           "languages of the lyrics (\"spanish\", \"instrumental\"), proposed in the Inbox.",
+    run: () => passwordForm("/api/music/musicbrainz/start", { what: "genres" },
+      `Looks up the next ${plural(MB_ALBUMS, "album", "albums")} on musicbrainz.org now.`,
+      "Look up genres", "The MusicBrainz service is running"),
+    list: (mb) => mb.lookups.map((l) => mbRow(l, l.genres.join("; "))) },
+  "navidrome-sync": {
+    title: "Navidrome sync", when: "Every night at 04:50", navidrome: true,
+    about: "Navidrome scans the music folder, then nylm reads what it has: stars and added " +
+           "dates for the Library, and what differs (the Navidrome tab).",
+    run: () => passwordForm("/api/music/navidrome/sync", {}, "Navidrome scans now, then nylm " +
+                            "reads it.", "Scan in Navidrome", "Navidrome is scanning") },
+};
+
+/* How the last run went: [log state, label, line]. */
+function lastRun(job) {
+  if (jobRunning(job)) return ["running", "Running", `since ${showTime(job.started)}`];
+  if (!job.started) return ["queued", "Not run yet", null];
+  const when = showTime(job.ended || job.started);
+  if (job.result === "success") return ["done", "Done", when];
+  return ["failed", "Failed", `${when}: ${job.result}${job.status ? `, exit status ${job.status}` : ""}`];
+}
+
+/* One automated task: when it runs, how it went, its failures, Run now. */
+function automatedItem(t, mb) {
+  const a = AUTOMATED[t.id];
+  const [state, label, line] = lastRun(t.job);
+  const on = t.timer.enabled === "enabled";
+  const start = a.run();
+  const runNow = el("button", { class: "btn", type: "button", disabled: jobRunning(t.job),
+                                onclick: () => start.open() }, "Run now…");
+  const list = a.list && mb ? a.list(mb) : [];
+  return el("li", { class: "card stack" },
+    el("div", { class: "auto-head" },
+      el("strong", {}, a.title),
+      el("span", { class: `chip ${TONE[state] || "soft"}` }, label)),
+    el("p", { class: "muted small" }, a.about),
+    el("dl", { class: "auto-facts" },
+      el("div", {}, el("dt", {}, "Next"),
+         el("dd", {}, on ? (t.timer.next ? showTime(t.timer.next) : "—") : "Off: not scheduled"),
+         on ? el("dd", { class: "muted small" }, a.when) : null),
+      el("div", {}, el("dt", {}, "Last run"), el("dd", {}, line || "—")),
+      el("div", {}, el("dt", {}, "Last 7 days"),
+         el("dd", { class: t.failures ? "differs-text" : "" },
+            t.failures ? plural(t.failures, "failure", "failures") : "No failures"))),
+    t.failures ? el("p", { class: "note" }, `Latest, ${showTime(t.last_failure)}: ${t.note || "see the log"}`)
+               : null,
+    el("div", { class: "actions" }, runNow),
+    start,
+    list.length ? el("details", { class: "fold-section" },
+      el("summary", {}, `What it looked up (${list.length})`), el("ul", { class: "log" }, list)) : null);
+}
+
+/* A DAP set to sync when plugged in: when it last was, how it went. */
+function automatedDap(d) {
+  const ok = d.result && d.result.startsWith("ok");
+  return el("li", { class: "card stack" },
+    el("div", { class: "auto-head" },
+      el("strong", {}, d.name),
+      el("span", { class: `chip ${d.last ? (ok ? "ok" : "bad") : "soft"}` },
+         d.last ? (ok ? "Done" : "Failed") : "Not plugged in yet")),
+    el("p", { class: "muted small" }, "Plugged in, it mounts, syncs and unmounts by itself."),
+    d.last ? el("p", {}, `Last plugged in ${showTime(d.last)}`) : null,
+    d.last && !ok ? el("p", { class: "note" }, d.result) : null,
+    el("div", { class: "actions" }, el("a", { class: "btn", href: appHref("#/dap") }, "Open its DAP page")));
+}
+
+async function automationPage() {
+  const [o, auto, mb] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/automation"),
+                                           api("GET", "/api/music/musicbrainz")]);
+  const tasks = auto.tasks.filter((t) => o.navidrome || !AUTOMATED[t.id].navidrome);
+  const failing = tasks.filter((t) => t.failures || lastRun(t.job)[0] === "failed").length;
+  return shell("automation", o,
+    el("section", { class: "card stack" },
+      el("h2", {}, "Automation"),
+      el("p", {}, "What runs by itself, when it runs next, and how it went. Run now starts it " +
+                  "with your password; the Jobs panel shows it running."),
+      el("p", { class: failing ? "warn" : "good" },
+         failing ? `${plural(failing, "task has", "tasks have")} failed lately: see below.`
+                 : "Everything ran without failures in the last 7 days.")),
+    el("ul", { class: "list cols" }, tasks.map((t) => automatedItem(t, mb))),
+    el("section", { class: "section" },
+      el("header", {}, el("h2", {}, "DAPs synced when plugged in ",
+                          el("span", { class: "count" }, auto.daps.length))),
+      auto.daps.length ? el("ul", { class: "list cols" }, auto.daps.map(automatedDap))
+        : el("p", { class: "empty" }, "None: turn on Sync when plugged in on the DAP tab.")));
+}
+
 /* ---- routing ------------------------------------------------------------- */
 
 /* Old tag-editing paths, now in Library. */
@@ -868,6 +997,7 @@ export function route(parts) {
   if (section === "qobuz" && rawId === undefined) return qobuzPage();
   if (section === "navidrome" && rawId === undefined) return navidromePage();
   if (section === "dap" && rawId === undefined) return dapPage();
+  if (section === "automation" && rawId === undefined) return automationPage();
   go("#/upload");
   return null;
 }

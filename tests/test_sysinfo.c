@@ -415,6 +415,22 @@ static void test_units(void)
     CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(a, "queued")));
     CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "queued")));
 
+    /* A timer: whether it is enabled, its next run and last trigger. */
+    u = sysinfo_units("Id=nylm-music-scan.timer\nActiveState=active\nUnitFileState=enabled\n"
+                      "NextElapseUSecRealtime=@1796440200\nLastTriggerUSec=@1796417522\n"
+                      "\n"
+                      "Id=nylm-gone.timer\nUnitFileState=\nNextElapseUSecRealtime=\n"
+                      "LastTriggerUSec=\n");
+    CHECK(cJSON_GetArraySize(u) == 2);
+    a = cJSON_GetArrayItem(u, 0);
+    b = cJSON_GetArrayItem(u, 1);
+    CHECK_STR(str(a, "enabled"), "enabled");
+    CHECK(num(a, "next") == 1796440200);
+    CHECK(num(a, "last_trigger") == 1796417522);
+    CHECK_STR(str(b, "enabled"), "");
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(b, "next")));
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(b, "last_trigger")));
+
     u = sysinfo_units("");
     CHECK(u != NULL && cJSON_GetArraySize(u) == 0);
     CHECK(sysinfo_units("ActiveState=active\n") == NULL); /* no Id */

@@ -2626,7 +2626,8 @@ for route in "GET /api/server" "GET /api/server/audit" "GET /api/server/log?unit
              "GET /api/server/containers" "GET /api/server/containers/log?name=web" \
              "POST /api/server/containers/restart" "GET /api/server/units" "GET /api/server/ports" \
              "GET /api/server/wireguard" "POST /api/server/wireguard/name" "GET /api/server/ssh" \
-             "GET /api/server/backups" "POST /api/server/backups/start" "GET /api/music/audit"; do
+             "GET /api/server/backups" "POST /api/server/backups/start" "GET /api/music/audit" \
+             "GET /api/music/automation"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
@@ -2651,6 +2652,20 @@ done
 expect 200 "music audit"         -b "$JAR" "$B/api/music/audit"
 expect_body '{"actions":[' "music audit lists actions"
 expect 405 "music audit is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/audit"
+# What runs by itself in Music: its timers, services and failures.
+expect 200 "music automation"  -b "$JAR" "$B/api/music/automation"
+expect_body '{"tasks":[{"id":"scan","timer":{"unit":"nylm-music-scan.timer",' "the nightly scan first, its timer"
+expect_body '"job":{"unit":"nylm-music-scan.service",' "and its service"
+expect_body '"failures":0,"last_failure":null,"note":null}' "no failures yet"
+expect_body '{"id":"navidrome-sync","timer":{"unit":"nylm-navidrome-sync.timer",' "the Navidrome sync"
+expect_body '],"daps":[]}' "no DAP syncs by itself"
+sqlite3 "$MDB" "INSERT INTO musicbrainz_searches (track, album, albumartist, state, note)
+                VALUES (1, 'A', 'B', 'failed', 'MusicBrainz answered 503')"
+expect 200 "music automation, a failure" -b "$JAR" "$B/api/music/automation"
+expect_body '"failures":1,"last_failure":' "a failed search counts"
+expect_body '"note":"MusicBrainz answered 503"}' "with why"
+sqlite3 "$MDB" "DELETE FROM musicbrainz_searches"
+expect 405 "music automation is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/automation"
 # SSH logins, through the root action (not installed here: 502).
 expect_either 200 502 "ssh logins" -b "$JAR" "$B/api/server/ssh"
 expect 405 "ssh logins is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/server/ssh"

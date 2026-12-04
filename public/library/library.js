@@ -213,7 +213,7 @@ const TOOLS = [
   ["names", "Names", "Every artist, composer and genre: rename one, remove one, open its albums."],
   ["duplicates", "Duplicates", "Tracks, albums and names that may be the same."],
   ["checks", "Checks", "What breaks no rule but is worth a look: languages, scripts, numbers…"],
-  ["fixes", "Fixes", "Changes for many albums at once, and MusicBrainz."],
+  ["fixes", "Fixes", "Changes for many albums at once, for a new batch."],
   ["files", "Files", "Where each file goes, and moving them: a job of its own."],
   ["history", "History", "Every save, what it changed, and Undo."],
   ["stats", "Stats", "Counts, genres and years, and the rules."],
@@ -2474,8 +2474,6 @@ async function checksPage() {
 
 /* ---- fixes --------------------------------------------------------------- */
 
-const MB_ALBUMS = 10;  /* albums one MusicBrainz run looks up (the service's) */
-const MB_GENRES = 3;   /* genres taken from MusicBrainz's votes, at most */
 /* Each fix's last preview or result, {dry, r}, shown while the app is open. */
 const fixResults = {};
 
@@ -2560,57 +2558,8 @@ function fixSection(key, title, about, controls, path, body, busy, why) {
     last ? fixResult(last, why, queue) : null);
 }
 
-const LOOKUP_STATE = { queued: "Genres proposed", none: "No genres", not_found: "Not on MusicBrainz",
-                       failed: "Failed", skipped: "Skipped" };
-const SEARCH_STATE = { queued: "Id proposed", unsure: "No sure match",
-                       not_found: "Not on MusicBrainz", failed: "Failed", skipped: "Skipped" };
-
-/* One MusicBrainz lookup or search (states names its states): the album,
- * what was found (lines). Rose failed, peach nothing found. */
-function mbItem(l, states, ...lines) {
-  const tone = l.state === "failed" ? "late" : l.state === "queued" || l.state === "skipped"
-                                      ? "" : "today";
-  return el("li", { class: "card stack history" },
-    el("header", {},
-      el("span", { class: tone ? `due ${tone}` : "muted" }, states[l.state] || l.state),
-      el("span", { class: "muted" }, showTime(l.looked))),
-    el("strong", {}, l.album ?? "No album name"),
-    el("p", { class: "muted" }, l.albumartist ?? "No album artist"),
-    ...lines,
-    l.note ? el("p", { class: "note" }, l.note) : null,
-    el("div", { class: "actions" }, navButton("Open album", `#/album/${l.track}`)));
-}
-
-/*
- * One job of the MusicBrainz service (what: ids or genres): a section
- * that starts it with the password, and its lookups so far (list, each
- * shown by item). While the service runs, only the first section says so
- * and checks back (watch).
- */
-function musicbrainzSection(mb, what, title, about, button, list, item, watch) {
-  const status = el("p", {}, mb.running ? "The MusicBrainz service is running…" : "");
-  if (mb.running && watch) watchRunning("/api/music/musicbrainz", status,
-                                        "MusicBrainz finished: see what it proposes in the Inbox");
-  const start = passwordForm("/api/music/musicbrainz/start", { what },
-    `Looks up the next ${plural(MB_ALBUMS, "album", "albums")} on musicbrainz.org now.`,
-    button, "The MusicBrainz service is running");
-  return el("section", { class: "card stack" },
-    el("h2", {}, title),
-    el("p", {}, about),
-    status,
-    mb.running ? null : el("div", { class: "actions" },
-      el("button", { class: "btn", type: "button", onclick: () => start.open() }, `${button}…`)),
-    start,
-    list.length
-      ? el("ul", { class: "fold-list" },
-          foldGroup(`Looked up (${list.length})`,
-                    () => el("ul", { class: "list cols" }, list.map(item))))
-      : el("p", { class: "muted" }, "Nothing looked up yet."));
-}
-
 async function fixesPage() {
-  const [o, mb] = await Promise.all([api("GET", "/api/music"),
-                                     api("GET", "/api/music/musicbrainz")]);
+  const o = await api("GET", "/api/music");
   const busy = Boolean(o.busy);
   return shell("fixes", o,
     el("section", { class: "card stack" },
@@ -2633,26 +2582,7 @@ async function fixesPage() {
       "Each track without a composer gets its album artist as the composer. Compilations " +
       "are not changed; an album without an album artist is left alone.",
       null, "/api/music/fix/composers", () => ({}), busy,
-      "a track has no album artist, or it breaks the rules (fix it in the album)."),
-    musicbrainzSection(mb, "ids", "Album ids from MusicBrainz",
-      `Searches MusicBrainz for the next ${MB_ALBUMS} albums without a valid MusicBrainz album ` +
-      "id (the newest first), by album and album artist. Only a release with exactly these " +
-      "names is taken (case, punctuation and a leading \"The\" aside; an Official one " +
-      "first); its id is proposed in the Inbox, to accept or dismiss. Each album is searched " +
-      "once by its names; a failed search is tried again next time. It also runs every night.",
-      `Find ids for ${MB_ALBUMS} albums`, mb.searches,
-      (l) => mbItem(l, SEARCH_STATE, l.mbid ? el("p", {}, l.mbid) : null), true),
-    musicbrainzSection(mb, "genres", "Genres from MusicBrainz",
-      `Looks up the next ${MB_ALBUMS} albums without a genre whose tracks share one ` +
-      "MusicBrainz album id (an accepted one counts): the genres MusicBrainz's users voted for the " +
-      `release group (else the release), the ${MB_GENRES} with the most votes that fit the ` +
-      "rules, and up to 3 languages of the lyrics (\"spanish\", \"instrumental\"; else the " +
-      "release's language; none when the votes already say instrumental), proposed in the " +
-      "Inbox for the tracks without a genre. Each album is looked up once; a failed lookup " +
-      "is tried again next time. It also runs every night.",
-      `Look up genres for ${MB_ALBUMS} albums`, mb.lookups,
-      (l) => mbItem(l, LOOKUP_STATE, l.genres.length ? el("p", {}, l.genres.join("; ")) : null),
-      false));
+      "a track has no album artist, or it breaks the rules (fix it in the album)."));
 }
 
 /* ---- info ---------------------------------------------------------------- */

@@ -296,7 +296,7 @@ and refuses to queue or discard anything while a service runs (409).
 
 The tags are edited in the Library app (`public/library/`): Inbox, Albums,
 Unsaved and Tools (Names, Duplicates, Fixes, Files, History, Stats).
-Music (`public/music/`) has Upload, Qobuz, Navidrome and DAP. Inbox (`GET
+Music (`public/music/`) has Upload, Qobuz, Navidrome, DAP and Automation. Inbox (`GET
 /api/music/albums`): the last scan with Scan again, then MusicBrainz's
 suggestions (below) with Accept and Dismiss, then the albums with
 unsaved changes, those that break the minimum (a required tag missing or
@@ -371,7 +371,7 @@ does not start with one is left alone. Compilation from the artists
 aside) is marked a compilation. Composer from the album artist
 (`fix/composers`): each track without a composer gets its album artist;
 compilations are not changed, an album without an album artist is left
-alone. Album ids and genres from MusicBrainz (below). The album page's
+alone. The album page's
 Remove stray tags (`POST /api/music/fix/strays {album}`) queues, as one
 batch, a change (field `strays`) that removes all the stray tags of each
 of its tracks that has some, only when the album has no pending change
@@ -492,7 +492,7 @@ Qobuz's own and may change; then the service says that no secret signs
 downloads.
 
 MusicBrainz (`nylm-musicbrainz ids|genres`, `nylm-musicbrainz@.service`;
-Fixes tab): two jobs, each started
+Music's Automation tab): two jobs, each started
 with the password again (`POST /api/music/musicbrainz/start {password,
 what}`, audited), what they did in `GET /api/music/musicbrainz` (the
 latest 100 searches and lookups). Both ask musicbrainz.org (one request a
@@ -669,6 +669,17 @@ system; and it copies and deletes only through folder handles opened
 below `Music` without following links. While it runs it holds
 `$NYLM_DATA/music/dap.lock` and the library lock shared: tags can be
 edited, but scans, writes, moves, Qobuz and unmounting wait (409).
+
+Automation (Music's tab; `GET /api/music/automation`): what runs by
+itself: the nightly scan, MusicBrainz album ids and genres, the Navidrome
+sync, each with its timer's next run and whether it is on
+(`systemctl show` of the timer), how its last run went (its service, as
+the Jobs panel reads it), and its failures of the last 7 days with the
+latest one's note (failed or incomplete scans and unreadable files,
+failed MusicBrainz searches and lookups, failed Navidrome syncs); Run now
+starts it with the password, through the same route as before. Then the
+DAPs set to sync when plugged in: when each last was, and how it went
+(the audit table's `dap-autosync`).
 
 ## Server
 

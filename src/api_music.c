@@ -3077,6 +3077,109 @@ void music_qobuz_start(struct request *req, struct response *res)
     start_action(req, res, lock, rc, "qobuz", "nylm-qobuz.service", detail);
 }
 
+/* ---- automation --------------------------------------------------------- */
+
+/* What runs by itself: its id, its timer and service, and its failures as
+ * rows (at, note). */
+static const struct {
+    const char *id, *timer, *unit, *failures;
+} automated[] = {
+    { "scan", "nylm-music-scan.timer", "nylm-music-scan.service",
+      "SELECT coalesce(finished, requested) AS at, CASE WHEN state IN ('failed', 'incomplete')"
+      " THEN 'the scan ' || state ELSE failed || ' files or folders could not be read' END AS note"
+      " FROM scans WHERE state IN ('failed', 'incomplete') OR failed > 0" },
+    { "musicbrainz-ids", "nylm-musicbrainz-ids.timer", "nylm-musicbrainz@ids.service",
+      "SELECT looked AS at, note FROM musicbrainz_searches WHERE state = 'failed'" },
+    { "musicbrainz-genres", "nylm-musicbrainz-genres.timer", "nylm-musicbrainz@genres.service",
+      "SELECT looked AS at, note FROM musicbrainz_lookups WHERE state = 'failed'" },
+    { "navidrome-sync", "nylm-navidrome-sync.timer", "nylm-navidrome-sync.service",
+      "SELECT coalesce(finished, started) AS at, note FROM navidrome_scans"
+      " WHERE reason = 'sync' AND state = 'failed'" },
+};
+#define NAUTOMATED (sizeof automated / sizeof automated[0])
+#define FAILURE_DAYS 7 /* failures counted, back from now */
+
+/* Adds to task its failures of the last FAILURE_DAYS (failures, and the
+ * latest's time and note: last_failure, note; null if none) from sql. 0,
+ * or -1 (logged). */
+static int add_failures(cJSON *task, const char *sql)
+{
+    char query[1024];
+    int n = snprintf(query, sizeof query,
+                     "WITH f AS (%s), r AS (SELECT * FROM f WHERE at > unixepoch() - %d * 86400)"
+                     " SELECT count(*) AS failures, max(at) AS last_failure,"
+                     " (SELECT note FROM r ORDER BY at DESC LIMIT 1) AS note FROM r",
+                     sql, FAILURE_DAYS);
+    sqlite3_stmt *st = n > 0 && (size_t)n < sizeof query ? db_prepare(music_db, query) : NULL;
+    int rc = st != NULL ? sqlite3_step(st) : SQLITE_ERROR;
+    cJSON *row = rc == SQLITE_ROW ? json_row(st, 3) : NULL;
+    int ok = row != NULL;
+    cJSON *item;
+    while (ok && (item = row->child) != NULL)
+        ok = cJSON_AddItemToObject(task, item->string, cJSON_DetachItemViaPointer(row, item));
+    if (rc != SQLITE_ROW)
+        db_log_error(music_db, "automation: failures");
+    sqlite3_finalize(st);
+    return ok ? 0 : -1;
+}
+
+/*
+ * GET /api/music/automation: what runs by itself, each {id, timer: its
+ * timer's state (jobs_timers(): enabled, next, last_trigger), job: its
+ * service's state (jobs_state()), failures, last_failure, note: of the
+ * last 7 days}; and the DAPs set to sync when plugged in, each {uuid,
+ * name, last: when it was last plugged in (the audit table's
+ * dap-autosync), result}.
+ */
+void music_automation(struct request *req, struct response *res)
+{
+    (void)req;
+    const char *timers[NAUTOMATED], *units[NAUTOMATED];
+    for (size_t i = 0; i < NAUTOMATED; i++) {
+        timers[i] = automated[i].timer;
+        units[i] = automated[i].unit;
+    }
+    cJSON *timer = jobs_timers(timers, NAUTOMATED);
+    cJSON *job = timer != NULL ? jobs_state(units, NAUTOMATED) : NULL;
+    if (job == NULL) {
+        json_error(res, 500, "can not read the timers' and services' state; see the server log");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    cJSON *tasks = out != NULL ? cJSON_AddArrayToObject(out, "tasks") : NULL;
+    int ok = tasks != NULL;
+    for (size_t i = 0; ok && i < NAUTOMATED; i++) {
+        cJSON *t = cJSON_CreateObject();
+        ok = t != NULL && cJSON_AddItemToArray(tasks, t) &&
+             cJSON_AddStringToObject(t, "id", automated[i].id) != NULL &&
+             cJSON_AddItemToObject(t, "timer", cJSON_DetachItemFromArray(timer, 0)) &&
+             cJSON_AddItemToObject(t, "job", cJSON_DetachItemFromArray(job, 0)) &&
+             add_failures(t, automated[i].failures) == 0;
+    }
+    cJSON *daps = ok ? cJSON_AddArrayToObject(out, "daps") : NULL;
+    sqlite3_stmt *st = daps != NULL ? db_prepare(music_db,
+        "SELECT d.uuid, d.name,"
+        " (SELECT a.at FROM audit a WHERE a.action = 'dap-autosync'"
+        "  AND a.detail = json_object('uuid', d.uuid) ORDER BY a.id DESC LIMIT 1) AS last,"
+        " (SELECT a.result FROM audit a WHERE a.action = 'dap-autosync'"
+        "  AND a.detail = json_object('uuid', d.uuid) ORDER BY a.id DESC LIMIT 1) AS result"
+        " FROM daps d WHERE d.auto = 1 ORDER BY d.name") : NULL;
+    int rc = st != NULL ? SQLITE_ROW : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        cJSON *row = json_row(st, 4);
+        if (row == NULL || !cJSON_AddItemToArray(daps, row))
+            rc = SQLITE_NOMEM;
+    }
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "automation: DAPs");
+    sqlite3_finalize(st);
+    if (!ok || rc != SQLITE_DONE) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
 /* ---- MusicBrainz ------------------------------------------------------- */
 
 /*

@@ -504,6 +504,9 @@ static int unit_property(cJSON *unit, const char *key, const char *value)
         { "ExecMainExitTimestamp", "ended", 't' },
         { "ActiveEnterTimestamp", "since", 't' },
         { "Job", "queued", 'j' },
+        { "UnitFileState", "enabled", 's' },
+        { "NextElapseUSecRealtime", "next", 't' },
+        { "LastTriggerUSec", "last_trigger", 't' },
     };
     for (size_t i = 0; i < sizeof props / sizeof props[0]; i++) {
         if (strcmp(key, props[i].key) != 0)

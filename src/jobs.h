@@ -36,6 +36,11 @@ int jobs_known(const char *unit);
  * has forgotten (a run that ended) stays forgotten. */
 cJSON *jobs_show(const char *const *units, size_t n);
 
+/* The state of n timers (valid names; at most JOBS_MAX_UNITS): [{unit,
+ * load, active, enabled ("enabled", "disabled", ...), next, last_trigger
+ * (unix seconds or null)}], or NULL (logged). */
+cJSON *jobs_timers(const char *const *timers, size_t n);
+
 /* jobs_show(), and the last run of each unit systemd has forgotten from
  * the journal (action unit-runs). NULL (logged). */
 cJSON *jobs_state(const char *const *units, size_t n);

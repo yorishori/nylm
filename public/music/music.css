@@ -111,3 +111,10 @@
   .rule { grid-template-columns: minmax(0, 1fr) auto; }
   .rule > .chip { grid-column: 1 / -1; justify-self: start; }
 }
+
+/* Automation: a card per task, its facts in a row. */
+.auto-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.auto-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem 1rem; margin: 0; }
+.auto-facts > div { display: grid; gap: 0.1rem; align-content: start; }
+.auto-facts dt { color: var(--muted); font-size: 0.8rem; }
+.auto-facts dd { margin: 0; }
