@@ -385,6 +385,7 @@ td.bad .cell, td.bad .cell-input, td.bad .switch .track, .mark.bad {
 }
 .thumbs { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .grid .col-cover { width: 3.2rem; }
+.grid .col-art { width: 2.8rem; text-align: center; }
 td.col-cover.edited .thumb { box-shadow: 0 0 0 2px var(--lavender); }
 td.col-cover.differs .thumb { box-shadow: 0 0 0 2px var(--rose); }
 td.col-cover.edited.differs .thumb { box-shadow: 0 0 0 2px var(--lavender), 0 0 0 4px var(--rose); }

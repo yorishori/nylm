@@ -839,8 +839,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/cover" "GET /api/music/moves" "POST /api/music/move" \
              "GET /api/music/qobuz" "POST /api/music/qobuz/start" "GET /api/music/duplicates" \
              "POST /api/music/merge" "GET /api/music/names?field=genre" "POST /api/music/rename" \
-             "POST /api/music/remove" "POST /api/music/fix/split-genres" \
-             "POST /api/music/fix/composers" "GET /api/music/strays" \
+             "POST /api/music/remove" "POST /api/music/fix/years" "POST /api/music/fix/compilations" \
+             "POST /api/music/fix/composers" \
              "POST /api/music/fix/strays" "GET /api/music/musicbrainz" \
              "POST /api/music/musicbrainz/start" "GET /api/music/navidrome" \
              "POST /api/music/navidrome/login" "GET /api/music/navidrome/starred" \
@@ -1256,9 +1256,9 @@ post "queue while busy"        409 $Q "{\"album\":$T1,\"set\":{\"date\":\"2000\"
 expect_body "the library is busy" "busy message"
 post "discard while busy"      409 $D "{\"track\":$T1}"
 post "merge while busy"        409 /api/music/merge '{"field":"artist","from":["some artist"],"to":"Some Artist"}'
-post "split while busy"        409 /api/music/fix/split-genres '{"delimiter":","}'
+post "years while busy"        409 /api/music/fix/years '{}'
 post "composers while busy"    409 /api/music/fix/composers '{}'
-post "strays while busy"       409 /api/music/fix/strays '{}'
+post "strays while busy"       409 /api/music/fix/strays "{\"album\":$T1}"
 post "scan while busy"         409 $S "{$PW}"
 post "write while busy"        409 $W "{$PW}"
 post "move while busy"         409 /api/music/move "{$PW}"
@@ -1797,50 +1797,60 @@ for i in $(seq -w 0 13); do
                     VALUES ('$M/fix/$i.mp3', 1, 'mp3', 1, 'T', 'Fix $i', 'Fixer')"
 done
 FIXID() { sqlite3 "$MDB" "SELECT id FROM tracks WHERE album = 'Fix $1'"; }
-FIXG() { sqlite3 "$MDB" "INSERT INTO track_values VALUES ($(FIXID "$1"), 'genre', $2, '$3')"; }
-FIXG 00 0 "Électro, Rock"   # A-Z only: électro breaks the rules, the album is left alone
-FIXG 01 0 "Rock,  Pop Rock" # parts trimmed, spaces made one, lowercase
-FIXG 01 1 "jazz"            # no delimiter: as it is
-FIXG 01 2 "Jazz"
-for i in $(seq -w 2 12); do FIXG "$i" 0 "Rock, rock"; done
-FIXG 12 1 "Pop;Soul"        # another delimiter: breaks the rules, left alone
-FIXG 13 0 "Pop;Soul"
-SP=/api/music/fix/split-genres
-post "split no body"           400 $SP '{}'
-expect_body "'delimiter' must be one of , ; :" "delimiter message"
-post "split delimiter number"  400 $SP '{"delimiter":1}'
-post "split delimiter empty"   400 $SP '{"delimiter":""}'
-post "split delimiter two"     400 $SP '{"delimiter":",,"}'
-post "split delimiter other"   400 $SP '{"delimiter":"/"}'
-expect 415 "split needs json"  -b "$JAR" -d '{"delimiter":","}' "$B$SP"
-post "split dry text"          400 $SP '{"delimiter":",","dry":"yes"}'
-post "split dry number"        400 $SP '{"delimiter":",","dry":1}'
-query "0" "refused splits queue nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
-post "split genres, dry run"   200 $SP '{"delimiter":",","dry":true}'
-expect_body '"left_alone":[{"track":'"$(FIXID 00)"',"album":"Fix 00","albumartist":"Fixer"},{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":"Fixer"},{"track":'"$(FIXID 12)"',"album":"Fix 12","albumartist":"Fixer"}],"changes":[{"track":'"$(FIXID 02)"',"album":"Fix 02","albumartist":"Fixer","tracks":1,"value":"[\"rock\"]"},' "dry run: what it would change, and the albums the rules refuse"
-expect_body '"batch":-1,"albums":10,"queued":10,"dropped":0,"skipped":3}' "dry run: every album, counted"
-query "0" "the dry run queues nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
-post "split genres"            200 $SP '{"delimiter":","}'
-expect_body '"albums":10,"queued":10,"dropped":0,"skipped":3}' "every album at once"
-query '["rock"]' "a part given twice is kept once" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 02) AND state = 'pending'"
-query '["rock"]' "the 10th album too" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 11) AND state = 'pending'"
-query '0' "a value with another delimiter breaks the rules: left alone" \
-    "SELECT count(*) FROM changes WHERE track_id = $(FIXID 12) AND state = 'pending'"
-post "split again"             200 $SP '{"delimiter":","}'
-expect_body '"changes":[],"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":3}' "nothing left to split"
-post "split at ;"              200 $SP '{"delimiter":";"}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":1}' "split at ;"
-query '["pop","soul"]' "split at ;" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 13) AND state = 'pending'"
-sqlite3 "$MDB" "DELETE FROM track_values WHERE track_id = $(FIXID 01) AND position = 2"
-post "split, valid now"        200 $SP '{"delimiter":","}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":2}' "fixed album split"
-query '["rock","pop rock","jazz"]' "split, trimmed, lowercase; the other value as it is" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 01) AND state = 'pending'"
-post "split, nothing left"     200 $SP '{"delimiter":","}'
-expect_body '"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":2}' "planned values are split already"
+# Date to year: a date that starts with a year; a pending date counts.
+FIXD() { sqlite3 "$MDB" "UPDATE tracks SET date = '$2' WHERE album = 'Fix $1'"; }
+FIXD 02 "2011-05-03"
+FIXD 03 "2011/05"
+FIXD 04 "2011"        # a year already
+FIXD 05 "May 2011"    # no leading year: left alone
+sqlite3 "$MDB" "INSERT INTO changes (batch, track_id, field, value) VALUES (1, $(FIXID 06), 'date', '1999-12-31')"
+FY=/api/music/fix/years
+FYQ() { echo "SELECT coalesce(max(value), '-') FROM changes WHERE track_id = $(FIXID "$1")
+              AND field = 'date' AND state = 'pending'"; }
+expect 415 "years need json"   -b "$JAR" -d '{}' "$B$FY"
+post "years not an object"     400 $FY '[]'
+post "years dry text"          400 $FY '{"dry":"yes"}'
+post "years dry number"        400 $FY '{"dry":1}'
+post "years, dry run"          200 $FY '{"dry":true}'
+expect_body '"left_alone":[{"track":'"$(FIXID 05)"',"album":"Fix 05","albumartist":"Fixer"}],"changes":[{"track":'"$(FIXID 02)"',"album":"Fix 02","albumartist":"Fixer","tracks":1,"value":"2011"},' "dry run: what it changes, what it leaves alone"
+expect_body '"batch":-1,"albums":3,"queued":3,"dropped":0,"skipped":1}' "dry run counts"
+query "-" "the dry run queues nothing" "$(FYQ 02)"
+post "years"                   200 $FY '{}'
+expect_body '"albums":3,"queued":3,"dropped":0,"skipped":1}' "every album at once"
+query "2011" "2011-05-03 becomes 2011" "$(FYQ 02)"
+query "2011" "2011/05 becomes 2011" "$(FYQ 03)"
+query "-" "a year stays" "$(FYQ 04)"
+query "1999" "a pending date counts" "$(FYQ 06)"
+post "years again"             200 $FY '{}'
+expect_body '"albums":0,"queued":0,"dropped":0,"skipped":1}' "nothing left"
+post "discard the years"       200 /api/music/discard '{"all":true}'
+# Compilation from the artists: Fix 07 gets a track by another artist,
+# Fix 08 one by the same artist in other case, Fix 09 one already a
+# compilation.
+for i in 07 08 09; do
+    sqlite3 "$MDB" "INSERT INTO tracks (path, size, ext, scanned, title, album, albumartist, artist)
+                    VALUES ('$M/fix/$i-2.mp3', 1, 'mp3', 1, 'T2', 'Fix $i', 'Fixer', 'Other')"
+done
+sqlite3 "$MDB" "UPDATE tracks SET artist = 'Fixer' WHERE album GLOB 'Fix 0[789]' AND title = 'T';
+                UPDATE tracks SET artist = 'FIXER' WHERE album = 'Fix 08' AND title = 'T2';
+                UPDATE tracks SET compilation = '1' WHERE album = 'Fix 09'"
+FCO=/api/music/fix/compilations
+FCOQ() { echo "SELECT count(*) FROM changes c JOIN tracks t ON t.id = c.track_id
+               WHERE t.album = 'Fix $1' AND c.field = 'compilation' AND c.value = '1'
+               AND c.state = 'pending'"; }
+expect 415 "compilations need json" -b "$JAR" -d '{}' "$B$FCO"
+post "compilations dry text"   400 $FCO '{"dry":"no"}'
+post "compilations, dry run"   200 $FCO '{"dry":true}'
+expect_body '"changes":[{"track":'"$(FIXID 07 | head -1)"',"album":"Fix 07","albumartist":"Fixer","tracks":2,"value":"1"},' "dry run: the album with two artists"
+query "0" "the dry run queues nothing" "$(FCOQ 07)"
+post "compilations"            200 $FCO '{}'
+expect_body '"album":"Some Album","albumartist":"Some Artist","tracks":3,"value":"1"}' "the test album has two artists too"
+query "2" "both tracks marked" "$(FCOQ 07)"
+query "0" "the same artist in other case is not a compilation" "$(FCOQ 08)"
+query "0" "a compilation already is not changed" "$(FCOQ 09)"
+post "discard the compilations" 200 /api/music/discard '{"all":true}'
+sqlite3 "$MDB" "PRAGMA foreign_keys = ON; DELETE FROM tracks WHERE title = 'T2' AND album GLOB 'Fix 0[789]';
+                UPDATE tracks SET compilation = '0' WHERE album = 'Fix 09'"
 # Composers from the album artist (sorted first now): a compilation is not
 # changed, an album without an album artist is left alone.
 sqlite3 "$MDB" "UPDATE tracks SET albumartist = 'AAA Fixer' WHERE album GLOB 'Fix [0-9][0-9]';
@@ -1893,14 +1903,10 @@ sqlite3 "$MDB" "UPDATE tracks SET strays = 'DISC TRACKC' WHERE id = $(SID A);
                 UPDATE tracks SET date = NULL WHERE album = 'Stray C';
                 INSERT INTO changes (batch, track_id, field, value)
                 VALUES (1, $(SID B), 'title', 'U')"
-expect 200 "strays dry run"    -b "$JAR" "$B/api/music/strays"
-expect_body '"albums":[{"track":'"$(SID A)"',"album":"Stray A","albumartist":"Strayer","tracks":1,"strays":"DISC TRACKC"}],' "dry run: the album it cleans"
-expect_body '"left_alone":[{"track":'"$(SID B)"',"album":"Stray B","albumartist":"Strayer","tracks":1,"strays":"YEAR","why":"a track has pending changes: write or discard them first"},{"track":'"$(SID C)"',"album":"Stray C","albumartist":"Strayer","tracks":1,"strays":"YEAR","why":"a track has a missing or invalid tag: fix it first"}],' "dry run: the albums it leaves alone, why"
-expect_body '"count":1,"tracks":1,"left_count":2}' "dry run counts"
-query "1" "the dry run queues nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
 FS=/api/music/fix/strays
 expect 415 "strays need json"  -b "$JAR" -d '{}' "$B$FS"
 post "strays not an object"    400 $FS '[]'
+post "strays no album"         400 $FS '{}'
 post "strays album text"       400 $FS '{"album":"x"}'
 post "strays album 0"          400 $FS '{"album":0}'
 post "strays album missing"    404 $FS '{"album":999999}'
@@ -1912,7 +1918,7 @@ post "strays album none"       409 $FS "{\"album\":$(SID D)}"
 expect_body "this album has no stray tags" "album without stray tags refused"
 query "1" "refused clean-ups queue nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "strays one album"        200 $FS "{\"album\":$(SID A)}"
-expect_body '"albums":1,"queued":1,"left_alone":0}' "one album cleaned"
+expect_body '"queued":1}' "one album cleaned"
 query "$(SID A)|" "the track with stray tags gets the change" \
     "SELECT track_id, value FROM changes WHERE field = 'strays' AND state = 'pending'"
 expect 200 "album with stray tags" -b "$JAR" "$B/api/music/album?track=$(SID A)"
@@ -1920,13 +1926,6 @@ expect_body '"strays":"DISC TRACKC"' "the album page shows the stray tags"
 expect_body '"pending":{"strays":""}' "and that they go"
 expect 200 "changes with strays" -b "$JAR" "$B/api/music/changes"
 expect_body '"field":"strays","value":"","now":"DISC TRACKC"' "the change shows the stray tags now"
-post "strays all, A pending"   200 $FS '{}'
-expect_body '"albums":0,"queued":0,"left_alone":3}' "an album with its clean-up queued is left alone"
-post "discard A's clean-up"    200 /api/music/discard "{\"album\":$(SID A)}"
-post "strays all"              200 $FS '{}'
-expect_body '"albums":1,"queued":1,"left_alone":2}' "every album that can be cleaned"
-query "2" "B keeps its change, A gets its clean-up" \
-    "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "discard the clean-up"    200 /api/music/discard '{"all":true}'
 sqlite3 "$MDB" "PRAGMA foreign_keys = ON; DELETE FROM tracks WHERE album GLOB 'Stray ?'"
 

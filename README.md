@@ -359,19 +359,20 @@ them (`POST /api/music/fix/...`), by the planned tags, queued as one
 batch like any edit; `"dry": true` works them out and queues nothing
 (Preview, then Queue). The reply lists the albums it changes (the first
 500, each with its tracks and new value) and those it leaves alone,
-breaking the rules (the first 50), with Open album. Split genres (`fix/split-genres`, delimiter `,`, `;` or `:`):
-a genre holding the delimiter becomes several, each part trimmed, spaces
-made one, lowercase; other genres stay as they are. Composer from the
-album artist (`fix/composers`): each track without a composer gets its
-album artist; compilations are not changed, an album without an album
-artist is left alone. Clean up stray tags, every album at once: Dry run
-(`GET /api/music/strays`) lists the albums whose files have stray tags,
-those it takes and those it leaves alone (why); Clean up (`POST
-/api/music/fix/strays {}`, or `{album}` from the album page, which
-says which stray tags its files have) queues, as one batch, a change (field
-`strays`) that removes all the stray tags of each such track, only for
-albums with no pending change and no missing or invalid tag. Album ids
-and genres from MusicBrainz (below). Files: the naming
+breaking the rules (the first 50), with Open album. They are for a new
+batch. Date to year (`fix/years`): a date that is more than a year
+("2011-05-03") becomes the year it starts with; an album with a date that
+does not start with one is left alone. Compilation from the artists
+(`fix/compilations`): an album whose tracks have different artists (case
+aside) is marked a compilation. Composer from the album artist
+(`fix/composers`): each track without a composer gets its album artist;
+compilations are not changed, an album without an album artist is left
+alone. Album ids and genres from MusicBrainz (below). The album page's
+Remove stray tags (`POST /api/music/fix/strays {album}`) queues, as one
+batch, a change (field `strays`) that removes all the stray tags of each
+of its tracks that has some, only when the album has no pending change
+and no missing or invalid tag (else 409, why). The album's track list
+shows each track's picture (or "none"): what is embedded in the file. Files: the naming
 rule, the tracks that can not move (why, Open album), those that move by
 folder (each opening on its files, now and becoming), Move files (a job
 of its own, only with no unsaved change; editing never moves a file),

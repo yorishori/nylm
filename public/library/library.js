@@ -1348,7 +1348,16 @@ function sharedTags(id, tracks, readOnly, redraw) {
     straysLine(id, tracks, readOnly));
 }
 
-/* The tracks: number, title, artist, and each shared tag the tracks differ in. */
+/* The picture a track has in its file (or the new cover it gets), small;
+ * "none" in red when it has none. */
+function trackArt(t) {
+  const [first] = plannedPictures(t);
+  return first ? thumbImage(first, "Picture in the file", "thumb small")
+               : el("span", { class: "differs-text small" }, "none");
+}
+
+/* The tracks: their picture, number, title, artist, and each shared tag
+ * the tracks differ in. */
 function trackList(tracks, readOnly, saveEdits) {
   const common = albumValues(tracks);
   const differ = ALBUM_COLUMNS.filter((f) =>
@@ -1362,10 +1371,12 @@ function trackList(tracks, readOnly, saveEdits) {
         el("thead", {}, el("tr", {},
           stars ? el("th", { scope: "col", class: "col-star" },
                      el("span", { class: "visually-hidden" }, "Starred")) : null,
+          el("th", { scope: "col", class: "col-art" }, "Art"),
           columns.map((f) => el("th", { scope: "col", class: `col-${f}` }, FIELDS[f].label)))),
         el("tbody", {}, tracks.map((t) =>
           el("tr", { class: Object.keys(t.pending).length ? "pending" : "" },
             stars ? el("td", { class: "col-star" }, t.starred ? star() : null) : null,
+            el("td", { class: "col-art" }, trackArt(t)),
             columns.map((f) => trackCell(tracks, t, f, readOnly, common, saveEdits))))))));
 }
 
@@ -1581,7 +1592,7 @@ async function albumPage(id) {
     refreshForm);
 }
 
-/* What stray tags are, for the album page and Fixes. */
+/* What stray tags are, for the album page. */
 const STRAYS_ABOUT = "Stray tags are copies of the disc and track numbers and the date that " +
   "other taggers write (DISC, DISCC, DISCTOTAL, TOTALDISCS, TRACK, TRACKC, TRACKTOTAL, " +
   "TOTALTRACKS, YEAR, ORIGINALDATE). Navidrome reads some of them before the tags nylm " +
@@ -2367,8 +2378,6 @@ async function duplicatesPage() {
 
 const MB_ALBUMS = 10;  /* albums one MusicBrainz run looks up (the service's) */
 const MB_GENRES = 3;   /* genres taken from MusicBrainz's votes, at most */
-const DELIMITERS = [[",", "Comma ,"], [";", "Semicolon ;"], [":", "Colon :"]];
-let splitDelimiter = ",";
 /* Each fix's last preview or result, {dry, r}, shown while the app is open. */
 const fixResults = {};
 
@@ -2501,140 +2510,31 @@ function musicbrainzSection(mb, what, title, about, button, list, item, watch) {
       : el("p", { class: "muted" }, "Nothing looked up yet."));
 }
 
-/* The last dry run of the clean-up of stray tags, shown while the app is
- * open. */
-let strayDryRun = null;
-
-/* One album of the clean-up of stray tags: names, stray tags, why it is
- * left alone (if it is), and Open album. */
-function strayItem(a) {
-  return el("li", { class: "dupe" },
-    el("div", { class: "dupe-text" },
-      el("strong", {}, a.album ?? "No album name"),
-      el("p", { class: "muted" }, a.albumartist ?? "No album artist"),
-      el("p", { class: "small" }, `${plural(a.tracks, "track", "tracks")}: ${a.strays}`),
-      a.why ? el("p", { class: "differs-text small" }, a.why) : null),
-    el("div", { class: "actions" }, navButton("Open album", `#/album/${a.track}`)));
-}
-
-/* What the dry run found: the albums the clean-up takes, those it leaves
- * alone. */
-function strayDryRunResult(r) {
-  const more = (n, list) => (n > list.length
-    ? el("p", { class: "muted small" }, `Only the first ${list.length} are listed.`) : null);
-  return el("div", { class: "stack" },
-    el("p", {}, r.count
-      ? `The clean-up would remove the stray tags of ${plural(r.tracks, "track", "tracks")} ` +
-        `in ${plural(r.count, "album", "albums")}.`
-      : "No album to clean up."),
-    r.count ? el("ul", { class: "list" }, r.albums.map(strayItem)) : null,
-    more(r.count, r.albums),
-    r.left_count ? el("p", { class: "differs-text small" },
-                      `${plural(r.left_count, "album with stray tags is", "albums with stray " +
-                                "tags are")} left alone:`) : null,
-    r.left_count ? el("ul", { class: "list" }, r.left_alone.map(strayItem)) : null,
-    more(r.left_count, r.left_alone));
-}
-
-/* The clean-up of stray tags: a dry run that lists the albums, and the
- * run that queues the removal for all of them. */
-function straysFix(busy) {
-  const dry = el("button", {
-    class: "btn", type: "button",
-    onclick: async () => {
-      dry.disabled = true;
-      dry.classList.add("working");
-      try {
-        strayDryRun = await api("GET", "/api/music/strays");
-        delete fixResults.strays;
-        refresh();
-      } catch (err) {
-        handleError(err);
-        dry.disabled = false;
-        dry.classList.remove("working");
-      }
-    },
-  }, "Dry run");
-  const run = el("button", {
-    class: "btn go", type: "button", disabled: busy,
-    onclick: async () => {
-      if (!await sure("Remove the stray tags of every album whose tags are all valid and written? " +
-                "The changes are queued; nothing is written until you write them.", "Clean up")) return;
-      run.disabled = true;
-      run.classList.add("working");
-      try {
-        fixResults.strays = await api("POST", "/api/music/fix/strays", {});
-        strayDryRun = null;
-        valueCache.clear();
-        refresh();
-      } catch (err) {
-        handleError(err);
-        run.disabled = false;
-        run.classList.remove("working");
-      }
-    },
-  }, "Clean up");
-  const r = fixResults.strays;
-  return el("section", { class: "card stack" },
-    el("h2", {}, "Clean up stray tags"),
-    el("p", {}, STRAYS_ABOUT),
-    el("p", {}, "The clean-up goes through every album whose files have stray tags and " +
-                "removes them, so the files hold only the tags nylm shows. It only takes an " +
-                "album whose tags are all valid (nothing missing or invalid) and written (no " +
-                "pending change); the others are left alone. Dry run lists the albums without " +
-                "changing anything; Clean up queues the removal for all of them, to write " +
-                "from the albums or Unsaved. The stray tags are found by the scan."),
-    el("div", { class: "actions" }, dry, run),
-    strayDryRun ? strayDryRunResult(strayDryRun) : null,
-    r ? el("div", { class: "stack" },
-          el("p", {}, r.albums
-            ? `Queued the removal for ${plural(r.queued, "track", "tracks")} in ` +
-              `${plural(r.albums, "album", "albums")}: save them from the albums or Unsaved.`
-            : "No album to clean up."),
-          r.left_alone ? el("p", { class: "differs-text small" },
-                            `${plural(r.left_alone, "album was", "albums were")} left alone: ` +
-                            "a track has a pending change or a missing or invalid tag. Dry " +
-                            "run says which.") : null,
-          r.albums ? el("div", { class: "actions" }, navButton("Unsaved", "#/changes")) : null)
-      : null);
-}
-
 async function fixesPage() {
   const [o, mb] = await Promise.all([api("GET", "/api/music"),
                                      api("GET", "/api/music/musicbrainz")]);
   const busy = Boolean(o.busy);
-  const picker = dropdown({
-    label: "Delimiter",
-    options: DELIMITERS.map(([value, label]) => ({ value, label })),
-    value: splitDelimiter,
-    onchange: (v) => {
-      splitDelimiter = v;
-      if (fixResults.split) {
-        delete fixResults.split; /* its preview was for the other delimiter */
-        refresh();
-      }
-    },
-  });
   return shell("fixes", o,
     el("section", { class: "card stack" },
       el("h2", {}, "Fixes"),
-      el("p", {}, "Each fix goes over every album that needs it, by the tags with the unsaved " +
-                  "changes. Preview shows what it would change; Queue keeps the changes like " +
-                  "any edit, to save from the albums, or all at once from Unsaved (with your " +
-                  "password)."),
+      el("p", {}, "For a new batch: each fix goes over every album that needs it, by the tags " +
+                  "with the unsaved changes. Preview shows what it would change; Queue keeps " +
+                  "the changes like any edit, to save from the albums, or all at once from " +
+                  "Unsaved."),
       busy ? el("p", { class: "warn" }, `${busyText(o)} Fixes can run when it is done.`) : null),
-    fixSection("split", "Split genres",
-      "A genre that holds the delimiter becomes several genres: each part without spaces at " +
-      "its ends, in lowercase (\"Rock, Pop Rock\" becomes rock and pop rock). Genres without " +
-      "it stay as they are. An album whose genres would then break the rules is left alone.",
-      field("Delimiter", picker),
-      "/api/music/fix/split-genres", () => ({ delimiter: splitDelimiter }), busy,
-      "a genre would break the rules (fix it in the album)."),
+    fixSection("years", "Date to year",
+      "A date that is more than a year (\"2011-05-03\", \"2011/05\") becomes the year it " +
+      "starts with. An album with a date that does not start with a year is left alone.",
+      null, "/api/music/fix/years", () => ({}), busy,
+      "a date does not start with a year (fix it in the album)."),
+    fixSection("compilations", "Compilation from the artists",
+      "An album whose tracks have different artists is marked a compilation. Featured " +
+      "artists count as different: check the preview.",
+      null, "/api/music/fix/compilations", () => ({}), busy, "a value breaks the rules."),
     fixSection("composers", "Composer from the album artist",
       "Each track without a composer gets its album artist as the composer. Compilations " +
       "are not changed; an album without an album artist is left alone.",
-      null,
-      "/api/music/fix/composers", () => ({}), busy,
+      null, "/api/music/fix/composers", () => ({}), busy,
       "a track has no album artist, or it breaks the rules (fix it in the album)."),
     musicbrainzSection(mb, "ids", "Album ids from MusicBrainz",
       `Searches MusicBrainz for the next ${MB_ALBUMS} albums without a valid MusicBrainz album ` +
@@ -2654,8 +2554,7 @@ async function fixesPage() {
       "is tried again next time. It also runs every night.",
       `Look up genres for ${MB_ALBUMS} albums`, mb.lookups,
       (l) => mbItem(l, LOOKUP_STATE, l.genres.length ? el("p", {}, l.genres.join("; ")) : null),
-      false),
-    straysFix(busy));
+      false));
 }
 
 /* ---- info ---------------------------------------------------------------- */

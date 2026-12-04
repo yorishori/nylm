@@ -2354,18 +2354,6 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"  \
     " t.album, t.id"
 
-/* Splits the genres at the delimiter (ctx); 2 when the album has a genre
- * from somewhere else that breaks the rules. */
-static int split_fix(const struct tags *t, const void *ctx, struct edit *e)
-{
-    e->field = TAG_GENRE;
-    int found = tags_split_genres(&t->value[TAG_GENRE], *(const char *)ctx, &e->value);
-    if (found <= 0)
-        return found;
-    e->stored = music_values_json(&e->value);
-    return e->stored != NULL ? 1 : -1;
-}
-
 /* Reads the optional "dry" of a fix's body into *dry (absent: 0). 1, or 0
  * after replying 400. */
 static int fix_dry(const cJSON *body, struct response *res, int *dry)
@@ -2377,32 +2365,6 @@ static int fix_dry(const cJSON *body, struct response *res, int *dry)
     if (err != NULL)
         json_error(res, 400, err);
     return err == NULL;
-}
-
-/*
- * POST /api/music/fix/split-genres {"delimiter": "," | ";" | ":", dry?}:
- * in every album with a planned genre that holds the delimiter, splits
- * each such genre into several (tags_split_genres()). An album whose
- * genres would then break the rules is left alone. -> run_fix()
- */
-void music_fix_split(struct request *req, struct response *res)
-{
-    cJSON *body = json_body(req, res);
-    if (body == NULL)
-        return;
-    const char *d = NULL;
-    if (json_get_string(body, "delimiter", 1, 1, &d) != NULL || strchr(",;:", d[0]) == NULL) {
-        json_error(res, 400, "'delimiter' must be one of , ; :");
-        return;
-    }
-    int dry;
-    if (!fix_dry(body, res, &dry))
-        return;
-    run_fix(res, "splitting genres",
-            PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE EXISTS"
-            " (SELECT 1 FROM pv WHERE pv.track_id = t.id AND pv.field = 'genre'"
-            "  AND instr(pv.value, ?1) > 0)" FIX_ORDER,
-            d, split_fix, d, dry);
 }
 
 /* The album artist as the only composer, unless the track is a
@@ -2440,9 +2402,84 @@ void music_fix_composers(struct request *req, struct response *res)
             NULL, composer_fix, NULL, dry);
 }
 
-/* ---- fixes: stray tags --------------------------------------------------- */
+/* The date cut to the year it starts with (tags_year()); 2 when it does
+ * not start with one. */
+static int year_fix(const struct tags *t, const void *ctx, struct edit *e)
+{
+    (void)ctx;
+    const struct tag_values *d = &t->value[TAG_DATE];
+    if (d->n == 0)
+        return 0;
+    char year[5];
+    int r = tags_year(d->v[0], year);
+    if (r <= 0)
+        return r == 0 ? 0 : 2;
+    char *y = arena_strndup(year, 4);
+    const char **v = arena_alloc(sizeof *v);
+    if (y == NULL || v == NULL)
+        return -1;
+    v[0] = y;
+    e->field = TAG_DATE;
+    e->value.n = 1;
+    e->value.v = v;
+    e->stored = y;
+    return 1;
+}
 
-#define MAX_STRAY_LIST 500 /* albums listed by the dry run, each list */
+/*
+ * POST /api/music/fix/years {dry?}: in every album with a planned date that
+ * is more than a year ("2011-05-03"), keeps only the year it starts with;
+ * an album with a date that does not start with one is left alone.
+ * -> run_fix()
+ */
+void music_fix_years(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    int dry;
+    if (body == NULL || !fix_dry(body, res, &dry))
+        return;
+    run_fix(res, "dates to years",
+            "SELECT t.id, t.album, t.albumartist FROM tracks t WHERE length(t.date) <> 4"
+            " OR EXISTS (SELECT 1 FROM changes c WHERE c.state = 'pending'"
+            "  AND c.track_id = t.id AND c.field = 'date')" FIX_ORDER,
+            NULL, year_fix, NULL, dry);
+}
+
+/* Compilation "1" for a track that is not marked one (the find SQL picks
+ * the albums whose tracks have several artists). */
+static int compilation_fix(const struct tags *t, const void *ctx, struct edit *e)
+{
+    (void)ctx;
+    static const char *one[] = { "1" };
+    const struct tag_values *c = &t->value[TAG_COMPILATION];
+    if (c->n == 1 && strcmp(c->v[0], "1") == 0)
+        return 0;
+    e->field = TAG_COMPILATION;
+    e->value.n = 1;
+    e->value.v = one;
+    e->stored = "1";
+    return 1;
+}
+
+/*
+ * POST /api/music/fix/compilations {dry?}: marks as a compilation every
+ * album whose tracks have several planned artists (case aside) and are
+ * not all marked one already. -> run_fix()
+ */
+void music_fix_compilations(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    int dry;
+    if (body == NULL || !fix_dry(body, res, &dry))
+        return;
+    run_fix(res, "compilations from artists",
+            PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE"
+            " (SELECT count(DISTINCT lower(p.artist)) FROM tracks u JOIN p ON p.id = u.id"
+            "  WHERE u.album IS t.album AND u.albumartist IS t.albumartist) > 1" FIX_ORDER,
+            NULL, compilation_fix, NULL, dry);
+}
+
+/* ---- fixes: stray tags --------------------------------------------------- */
 
 /* One album as the clean-up of stray tags sees it. */
 struct stray_album {
@@ -2469,18 +2506,15 @@ static const char *stray_refusal(const struct stray_album *a)
 /* Called for each album with stray tags; 0, or -1 to stop (logged). */
 typedef int (*stray_fn)(const struct stray_album *a, void *ctx);
 
-/* Every track (or those of the album of track ?1, if ?2 is 1) by album:
- * id, the album key, then MUSIC_TAG_COLUMNS. */
+/* The tracks of the album of track ?1: id, the album key, then
+ * MUSIC_TAG_COLUMNS. */
 #define STRAYS_SQL                                                                     \
     "SELECT t.id, t.album, t.albumartist, " MUSIC_TAG_COLUMNS                          \
-    " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
-    " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
-    " t.album, t.id"
+    " FROM tracks t WHERE" SAME_ALBUM " ORDER BY t.id"
 #define STRAYS_TAGS_COL 3
 
 /*
- * Goes through the albums (or the album of track one, if not 0) in the
- * order of the albums list and calls fn for each one whose files have
+ * Goes through the album of track one and calls fn if its files have
  * stray tags (the cache's), with whether its planned tags are all valid
  * and whether it has pending changes. 0, or -1 (logged).
  */
@@ -2488,10 +2522,8 @@ static int stray_albums(long long one, stray_fn fn, void *ctx)
 {
     sqlite3_stmt *st = db_prepare(music_db, STRAYS_SQL);
     sqlite3_stmt *pending = st != NULL ? db_prepare(music_db, PENDING_SQL) : NULL;
-    int rc = pending != NULL && sqlite3_bind_int64(st, 1, one) == SQLITE_OK &&
-                     sqlite3_bind_int(st, 2, one != 0) == SQLITE_OK
-                 ? SQLITE_ROW
-                 : SQLITE_ERROR;
+    int rc = pending != NULL && sqlite3_bind_int64(st, 1, one) == SQLITE_OK ? SQLITE_ROW
+                                                                            : SQLITE_ERROR;
     struct stray_album a;
     memset(&a, 0, sizeof a);
     int open = 0;
@@ -2543,76 +2575,12 @@ static int stray_albums(long long one, stray_fn fn, void *ctx)
     return rc == SQLITE_DONE ? 0 : -1;
 }
 
-/* Adds {track, album, albumartist, tracks, strays} for a to list, and
- * why if not NULL. 0, or -1 when out of memory. */
-static int add_stray_album(cJSON *list, const struct stray_album *a, const char *why)
-{
-    int oom;
-    const char *strays = tags_strays_text(a->strays, &oom);
-    cJSON *o = cJSON_CreateObject();
-    int ok = !oom && o != NULL && cJSON_AddItemToArray(list, o) &&
-             cJSON_AddNumberToObject(o, "track", (double)a->track) != NULL &&
-             (a->album != NULL ? cJSON_AddStringToObject(o, "album", a->album)
-                               : cJSON_AddNullToObject(o, "album")) != NULL &&
-             (a->albumartist != NULL ? cJSON_AddStringToObject(o, "albumartist", a->albumartist)
-                                     : cJSON_AddNullToObject(o, "albumartist")) != NULL &&
-             cJSON_AddNumberToObject(o, "tracks", a->with_strays) != NULL &&
-             cJSON_AddStringToObject(o, "strays", strays != NULL ? strays : "") != NULL &&
-             (why == NULL || cJSON_AddStringToObject(o, "why", why) != NULL);
-    if (!ok)
-        fprintf(stderr, "music: out of memory listing stray tags\n");
-    return ok ? 0 : -1;
-}
-
-/* What the dry run gathers. */
-struct stray_list {
-    cJSON *albums, *left_alone;
-    long albums_count, tracks, left_count;
-};
-
-/* stray_albums()'s fn for the dry run: lists a as cleaned or left alone. */
-static int list_stray_album(const struct stray_album *a, void *ctx)
-{
-    struct stray_list *l = ctx;
-    const char *why = stray_refusal(a);
-    if (why != NULL)
-        return l->left_count++ < MAX_STRAY_LIST ? add_stray_album(l->left_alone, a, why) : 0;
-    l->tracks += a->with_strays;
-    return l->albums_count++ < MAX_STRAY_LIST ? add_stray_album(l->albums, a, NULL) : 0;
-}
-
-/*
- * GET /api/music/strays: the dry run of the clean-up of stray tags. The
- * albums whose files have stray tags (the first 500 of each list, in the
- * order of the albums list): those it would clean (no pending change,
- * every planned tag valid) and those it leaves alone (why), each
- * {track, album, albumartist, tracks: those with stray tags, strays: the
- * stray tags they have, "DISC TRACKC"}; and how many in all.
- * -> 200 {albums, count, tracks, left_alone, left_count}
- */
-void music_strays(struct request *req, struct response *res)
-{
-    (void)req;
-    struct stray_list l = { 0 };
-    cJSON *out = cJSON_CreateObject();
-    l.albums = out != NULL ? cJSON_AddArrayToObject(out, "albums") : NULL;
-    l.left_alone = l.albums != NULL ? cJSON_AddArrayToObject(out, "left_alone") : NULL;
-    if (l.left_alone == NULL || stray_albums(0, list_stray_album, &l) != 0 ||
-        cJSON_AddNumberToObject(out, "count", (double)l.albums_count) == NULL ||
-        cJSON_AddNumberToObject(out, "tracks", (double)l.tracks) == NULL ||
-        cJSON_AddNumberToObject(out, "left_count", (double)l.left_count) == NULL) {
-        json_error(res, 500, "internal error");
-        return;
-    }
-    json_reply(res, 200, out);
-}
-
 /* What the clean-up does. */
 struct stray_run {
     sqlite3_stmt *queue;
     long long batch;
     long albums, queued, left;
-    const char *refused; /* one album was asked for and is left alone: why */
+    const char *refused; /* the album is left alone: why */
 };
 
 /* stray_albums()'s fn for the clean-up: queues the removal of the stray
@@ -2640,14 +2608,12 @@ static int queue_stray_album(const struct stray_album *a, void *ctx)
 }
 
 /*
- * POST /api/music/fix/strays {} | {"album": track id}: the clean-up of
- * stray tags, for every album or one. For each album whose files have
- * stray tags, no track a pending change and every planned tag valid,
- * queues, as one batch, a change that removes all the stray tags of each
- * of its tracks that has some; the others are left alone (counted). One
- * album that is left alone is refused (409, why). Nothing is written to
- * the files until the write service runs.
- * -> 200 {batch, albums, queued, left_alone}
+ * POST /api/music/fix/strays {"album": track id}: removes the stray tags
+ * of that track's album. If its files have stray tags, no track a pending
+ * change and every planned tag valid, queues, as one batch, a change that
+ * removes all the stray tags of each of its tracks that has some; else
+ * refuses (409, why). Nothing is written to the files until the write
+ * service runs. -> 200 {batch, queued}
  */
 void music_fix_strays(struct request *req, struct response *res)
 {
@@ -2655,15 +2621,13 @@ void music_fix_strays(struct request *req, struct response *res)
     if (body == NULL)
         return;
     long long album = 0;
-    if (cJSON_GetObjectItemCaseSensitive(body, "album") != NULL) {
-        const char *err = get_id(body, "album", &album);
-        if (err != NULL) {
-            json_error(res, 400, err);
-            return;
-        }
-        if (track_exists(res, album) != 1)
-            return;
+    const char *err = get_id(body, "album", &album);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
     }
+    if (track_exists(res, album) != 1)
+        return;
     int lock = lock_for_write(res);
     if (lock < 0)
         return;
@@ -2679,11 +2643,11 @@ void music_fix_strays(struct request *req, struct response *res)
     if (rc == 0)
         rc = stray_albums(album, queue_stray_album, &r);
     sqlite3_finalize(r.queue);
-    /* One album asked for: it must be cleaned (it has no stray tags when
-     * stray_albums() did not call back). */
-    const char *refused = album == 0 ? NULL
-                          : r.albums == 0 && r.left == 0 ? "this album has no stray tags"
-                                                         : r.left > 0 ? r.refused : NULL;
+    /* It must be cleaned (it has no stray tags when stray_albums() did not
+     * call back). */
+    const char *refused = r.albums == 0 && r.left == 0 ? "this album has no stray tags"
+                          : r.left > 0                 ? r.refused
+                                                       : NULL;
     if (rc == 0 && refused == NULL)
         rc = db_exec(music_db, "COMMIT");
     if ((rc != 0 || refused != NULL) && sqlite3_get_autocommit(music_db) == 0)
@@ -2700,9 +2664,7 @@ void music_fix_strays(struct request *req, struct response *res)
     }
     cJSON *out = cJSON_CreateObject();
     if (out == NULL || cJSON_AddNumberToObject(out, "batch", (double)r.batch) == NULL ||
-        cJSON_AddNumberToObject(out, "albums", (double)r.albums) == NULL ||
-        cJSON_AddNumberToObject(out, "queued", (double)r.queued) == NULL ||
-        cJSON_AddNumberToObject(out, "left_alone", (double)r.left) == NULL) {
+        cJSON_AddNumberToObject(out, "queued", (double)r.queued) == NULL) {
         json_error(res, 500, "internal error");
         return;
     }

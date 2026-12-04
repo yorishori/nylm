@@ -173,13 +173,12 @@ unsigned tags_check_written(const struct tags *now, const struct tags *want, uns
 int tags_number(const char *s, int *x, int *y);
 
 /*
- * The genres v with every value that holds delim split at it into out (in
- * the arena): each part without spaces at its ends, runs of spaces made
- * one, A-Z made lowercase; empty parts left out. Values without delim stay
- * as they are; a value given twice is kept once, where it came first.
- * 1 if a value held delim, 0 if not (out is then v), -1 when out of memory.
+ * The year a date starts with, for the fix that keeps only the year:
+ * "2011-05-03", "2011/05" or "2011 (remaster)" -> 1 and "2011" in year; a
+ * date that is a year already -> 0; one that does not start with four
+ * digits and something else, or "0000" -> -1.
  */
-int tags_split_genres(const struct tag_values *v, char delim, struct tag_values *out);
+int tags_year(const char *date, char year[5]);
 
 /*
  * Makes t ready to write, after its changes were applied:
