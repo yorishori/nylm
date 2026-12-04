@@ -6,7 +6,7 @@
 #include "languages.h"
 
 const char *const check_name[CHECK_COUNT] = {
-    "language", "non_latin", "numbers", "formats", "small_cover", "compilation", "future",
+    "language", "non_latin", "numbers", "formats", "no_picture", "compilation", "future",
 };
 
 int checks_is_language(const char *genre)
@@ -108,7 +108,7 @@ static const char *first(const struct tag_values *v)
     return v->n > 0 ? v->v[0] : "";
 }
 
-void checks_track(struct check_album *a, const struct tags *t, const char *ext, int cover_width)
+void checks_track(struct check_album *a, const struct tags *t, const char *ext)
 {
     const struct tag_values *genres = &t->value[TAG_GENRE];
     if (genres->n > 0) {
@@ -118,7 +118,8 @@ void checks_track(struct check_album *a, const struct tags *t, const char *ext, 
         if (!language)
             a->warnings |= 1u << CHECK_LANGUAGE;
     }
-    static const enum tag_field names[] = { TAG_TITLE, TAG_ARTIST, TAG_ALBUM, TAG_ALBUMARTIST };
+    static const enum tag_field names[] = { TAG_TITLE, TAG_ARTIST, TAG_ALBUM, TAG_ALBUMARTIST,
+                                            TAG_COMPOSER };
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
         for (size_t k = 0; k < t->value[names[i]].n; k++)
             if (checks_non_latin(t->value[names[i]].v[k]))
@@ -134,8 +135,8 @@ void checks_track(struct check_album *a, const struct tags *t, const char *ext, 
         a->warnings |= 1u << CHECK_FORMATS;
     }
 
-    if (cover_width > 0 && cover_width < CHECKS_COVER_MIN)
-        a->warnings |= 1u << CHECK_SMALL_COVER;
+    if (t->npictures == 0)
+        a->warnings |= 1u << CHECK_NO_PICTURE;
 
     char artist[sizeof a->artist];
     fold(first(&t->value[TAG_ARTIST]), artist, sizeof artist);

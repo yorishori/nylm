@@ -872,7 +872,7 @@ expect_body "\"configured\":true,\"available\":true,\"root\":\"$M\",\"busy\":nul
 expect_body '"state":"done","files":4,"parsed":0,"removed":0,"failed":1,"others":[{"ext":"jpg","count":2},{"ext":"[blank]","count":1}]},"running":null' "last whole scan"
 
 expect 200 "albums"            -b "$JAR" "$B/api/music/albums"
-expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"warnings":["language","numbers","formats"],"tracks":3,"added":' "album row, with its checks"
+expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"warnings":["language","numbers","formats","no_picture"],"tracks":3,"added":' "album row, with its checks"
 expect_body '"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row's problems"
 ADDED=$(grep -o '"added":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
 [ "$((ADDED - $(date +%s)))" -le 0 ] && [ "$(($(date +%s) - ADDED))" -lt 600 ] && PASSED=$((PASSED + 1)) ||
@@ -915,11 +915,11 @@ sqlite3 "$MDB" "INSERT INTO tracks (path, size, ext, scanned, title, album, albu
                 '1/1', '1/1', '$NEXT_YEAR', '0')"
 TC=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE path = '$M/check/1.flac'")
 expect 200 "album checks"      -b "$JAR" "$B/api/music/albums?track=$TC"
-expect_body '"warnings":["non_latin","future"],' "another script, a year to come"
+expect_body '"warnings":["non_latin","no_picture","future"],' "another script, no picture, a year to come"
 sqlite3 "$MDB" "UPDATE tracks SET title = 'Gruppa krovi', album = 'Kino', date = '$(date -u +%Y)'
                 WHERE id = $TC"
 expect 200 "album checks, fixed" -b "$JAR" "$B/api/music/albums?track=$TC"
-expect_body '"warnings":[],' "nothing worth a look"
+expect_body '"warnings":["no_picture"],' "only the picture is left to look at"
 sqlite3 "$MDB" "DELETE FROM tracks WHERE id = $TC"
 expect 400 "one album, bad id" -b "$JAR" "$B/api/music/albums?track=x"
 expect 200 "artist values"     -b "$JAR" "$B/api/music/values?field=artist"
@@ -1105,7 +1105,7 @@ post "queue album fields"      200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"
 expect_body '"batch":1,"queued":9,"dropped":0' "one change per tag and track, one batch"
 same_file "queueing leaves the file alone" "$TMP/before.mp3" "$M/Artist/Album/01.mp3"
 expect 200 "album row planned" -b "$JAR" "$B/api/music/albums?track=$T1"
-expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"warnings":["language","numbers","formats"],"tracks":3,"added":' "row shows the planned values"
+expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"warnings":["language","numbers","formats","no_picture"],"tracks":3,"added":' "row shows the planned values"
 expect_body '"mixed":[],"changed":["date","genre","composer"]' "row shows what changes"
 post "queue the same again"    200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"}}"
 expect_body '"queued":0,"dropped":0' "the same pending value is not queued again"

@@ -874,12 +874,13 @@ const CHECKS = {
   language: ["No language in the genres",
              "A track's genres hold no language (\"spanish\", \"japanese\") and not \"instrumental\"."],
   non_latin: ["Not in Latin letters",
-              "A title, artist, album or album artist is in another script: spell it in Latin " +
-              "letters to find and read it more easily."],
+              "A title, artist, album, album artist or composer is in another script: spell it " +
+              "in Latin letters to find and read it more easily."],
   numbers: ["Track numbers",
             "A disc misses a track number, or has one twice (\"1/12\" … \"12/12\")."],
   formats: ["Mixed formats", "The tracks are not all of one file format (FLAC and MP3…)."],
-  small_cover: ["Small cover", "A track's picture is less than 500 pixels wide."],
+  no_picture: ["A track without a picture", "A track has no picture in its file: players show " +
+                "none for it. Use this cover on all tracks, on the album's page."],
   compilation: ["One-artist compilation",
                 "Marked a compilation, but every track has the same artist."],
   future: ["Year to come", "The date is after this year."],

@@ -453,9 +453,8 @@ fail:
  * id, the album key (the files' album and album artist), the planned
  * album fields (album_fields order), when it was first scanned, when
  * Navidrome added it and whether its album is starred there (NULL if
- * Navidrome does not have it: navidrome_songs, by path), the width of its
- * first picture (NULL if none or not decoded), its extension, then
- * MUSIC_TAG_COLUMNS.
+ * Navidrome does not have it: navidrome_songs, by path), its extension,
+ * then MUSIC_TAG_COLUMNS.
  */
 #define ALBUMS_SQL                                                                     \
     "SELECT t.id, t.album, t.albumartist, " PLANNED("album") ", " PLANNED("albumartist") \
@@ -463,18 +462,15 @@ fail:
     PLANNED_LIST("composer") ", t.added,"                                              \
     " (SELECT max(s.created) FROM navidrome_songs s WHERE s.path = t.path),"           \
     " (SELECT max(a.starred) FROM navidrome_songs s JOIN navidrome_albums a"           \
-    "  ON a.id = s.album_id WHERE s.path = t.path),"                                  \
-    " (SELECT a.width FROM track_pictures p JOIN art a ON a.hash = p.hash"            \
-    "  WHERE p.track_id = t.id ORDER BY p.position LIMIT 1), t.ext, " MUSIC_TAG_COLUMNS \
+    "  ON a.id = s.album_id WHERE s.path = t.path), t.ext, " MUSIC_TAG_COLUMNS         \
     " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
     " t.album, t.id"
 #define ALBUMS_ADDED_COL (3 + (int)NALBUM_FIELDS)
 #define ALBUMS_ND_ADDED_COL (4 + (int)NALBUM_FIELDS)
 #define ALBUMS_STARRED_COL (5 + (int)NALBUM_FIELDS)
-#define ALBUMS_WIDTH_COL (6 + (int)NALBUM_FIELDS)
-#define ALBUMS_EXT_COL (7 + (int)NALBUM_FIELDS)
-#define ALBUMS_TAGS_COL (8 + (int)NALBUM_FIELDS)
+#define ALBUMS_EXT_COL (6 + (int)NALBUM_FIELDS)
+#define ALBUMS_TAGS_COL (7 + (int)NALBUM_FIELDS)
 
 /* What an album row says about its tracks, gathered track by track. */
 struct album_sum {
@@ -668,8 +664,7 @@ void music_albums(struct request *req, struct response *res)
         a.nd_added = nd_added > a.nd_added ? nd_added : a.nd_added;
         a.starred |= sqlite3_column_type(st, ALBUMS_STARRED_COL) != SQLITE_NULL;
         const char *ext = (const char *)sqlite3_column_text(st, ALBUMS_EXT_COL);
-        checks_track(&a.checks, &t, ext != NULL ? ext : "",
-                     sqlite3_column_int(st, ALBUMS_WIDTH_COL));
+        checks_track(&a.checks, &t, ext != NULL ? ext : "");
         a.changed |= changed;
         a.missing |= missing;
         a.invalid |= invalid;

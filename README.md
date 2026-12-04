@@ -384,10 +384,10 @@ and what the moves did (`GET /api/music/moves`). Checks (`src/checks.c`,
 `warnings` of each row of `GET /api/music/albums`, by the planned tags):
 what breaks no rule but is worth a look, never in the Inbox: a track's
 genres hold no language and not "instrumental" (the languages are those
-MusicBrainz proposes, `src/languages.c`); a title, artist, album or
-album artist in another script than Latin (to spell by hand); a disc
-missing a track number or having one twice; tracks of more than one file
-format; a picture less than 500 pixels wide; a compilation whose tracks
+MusicBrainz proposes, `src/languages.c`); a title, artist, album, album
+artist or composer in another script than Latin (to spell by hand); a
+disc missing a track number or having one twice; tracks of more than one
+file format; a track without a picture in its file; a compilation whose tracks
 all have one artist; a year after this one. The Checks tool lists the
 albums by check; an album's page shows a small warning with Checks.
 Duplicates shows a chip
