@@ -355,13 +355,22 @@ static void test_plan_recipes(void)
     CHECK(run("INSERT INTO dap_items (uuid, kind, album, albumartist)"
               " VALUES ('0A1B-C2D3', 'album', 'A', 'X')") == 0);
     CHECK_STR(plan_of("0A1B-C2D3", &missing), "A/1.flac A/2.flac B/1.flac C/1.flac");
-    /* The table's rules: a count only for random and newest, 1 to 200. */
+    /* The table's rules: a count only for random and newest (1 to 200) and
+     * random-starred. */
     CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('0A1B-C2D3', 'newest', 0)") != 0);
     CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('1A1B-C2D3', 'newest', 201)") != 0);
     CHECK(run("INSERT INTO dap_items (uuid, kind) VALUES ('1A1B-C2D3', 'random')") != 0);
     CHECK(run("INSERT INTO dap_items (uuid, kind, count) VALUES ('1A1B-C2D3', 'starred', 3)") != 0);
     CHECK(run("INSERT INTO dap_items (uuid, kind) VALUES ('1A1B-C2D3', 'starred')") == 0);
     CHECK(run("INSERT INTO dap_items (uuid, kind) VALUES ('1A1B-C2D3', 'starred')") != 0);
+    /* random-starred: a count of songs, 1 to 2000. */
+    CHECK(run("INSERT INTO dap_items (uuid, kind) VALUES ('2A1B-C2D3', 'random-starred')") != 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind, count)"
+              " VALUES ('2A1B-C2D3', 'random-starred', 2001)") != 0);
+    CHECK(run("INSERT INTO dap_items (uuid, kind, count)"
+              " VALUES ('2A1B-C2D3', 'random-starred', 2000)") == 0);
+    CHECK_STR(plan_of("2A1B-C2D3", &missing),
+              "error: the selection has a playlist or starred music, but Navidrome is not set up");
     /* Starred needs Navidrome: without it the sync changes nothing. */
     CHECK_STR(plan_of("1A1B-C2D3", &missing),
               "error: the selection has a playlist or starred music, but Navidrome is not set up");

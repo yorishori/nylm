@@ -617,6 +617,35 @@ const char *const music_migrations[] = {
     "    synced    INTEGER NOT NULL,"
     "    last_scan INTEGER"
     ") STRICT;",
+
+    /* 22: a DAP's rule 'random-starred': count random songs of those
+     * starred in Navidrome, others each sync (count up to 2000 for it, up
+     * to 200 albums for 'random' and 'newest'); and each DAP's capacity in
+     * bytes, as it was when it was named (NULL: not known). */
+    "CREATE TABLE dap_items_new ("
+    "    id          INTEGER PRIMARY KEY,"
+    "    uuid        TEXT    NOT NULL CHECK (length(uuid) = 9),"
+    "    kind        TEXT    NOT NULL CHECK (kind IN ('album', 'track', 'playlist',"
+    "                         'starred', 'random', 'newest', 'random-starred')),"
+    "    album       TEXT,"
+    "    albumartist TEXT,"
+    "    track_id    INTEGER,"
+    "    playlist    TEXT,"
+    "    name        TEXT,"
+    "    count       INTEGER CHECK (count BETWEEN 1 AND 2000),"
+    "    added       INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    CHECK ((kind = 'track') = (track_id IS NOT NULL)),"
+    "    CHECK ((kind = 'playlist') = (playlist IS NOT NULL AND name IS NOT NULL)),"
+    "    CHECK (kind = 'album' OR (album IS NULL AND albumartist IS NULL)),"
+    "    CHECK ((kind IN ('random', 'newest', 'random-starred')) = (count IS NOT NULL)),"
+    "    CHECK (kind NOT IN ('random', 'newest') OR count <= 200)"
+    ") STRICT;"
+    "INSERT INTO dap_items_new SELECT * FROM dap_items;"
+    "DROP TABLE dap_items;"
+    "ALTER TABLE dap_items_new RENAME TO dap_items;"
+    "CREATE UNIQUE INDEX dap_items_once ON dap_items (uuid, kind, coalesce(album, ''),"
+    "    coalesce(albumartist, ''), coalesce(track_id, 0), coalesce(playlist, ''));"
+    "ALTER TABLE daps ADD COLUMN capacity INTEGER;",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

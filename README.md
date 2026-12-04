@@ -610,11 +610,15 @@ root): label, maker, model, size, UUID. One at a time is mounted at
 or exFAT, mounted nowhere, the mount point free) and mounts it for user
 `nylm` with `nosuid,nodev,noexec`; `dap-umount` writes out what is cached
 and unmounts it, so it can be unplugged. Both are recorded in the audit
-table. A DAP can be given a name (`daps`, by its UUID). The actions use
+table. A DAP can be given a name (`daps`, by its UUID; its capacity is
+kept when it is named while plugged in). The DAP tab lists the DAPs nylm
+knows, plugged in or not, and the drives it does not know yet; one is
+chosen, and what goes on it can be changed whether it is plugged in or
+not. The actions use
 `blkid`, `findmnt`, `mountpoint`, `mount` and `umount` (util-linux).
 
-Sync when plugged in (`POST /api/music/dap/auto {uuid, auto}`, a named
-DAP only, `daps.auto`): udev (`/etc/udev/rules.d/90-nylm-dap.rules`,
+Sync when plugged in (the DAP's switch; `POST /api/music/dap/auto {uuid,
+auto}`, a named DAP only, `daps.auto`): udev (`/etc/udev/rules.d/90-nylm-dap.rules`,
 from `deploy/`) starts `nylm-dap-plug@UUID.service` when a USB drive with
 a FAT or exFAT file system and a `XXXX-XXXX` UUID is plugged in. As user
 `nylm`, `nylm dap-plug UUID` does nothing unless that DAP is set to sync;
@@ -624,14 +628,19 @@ most 30 min), queues a sync and starts `nylm-dap-sync.service`
 password; each is in the audit table (client `udev`, `dap-autosync`).
 Any drive with that UUID gets the selection. The Sync button stays.
 
-What goes on a DAP (`dap_items`, by its UUID): albums (by album and album
-artist), tracks and Navidrome playlists, added on the DAP tab from the
-library's albums or Navidrome's starred albums and songs and playlists
-(`GET /api/music/dap/items?uuid=`, `POST .../items/add`,
-`.../items/remove`), and recipes, worked out at each sync (`{recipe,
-count}`, one of each a DAP): `starred` (Navidrome's starred albums and
-songs then), `random` (count albums, others each sync) and `newest` (the
-count albums nylm saw last), count 1 to 200. Sync (`POST /api/music/dap/sync`, the password
+What goes on a DAP (`dap_items`, by its UUID) is a list of rules, added
+from one panel: albums (by album and album artist, found by a search),
+songs (Navidrome's starred ones, one at a time), Navidrome playlists
+(they follow their changes at each sync), and recipes, worked out again
+at each sync (`{recipe, count}`, one of each a DAP): `starred` (Navidrome's
+starred albums and songs then), `random-starred` (count of those songs,
+others each sync, 1 to 2000), `random` (count albums, others each sync)
+and `newest` (the count albums nylm saw last), 1 to 200 albums (`GET
+/api/music/dap/items?uuid=`, `POST .../items/add`, `.../items/remove`).
+The list says what each comes to now and the whole against the DAP's
+capacity: albums and songs exactly, recipes about (newest exactly, random
+as an average album, the starred ones from the last Navidrome sync), a
+playlist's songs when it syncs. Sync (`POST /api/music/dap/sync`, the password
 again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):

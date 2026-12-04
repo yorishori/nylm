@@ -8,10 +8,11 @@
  *   #/navidrome    the Navidrome login; how its library compares with
  *                  nylm's (as the last sync read it), what differs, and
  *                  Scan in Navidrome (the sync); its scans
- *   #/dap          the USB drives plugged into the server (a DAP): mount
- *                  one, unmount it, name it; what goes on it (albums,
- *                  tracks, Navidrome playlists; starred ones first), sync
- *                  it, and how the syncs went
+ *   #/dap          the DAPs (USB drives): pick one, plugged in or not; its
+ *                  switch to sync by itself when plugged in; mount,
+ *                  unmount, name, sync; what goes on it (albums, songs,
+ *                  playlists, and rules worked out at each sync) against
+ *                  its capacity; what to add; how the syncs went
  */
 
 function shell(active, overview, ...content) {
@@ -491,44 +492,6 @@ async function dapAction(button, path, body, done) {
   }
 }
 
-/* One USB drive: what it is, where it is mounted, Mount and Name. */
-function driveItem(d, dap) {
-  const naming = nameForm(d);
-  const here = dap.mounted && dap.mounted.uuid === d.uuid;
-  const canMount = !dap.mounted && !dap.other && !d.mounted;
-  const mount = el("button", { class: "btn go", type: "button",
-                               onclick: () => dapAction(mount, "/api/music/dap/mount",
-                                                        { uuid: d.uuid }, `Mounted ${driveName(d)}`) },
-                   "Mount");
-  /* Synced when plugged in: only a DAP with a name. */
-  const auto = d.name ? el("button", { class: "btn", type: "button" },
-                           d.auto ? "Stop syncing when plugged in" : "Sync when plugged in")
-                      : null;
-  if (auto) {
-    auto.addEventListener("click", () => dapAction(auto, "/api/music/dap/auto",
-      { uuid: d.uuid, auto: !d.auto },
-      d.auto ? `${driveName(d)} syncs only from here now`
-             : `${driveName(d)} syncs by itself when it is plugged in`));
-  }
-  return el("li", { class: "card stack" },
-    el("strong", {}, driveName(d)),
-    el("p", { class: "muted" }, driveFacts(d)),
-    d.auto ? el("p", { class: "chip-line" }, el("span", { class: "chip ok" }, "Syncs when plugged in"),
-                " It mounts, syncs and unmounts by itself; wait for the sync in the list below.")
-           : null,
-    here ? el("p", {}, `Mounted at ${dap.mount}.`)
-         : d.mounted ? el("p", { class: "warn" }, `Mounted at ${d.mounted} by something else: ` +
-                                                  "unmount it there to use it here.")
-         : null,
-    el("div", { class: "actions" },
-      canMount ? mount : null,
-      el("button", { class: "btn", type: "button", onclick: () => naming.open() },
-         d.name ? "Rename…" : "Name…"),
-      auto),
-    d.name ? null : el("p", { class: "muted small" }, "Name it to have it sync when plugged in."),
-    naming);
-}
-
 const SYNC_STATE = { queued: "Waiting", running: "Copying", done: "Done",
                      warning: "Done, with problems", failed: "Failed" };
 const ADD_SHOWN = 20; /* library albums listed for a search */
@@ -561,179 +524,194 @@ async function addItem(button, uuid, what, label) {
   }
 }
 
-/* One thing that goes on the DAP, with Remove. */
-function selectedItem(it) {
-  const remove = el("button", { class: "btn", type: "button", onclick: async () => {
-    remove.disabled = true;
-    try {
-      await api("POST", "/api/music/dap/items/remove", { id: it.id });
-      setStatus("Taken off the DAP's selection: the next sync deletes it there");
-      refresh();
-    } catch (err) {
-      remove.disabled = false;
-      handleError(err);
-    }
-  } }, "Remove");
+/* The rules worked out at each sync (Navidrome's for starred ones). */
+const RECIPES = {
+  starred: { title: () => "Everything starred", unit: null, navidrome: true,
+             about: "The albums and songs starred in Navidrome" },
+  "random-starred": { title: (n) => `${plural(n, "random starred song", "random starred songs")}`,
+                      unit: "songs", max: 2000, start: 100, navidrome: true,
+                      about: "Others each sync, from the songs starred in Navidrome" },
+  random: { title: (n) => `${plural(n, "random album", "random albums")}`, unit: "albums",
+            max: 200, start: 10, about: "Others each sync: something to rediscover" },
+  newest: { title: (n) => `The ${plural(n, "newest album", "newest albums")}`, unit: "albums",
+            max: 200, start: 10, about: "By when they came into the library" },
+};
+
+const KIND_LABEL = { album: "Album", track: "Song", playlist: "Playlist" };
+
+/* s with its first letter in upper case. */
+function capitalized(s) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/* "1.2 GB", or "about 1.2 GB" when it is an estimate. */
+function sizeText(bytes, estimate) {
+  return `${estimate ? "about " : ""}${showSize(bytes)}`;
+}
+
+/* One rule of the DAP: what it is, what it comes to now, Remove. */
+function ruleItem(it) {
+  const remove = el("button", { class: "btn mini", type: "button", "aria-label": "Remove",
+                                onclick: () => working(remove, async () => {
+    await api("POST", "/api/music/dap/items/remove", { id: it.id });
+    setStatus("Taken off: the next sync deletes it from the DAP");
+    refresh();
+  }).catch(handleError) }, "Remove");
   const recipe = RECIPES[it.kind];
-  const kind = recipe ? "Recipe" : { album: "Album", track: "Track", playlist: "Playlist" }[it.kind];
   const gone = !recipe && it.kind !== "playlist" && it.track == null;
   const title = recipe ? recipe.title(it.count)
               : it.kind === "playlist" ? it.name : it.kind === "album" ? it.album : it.title;
-  const facts = recipe ? recipe.about
-    : it.kind === "playlist" ? "From Navidrome: its songs that the library has"
-    : [it.kind === "track" ? it.artist : it.albumartist,
-       it.kind === "album" && !gone ? plural(it.tracks, "track", "tracks") : null,
-       !gone ? showSize(it.size) : null].filter(Boolean).join(" · ");
-  return el("li", { class: "card stack" },
-    el("span", { class: "muted small" }, kind),
-    el("strong", {}, title || "No name"),
-    facts ? el("p", { class: "muted" }, facts) : null,
-    gone ? el("p", { class: "differs-text" }, "No longer in the library: nothing of it is copied") : null,
+  const facts = [
+    recipe ? recipe.about : it.kind === "playlist" ? "Follows the playlist in Navidrome"
+      : it.kind === "track" ? it.artist : it.albumartist,
+    gone ? null : it.tracks != null ? plural(it.tracks, "track", "tracks") : null,
+    gone || it.size == null ? null : sizeText(it.size, it.estimate),
+  ].filter(Boolean).join(" · ");
+  return el("li", { class: "rule" },
+    el("span", { class: `chip ${recipe || it.kind === "playlist" ? "new" : "soft"}` },
+       recipe ? "Each sync" : KIND_LABEL[it.kind]),
+    el("div", { class: "rule-text" },
+      el("strong", {}, title || "No name"),
+      el("span", { class: "muted small" }, facts),
+      gone ? el("span", { class: "differs-text small" }, "No longer in the library") : null),
     el("div", { class: "actions" },
-      !gone && !recipe && it.kind !== "playlist" ? libraryAlbum(it.track) : null,
-      remove));
+      !gone && !recipe && it.kind !== "playlist" ? libraryAlbum(it.track) : null, remove));
 }
 
-/* The recipes: worked out from the library (and Navidrome) at each sync. */
-const RECIPES = {
-  starred: { title: () => "Starred in Navidrome",
-             about: "The albums and songs starred in Navidrome when it syncs" },
-  random: { title: (n) => `${plural(n, "random album", "random albums")}`,
-            about: "Others each sync: something to discover" },
-  newest: { title: (n) => `The ${plural(n, "newest album", "newest albums")}`,
-            about: "By when nylm first saw them" },
-};
-const RECIPE_DEFAULT = 10; /* albums a new random or newest recipe takes */
-
-/*
- * The recipes of the DAP uuid: each on or off, random and newest with how
- * many albums (setting it again changes it). items: what is on the DAP.
- */
-function recipeSection(uuid, items, navidrome) {
-  const row = (kind, counted) => {
-    const on = items.find((it) => it.kind === kind);
-    const r = RECIPES[kind];
-    const count = counted ? el("input", { type: "number", min: "1", max: "200", step: "1",
-                                          inputmode: "numeric", value: on ? on.count : RECIPE_DEFAULT,
-                                          "aria-label": `${r.title(2)}: how many` })
-                          : null;
-    const set = el("button", { class: "btn go", type: "button" },
-                   on ? (counted ? "Change" : "On") : "Add");
-    set.disabled = Boolean(on) && !counted;
-    set.addEventListener("click", () => {
-      const n = counted ? Number(count.value) : 0;
-      if (counted && !(Number.isInteger(n) && n >= 1 && n <= 200)) {
-        setStatus("A whole number of albums from 1 to 200.", true);
-        return;
-      }
-      addItem(set, uuid, counted ? { recipe: kind, count: n } : { recipe: kind },
-              counted ? r.title(n) : r.title());
-    });
-    return el("li", { class: "recipe" },
-      el("div", { class: "recipe-text" },
-        el("strong", {}, counted ? r.title(2).replace(/^(The )?2 /, "$1") : r.title()),
-        el("span", { class: "muted small" }, r.about)),
-      el("div", { class: "actions" }, count, set));
-  };
-  return el("section", { class: "section" },
-    el("header", {}, el("h2", {}, "Recipes"),
-      el("p", { class: "muted small" }, "Worked out at each sync, so the DAP follows the " +
-                                        "library. Remove one from the list above.")),
-    el("ul", { class: "recipes" },
-      navidrome ? row("starred", false) : null,
-      row("random", true),
-      row("newest", true)));
-}
-
-/* What can be added: library albums by search, and with Navidrome its
- * starred albums and songs and its playlists. */
-async function addSection(uuid, items, navidrome) {
-  const have = new Set(items.filter((it) => !RECIPES[it.kind]).map((it) => it.kind === "album"
-                                     ? `a${it.album}\u0000${it.albumartist}`
-                                     : it.kind === "track" ? `t${it.track}` : `p${it.playlist}`));
-  const [albums, nd] = await Promise.all([
-    api("GET", "/api/music/albums"),
-    navidrome ? api("GET", "/api/music/navidrome").catch(() => null) : null]);
-  let starred = null, playlists = null, ndError = null;
-  if (nd && nd.connected) {
-    try {
-      [starred, playlists] = await Promise.all([api("GET", "/api/music/navidrome/starred"),
-                                                api("GET", "/api/music/navidrome/playlists")]);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) throw err;
-      ndError = err.message;
-    }
-  } else if (nd) {
-    ndError = nd.error || "Navidrome is not connected: see the Navidrome tab.";
+/* How full the DAP would be: the selection against its capacity. */
+function capacityBar(sel, capacity) {
+  if (!capacity) {
+    return el("p", { class: "muted" }, `${plural(sel.tracks, "track", "tracks")}, ` +
+              `${sizeText(sel.size, sel.estimate)}: plug it in once to know its size.`);
   }
+  const f = Math.min(1, sel.size / capacity);
+  const fill = el("span");
+  fill.style.width = `${(f * 100).toFixed(1)}%`;
+  const over = sel.size > capacity;
+  return el("div", { class: "capacity" },
+    el("div", { class: `capacity-bar ${over ? "over" : f > 0.9 ? "near" : ""}`, role: "img",
+                "aria-label": `${Math.round(f * 100)} % of the DAP` }, fill),
+    el("p", { class: over ? "differs-text small" : "muted small" },
+       `${sizeText(sel.size, sel.estimate)} of ${showSize(capacity)}` +
+       ` · ${plural(sel.tracks, "track", "tracks")}` +
+       (over ? ": more than fits, the sync would stop" : "") +
+       (sel.items.some((it) => it.kind === "playlist") ? " · and the playlists' songs" : "")));
+}
+
+/* The smart rules: each with how many (counted ones), Add or Change. */
+function recipeRows(uuid, items, navidrome) {
+  return el("ul", { class: "recipes" }, Object.entries(RECIPES)
+    .filter(([, r]) => navidrome || !r.navidrome)
+    .map(([kind, r]) => {
+      const on = items.find((it) => it.kind === kind);
+      const count = r.unit ? el("input", { type: "number", min: "1", max: String(r.max), step: "1",
+                                           inputmode: "numeric", value: on ? on.count : r.start,
+                                           "aria-label": `How many ${r.unit}` }) : null;
+      const set = el("button", { class: "btn go", type: "button", disabled: Boolean(on) && !r.unit },
+                     on ? (r.unit ? "Change" : "On") : "Add");
+      set.addEventListener("click", () => {
+        const n = r.unit ? Number(count.value) : 0;
+        if (r.unit && !(Number.isInteger(n) && n >= 1 && n <= r.max)) {
+          setStatus(`A whole number of ${r.unit} from 1 to ${r.max}.`, true);
+          return;
+        }
+        addItem(set, uuid, r.unit ? { recipe: kind, count: n } : { recipe: kind }, r.title(n));
+      });
+      return el("li", { class: "recipe" },
+        el("div", { class: "recipe-text" },
+          el("strong", {}, r.unit ? capitalized(r.title(2).replace(/^(The )?2 /, "$1")) : r.title()),
+          el("span", { class: "muted small" }, r.about)),
+        el("div", { class: "actions" }, count, r.unit ? el("span", { class: "muted small" }, r.unit) : null, set));
+    }));
+}
+
+/* Where to add from: a chip each; one shown at a time. */
+const ADD_FROM = [["smart", "Each sync"], ["albums", "Albums"], ["playlists", "Playlists"],
+                  ["songs", "Starred songs"]];
+let addFrom = "smart";
+
+/* What can be added to the DAP uuid: the rules worked out at each sync,
+ * library albums by search, and with Navidrome its playlists and starred
+ * songs (each loaded when its chip is chosen). */
+function addPanel(uuid, items, navidrome) {
+  const have = new Set(items.map((it) => it.kind === "album" ? `a${it.album}\u0000${it.albumartist}`
+                                       : it.kind === "track" ? `t${it.track}` : `p${it.playlist}`));
   const addButton = (key, what, label) => {
-    if (have.has(key)) return el("span", { class: "muted" }, "On the DAP");
-    const b = el("button", { class: "btn go", type: "button",
+    if (have.has(key)) return el("span", { class: "muted small" }, "On it");
+    const b = el("button", { class: "btn go mini", type: "button",
                              onclick: () => addItem(b, uuid, what, label) }, "Add");
     return b;
   };
-  const albumCard = (title, facts, key, what) => el("li", { class: "card stack" },
-    el("strong", {}, title), facts ? el("p", { class: "muted" }, facts) : null,
-    el("div", { class: "actions" }, addButton(key, what, title)));
-
-  /* Library albums, by what is typed. */
-  const search = el("input", { type: "search", placeholder: "Album or album artist",
-                               autocomplete: "off", spellcheck: "false" });
-  const found = el("ul", { class: "list cols" });
-  const showFound = () => {
-    const q = search.value.trim().toLowerCase();
-    const hits = albums.filter((a) => !q || `${a.album ?? ""} ${a.albumartist ?? ""}`.toLowerCase().includes(q));
-    const cards = hits.slice(0, ADD_SHOWN).map((a) =>
-      albumCard(a.album || "No album name",
-                `${a.albumartist || "No album artist"} · ${plural(a.tracks, "track", "tracks")}`,
-                `a${a.album}\u0000${a.albumartist}`, { album: a.track }));
-    if (hits.length > ADD_SHOWN) {
-      cards.push(el("li", { class: "muted" }, `${hits.length - ADD_SHOWN} more: type more of the name.`));
+  const line = (title, facts, button) => el("li", { class: "rule" },
+    el("div", { class: "rule-text" }, el("strong", {}, title),
+       facts ? el("span", { class: "muted small" }, facts) : null),
+    el("div", { class: "actions" }, button));
+  const body = el("div", { class: "stack" });
+  const show = async () => {
+    body.replaceChildren(loadingNote());
+    try {
+      if (addFrom === "smart") {
+        body.replaceChildren(el("p", { class: "muted" }, "Worked out again at every sync, so the " +
+                                     "DAP follows the library."), recipeRows(uuid, items, navidrome));
+      } else if (addFrom === "albums") {
+        const albums = await api("GET", "/api/music/albums");
+        const search = el("input", { type: "search", placeholder: "Album or album artist",
+                                     autocomplete: "off", spellcheck: "false" });
+        const found = el("ul", { class: "rules" });
+        const showFound = () => {
+          const q = search.value.trim().toLowerCase();
+          const hits = albums.filter((a) => !q || `${a.album ?? ""} ${a.albumartist ?? ""}`.toLowerCase().includes(q));
+          found.replaceChildren(...hits.slice(0, ADD_SHOWN).map((a) =>
+            line(a.album || "No album name",
+                 `${a.albumartist || "No album artist"} · ${plural(a.tracks, "track", "tracks")}`,
+                 addButton(`a${a.album}\u0000${a.albumartist}`, { album: a.track }, a.album || "the album"))),
+            hits.length > ADD_SHOWN ? el("li", { class: "muted small" }, `${hits.length - ADD_SHOWN} more: type more of the name.`)
+              : hits.length ? "" : el("li", { class: "empty" }, "No album has that name."));
+        };
+        search.addEventListener("input", showFound);
+        showFound();
+        body.replaceChildren(field("Search", search), found);
+        search.focus();
+      } else if (addFrom === "playlists") {
+        const { playlists } = await api("GET", "/api/music/navidrome/playlists");
+        body.replaceChildren(el("p", { class: "muted" }, "A playlist follows its changes in " +
+                                     "Navidrome at each sync, and goes on the DAP as an M3U8."),
+          playlists.length ? el("ul", { class: "rules" }, playlists.map((pl) =>
+            line(pl.name || "No name", plural(pl.songs ?? 0, "song", "songs"),
+                 addButton(`p${pl.id}`, { playlist: pl.id, name: pl.name || pl.id }, pl.name || "the playlist"))))
+            : el("p", { class: "empty" }, "Navidrome has no playlists."));
+      } else {
+        const { songs } = await api("GET", "/api/music/navidrome/starred");
+        const here = songs.filter((x) => x.track != null);
+        body.replaceChildren(el("p", { class: "muted" }, "One song at a time; for all of them, " +
+                                     "use Everything starred."),
+          ...(here.length ? steppedList("rules", here, (x) =>
+            line(x.title || "No title", [x.artist, x.album].filter(Boolean).join(" · "),
+                 addButton(`t${x.track}`, { track: x.track }, x.title || "the song")))
+            : [el("p", { class: "empty" }, "No starred song is in the library.")]));
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) throw err;
+      body.replaceChildren(el("p", { class: "differs-text" }, err.message));
     }
-    if (!hits.length) cards.push(el("li", { class: "empty" }, "No album has that name."));
-    found.replaceChildren(...cards);
   };
-  search.addEventListener("input", showFound);
-  showFound();
-
-  const sections = [
-    el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Add albums from the library")),
-      field("Search", search), found),
-  ];
-  if (ndError) sections.push(el("p", { class: "differs-text" }, `Navidrome: ${ndError}`));
-  if (starred) {
-    const albumsHere = starred.albums.filter((a) => a.track != null);
-    const songsHere = starred.songs.filter((x) => x.track != null);
-    sections.push(
-      el("section", { class: "section" },
-        el("header", {}, el("h2", {}, "Starred albums ", el("span", { class: "count" }, albumsHere.length))),
-        albumsHere.length < starred.albums.length
-          ? el("p", { class: "muted" }, `${plural(starred.albums.length - albumsHere.length, "more is",
-                                                 "more are")} not in nylm's library.`) : null,
-        albumsHere.length
-          ? steppedList("list cols", albumsHere, (a) =>
-              albumCard(a.name, [a.artist, a.year].filter(Boolean).join(" · "),
-                        `a${a.name}\u0000${a.artist}`, { album: a.track }))
-          : el("p", { class: "empty" }, "No starred album is in the library.")),
-      el("section", { class: "section" },
-        el("header", {}, el("h2", {}, "Starred songs ", el("span", { class: "count" }, songsHere.length))),
-        songsHere.length
-          ? steppedList("list cols", songsHere, (x) =>
-              albumCard(x.title || "No title", [x.artist, x.album].filter(Boolean).join(" · "),
-                        `t${x.track}`, { track: x.track }))
-          : el("p", { class: "empty" }, "No starred song is in the library.")));
-  }
-  if (playlists) {
-    sections.push(el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "Playlists ", el("span", { class: "count" }, playlists.playlists.length))),
-      playlists.playlists.length
-        ? steppedList("list cols", playlists.playlists, (pl) =>
-            albumCard(pl.name || "No name", plural(pl.songs ?? 0, "song", "songs"), `p${pl.id}`,
-                      { playlist: pl.id, name: pl.name || pl.id }))
-        : el("p", { class: "empty" }, "Navidrome has no playlists.")));
-  }
-  return sections;
+  const from = ADD_FROM.filter(([key]) => navidrome || key === "smart" || key === "albums");
+  if (!from.some(([key]) => key === addFrom)) addFrom = "smart";
+  const chips = from.map(([key, label]) => {
+    const chip = el("button", { type: "button", class: "dupe-chip", "aria-pressed": String(key === addFrom) },
+                    label);
+    chip.addEventListener("click", () => {
+      addFrom = key;
+      chips.forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+      show().catch(handleError);
+    });
+    return chip;
+  });
+  show().catch(handleError);
+  return el("section", { class: "section" },
+    el("header", {}, el("h2", {}, "Add")),
+    el("div", { class: "dupe-chips", role: "group", "aria-label": "Add from" }, chips),
+    body);
 }
 
 /* While a sync runs, checks back every few seconds: the syncs list shows
@@ -757,34 +735,95 @@ function watchSync(node, list, drives) {
   setTimeout(poll, POLL_MS);
 }
 
+/* The DAP shown (its UUID); kept while the page is drawn again. */
+let dapShown = null;
+
+/* The DAPs to choose from: those nylm knows (named), plugged in or not,
+ * and the USB drives plugged in that it does not know yet. */
+function dapChoices(dap) {
+  const plugged = new Map(dap.drives.map((d) => [d.uuid, d]));
+  const known = dap.daps.map((k) => ({ ...k, drive: plugged.get(k.uuid) || null }));
+  const fresh = dap.drives.filter((d) => !d.name)
+    .map((d) => ({ uuid: d.uuid, name: null, auto: false, capacity: d.size, drive: d }));
+  return [...known, ...fresh];
+}
+
+/* The chosen DAP: whether it is here, the switch for syncing when it is
+ * plugged in, mount and unmount, name, sync. */
+function dapHead(c, dap, o, sync) {
+  const d = c.drive;
+  const here = dap.mounted && dap.mounted.uuid === c.uuid;
+  const naming = nameForm(d || { uuid: c.uuid, name: c.name });
+  const mount = el("button", { class: "btn go", type: "button",
+                               onclick: () => dapAction(mount, "/api/music/dap/mount", { uuid: c.uuid },
+                                                        `Mounted ${c.name || driveName(d)}`) }, "Mount");
+  const unmount = el("button", { class: "btn", type: "button",
+                                 onclick: () => dapAction(unmount, "/api/music/dap/unmount", {},
+                                                          "Unmounted: it can be unplugged") }, "Unmount");
+  const autoSwitch = c.name ? switchButton({
+    label: "Sync when plugged in", on: c.auto, showLabel: true,
+    onToggle: async (on) => {
+      try {
+        await api("POST", "/api/music/dap/auto", { uuid: c.uuid, auto: on });
+        setStatus(on ? `${c.name} mounts, syncs and unmounts by itself when it is plugged in`
+                     : `${c.name} syncs only from here now`);
+        refresh();
+        return true;
+      } catch (err) {
+        handleError(err);
+        return false;
+      }
+    },
+  }) : null;
+  const where = here ? `Mounted at ${dap.mount}` + (dap.mounted.free != null
+                         ? ` · ${showSize(dap.mounted.free)} free of ${showSize(dap.mounted.total)}` : "")
+    : d && d.mounted ? `Mounted at ${d.mounted} by something else: unmount it there to use it here`
+    : d ? "Plugged in" : "Not plugged in";
+  return el("section", { class: "card stack" },
+    el("h2", {}, c.name || driveName(d)),
+    el("p", { class: "muted" }, [where, d ? driveFacts(d) : c.capacity ? showSize(c.capacity) : null,
+                                 c.last_sync ? `last synced ${showTime(c.last_sync)}` : null]
+      .filter(Boolean).join(" · ")),
+    c.name ? el("div", { class: "auto-line" }, autoSwitch,
+                el("span", { class: "muted small" }, c.auto
+                  ? "Plugged in, it mounts, syncs this selection and unmounts by itself."
+                  : "Off: sync it from here.")) : null,
+    c.name ? null : el("p", { class: "warn" }, "Name it to choose what goes on it."),
+    el("div", { class: "actions" },
+      d && !here && !dap.mounted && !dap.other && !d.mounted ? mount : null,
+      here && !dap.syncing ? unmount : null,
+      here && c.name ? el("button", { class: "btn go", type: "button", disabled: dap.syncing || Boolean(o.busy),
+                                      onclick: () => sync.open() }, "Sync now…") : null,
+      el("button", { class: "btn", type: "button", onclick: () => naming.open() },
+         c.name ? "Rename…" : "Name…")),
+    here && o.busy ? el("p", { class: "muted" }, "The library is busy: sync when it is done.") : null,
+    naming, sync);
+}
+
 async function dapPage() {
   const [o, dap] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/dap")]);
-  const m = dap.mounted;
-  const unmount = el("button", { class: "btn go", type: "button",
-                                 onclick: () => dapAction(unmount, "/api/music/dap/unmount", {},
-                                                          "Unmounted: it can be unplugged") },
-                     "Unmount");
-  const sel = m ? await api("GET", `/api/music/dap/items?uuid=${encodeURIComponent(m.uuid)}`) : null;
-  const playlistsOn = sel ? sel.items.filter((it) => it.kind === "playlist").length : 0;
+  const choices = dapChoices(dap);
+  if (!choices.some((c) => c.uuid === dapShown)) {
+    dapShown = (dap.mounted && dap.mounted.uuid) || (choices.find((c) => c.drive) || choices[0] || {}).uuid || null;
+  }
+  const c = choices.find((x) => x.uuid === dapShown) || null;
+  const sel = c && c.name ? await api("GET", `/api/music/dap/items?uuid=${encodeURIComponent(c.uuid)}`) : null;
   const sync = passwordForm("/api/music/dap/sync", {},
-    "Copies what goes on the DAP into its Music folder: what is missing or changed is copied, " +
-    "and what is in Music but not chosen here is deleted from it. Nothing outside Music " +
-    "changes, and the library is only read. Scans, writes and moves wait until it is done.",
-    "Sync", "Sync started");
-  const state = el("section", { class: "card stack" },
-    el("h2", {}, "DAP"),
-    m ? [el("p", {}, `${driveName(m)} is mounted at ${dap.mount}.`),
-         el("p", { class: "muted" }, driveFacts(m)),
-         m.free != null ? el("p", {}, `${showSize(m.free)} free of ${showSize(m.total)}.`) : null,
-         el("p", { class: "muted" }, "Unmount it before you unplug it: what is still to be " +
-                                     "written goes to it first.")]
-      : dap.other ? el("p", { class: "warn" }, `Something nylm does not know is mounted at ` +
-                                               `${dap.mount}: unmount it to mount a DAP.`)
-      : el("p", {}, "No DAP is mounted."),
-    dap.syncing ? el("p", { class: "warn" }, "A sync is running: unmount it when it is done.") : null,
-    el("div", { class: "actions" },
-      (m || dap.other) && !dap.syncing ? unmount : null,
-      el("button", { class: "btn", type: "button", onclick: () => refresh() }, "Look again")));
+    "Copies the selection into the DAP's Music folder: what is missing or changed is copied, " +
+    "and what is in Music but not chosen is deleted from it. Nothing outside Music changes, " +
+    "and the library is only read.", "Sync", "Sync started");
+
+  const picker = el("div", { class: "dupe-chips", role: "group", "aria-label": "DAPs" },
+    choices.map((x) => {
+      const chip = el("button", { type: "button", class: "dupe-chip", "aria-pressed": String(x === c) },
+        x.name || driveName(x.drive), x.drive ? el("span", { class: "count" }, " · here") : null,
+        x.auto ? el("span", { class: "count" }, " · auto") : null);
+      chip.addEventListener("click", () => {
+        dapShown = x.uuid;
+        refresh();
+      });
+      return chip;
+    }));
 
   const syncList = el("ul", { class: "log" }, dap.syncs.map((sy) => syncItem(sy, dap.drives)));
   const syncs = el("section", { class: "section" },
@@ -792,32 +831,25 @@ async function dapPage() {
     dap.syncs.length ? syncList : el("p", { class: "empty" }, "No syncs yet."));
   if (dap.syncing) watchSync(syncs, syncList, dap.drives);
 
-  const selection = m ? el("section", { class: "section" },
-    el("header", {}, el("h2", {}, `On ${driveName(m)} `, el("span", { class: "count" }, sel.items.length))),
-    el("p", {}, `${plural(sel.tracks, "track", "tracks")}, ${showSize(sel.size)}` +
-                (playlistsOn ? `, and the songs of ${plural(playlistsOn, "playlist", "playlists")}` : "") +
-                (m.free != null ? `; the DAP has ${showSize(m.free)} free.` : ".")),
-    sel.items.length ? el("ul", { class: "list cols" }, sel.items.map(selectedItem))
-                     : el("p", { class: "empty" }, "Nothing yet: add recipes, albums, songs or playlists below. " +
-                                                   "A sync with nothing chosen empties the Music folder."),
-    el("div", { class: "actions" },
-      el("button", { class: "btn go", type: "button", disabled: dap.syncing || Boolean(o.busy),
-                     onclick: () => sync.open() }, "Sync…")),
-    o.busy ? el("p", { class: "muted" }, "The library is busy: sync when it is done.") : null,
-    sync) : null;
-
-  return shell("dap", o, state, selection,
-    m ? recipeSection(m.uuid, sel.items, o.navidrome) : null,
-    m ? await addSection(m.uuid, sel.items, o.navidrome) : null,
-    syncs,
+  const capacity = c && dap.mounted && dap.mounted.uuid === c.uuid ? dap.mounted.total : c && c.capacity;
+  return shell("dap", o,
     el("section", { class: "section" },
-      el("header", {}, el("h2", {}, "USB drives ", el("span", { class: "count" }, dap.drives.length))),
-      el("p", { class: "muted" }, "Plug the DAP into the server as a USB drive (mass storage). " +
-                                  "nylm lists the USB drives with a FAT or exFAT file system, and " +
-                                  `mounts one at a time at ${dap.mount}, without programs.`),
-      dap.drives.length ? el("ul", { class: "list cols" }, dap.drives.map((d) => driveItem(d, dap)))
-                        : el("p", { class: "empty" }, "No USB drive with a FAT or exFAT file " +
-                                                     "system is plugged in.")));
+      el("header", {}, el("h2", {}, "DAPs")),
+      choices.length ? picker
+        : el("p", { class: "empty" }, "Plug the DAP into the server as a USB drive (mass storage) " +
+                                     "with a FAT or exFAT file system: nylm lists it here.")),
+    dap.other ? el("p", { class: "warn" }, `Something nylm does not know is mounted at ${dap.mount}: ` +
+                                           "unmount it to mount a DAP.") : null,
+    dap.syncing ? el("p", { class: "warn" }, "A sync is running: unmount the DAP when it is done.") : null,
+    c ? dapHead(c, dap, o, sync) : null,
+    sel ? el("section", { class: "section" },
+      el("header", {}, el("h2", {}, "On it ", el("span", { class: "count" }, sel.items.length))),
+      capacityBar(sel, capacity),
+      sel.items.length ? el("ul", { class: "rules" }, sel.items.map(ruleItem))
+        : el("p", { class: "empty" }, "Nothing yet: add below. A sync with nothing chosen empties " +
+                                     "its Music folder.")) : null,
+    sel ? addPanel(c.uuid, sel.items, o.navidrome) : null,
+    syncs);
 }
 
 /* ---- routing ------------------------------------------------------------- */

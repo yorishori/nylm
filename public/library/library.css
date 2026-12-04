@@ -69,22 +69,6 @@
   .name-row { grid-template-columns: 1fr; }
 }
 
-/* Duplicates: a chip per list, with its count; an empty one dimmed. */
-.dupe-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.dupe-chip {
-  padding: 0.25rem 0.75rem;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: 0.9rem;
-  box-shadow: inset 0 0 0 1px var(--edge);
-  cursor: pointer;
-}
-.dupe-chip.none { color: var(--muted); }
-.dupe-chip[aria-pressed="true"] { background: var(--text); color: var(--surface); box-shadow: none; }
-.dupe-chip .count { opacity: 0.7; }
 .fix-result { border-top: 1px solid var(--line); padding-top: 0.75rem; }
 
 /* ---- inbox ------------------------------------------------------------------ */
@@ -271,43 +255,6 @@
 
 .filters { margin-bottom: 0.5rem; }
 
-/* ---- the switch ---------------------------------------------------------- */
-
-/* A raised track with a knob; on: the knob right, lavender. */
-.switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  padding: 0.2rem 0;
-  cursor: pointer;
-}
-.switch .track {
-  position: relative;
-  flex: none;
-  width: 2.4rem;
-  height: 1.3rem;
-  border-radius: 999px;
-  background: var(--soft-bg);
-  box-shadow: inset 0 0 0 1px var(--edge);
-}
-.switch .knob {
-  position: absolute;
-  top: 0.15rem;
-  left: 0.15rem;
-  width: 1rem;
-  height: 1rem;
-  border-radius: 999px;
-  background: var(--muted);
-  transition: left 0.15s, background 0.15s;
-}
-.switch[aria-checked="true"] .knob { left: 1.25rem; background: var(--lavender); }
-.switch[aria-checked="mixed"] .knob { left: 0.7rem; background: var(--peach); }
-.switch:disabled { cursor: default; opacity: 0.6; }
-.switch:focus-visible { outline: 2px solid var(--lavender); outline-offset: 3px; border-radius: 8px; }
 
 /* ---- tables -------------------------------------------------------------- */
 

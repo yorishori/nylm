@@ -126,6 +126,26 @@ function form(attrs, action, ...children) {
   return node;
 }
 
+/* A switch (on / off). onToggle(on) resolves true when done. */
+function switchButton({ label, on, mixed, disabled, showLabel, onToggle }) {
+  const button = el("button", {
+    type: "button", class: "switch", role: "switch", disabled,
+    "aria-checked": mixed ? "mixed" : String(Boolean(on)),
+    "aria-label": showLabel ? null : label,
+  }, el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
+     showLabel ? el("span", {}, label) : null);
+  button.addEventListener("click", async () => {
+    const next = button.getAttribute("aria-checked") !== "true";
+    button.disabled = true;
+    try {
+      if (await onToggle(next)) button.setAttribute("aria-checked", String(next));
+    } finally {
+      button.disabled = Boolean(disabled);
+    }
+  });
+  return button;
+}
+
 /* A spinner and text, for a part of a page that is still loading. */
 function loadingNote(text = "Loading…") {
   return el("p", { class: "loading", role: "status" },

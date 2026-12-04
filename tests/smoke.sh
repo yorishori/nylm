@@ -2426,7 +2426,7 @@ start "http://127.0.0.1:$PORT/"
 # refusals are checked.
 DM=/api/music/dap/mount
 expect 200 "dap"               -b "$JAR" "$B/api/music/dap"
-expect_body '{"drives":[],"mount":"/mnt/nylm-dap","other":false,"mounted":null,"syncing":false,"syncs":[]}' "no DAP"
+expect_body '{"drives":[],"mount":"/mnt/nylm-dap","other":false,"mounted":null,"daps":[],"syncing":false,"syncs":[]}' "no DAP"
 expect 415 "mount needs json"  -b "$JAR" -d '{"uuid":"0A1B-C2D3"}' "$B$DM"
 post "mount no uuid"           400 $DM '{}'
 expect_body "'uuid' must be a FAT or exFAT file system's UUID, like ABCD-1234" "uuid message"
@@ -2454,7 +2454,10 @@ post "name newline"            400 $DN '{"uuid":"0A1B-C2D3","name":"a\nb"}'
 post "name 64 bytes"           200 $DN "{\"uuid\":\"0A1B-C2D3\",\"name\":\"$(printf '%064d' 0)\"}"
 post "name"                    200 $DN '{"uuid":"0A1B-C2D3","name":"FiiO M11 Plus"}'
 post "name again"              200 $DN '{"uuid":"0A1B-C2D3","name":"Car player"}'
-query "0A1B-C2D3|Car player" "the latest name is kept" "SELECT uuid, name FROM daps"
+query "0A1B-C2D3|Car player|" "the latest name is kept; not plugged in: no capacity" \
+    "SELECT uuid, name, capacity FROM daps"
+expect 200 "dap, a DAP nylm knows" -b "$JAR" "$B/api/music/dap"
+expect_body '"daps":[{"uuid":"0A1B-C2D3","name":"Car player","capacity":null,"last_sync":null,"last_state":null,"auto":false}],' "known, though not plugged in"
 # Synced when plugged in: a named DAP only; nylm dap-plug does the rest.
 DAU=/api/music/dap/auto
 post "auto no uuid"            400 $DAU '{"auto":true}'
@@ -2499,7 +2502,7 @@ DALBUM=$(sqlite3 "$MDB" "SELECT count(*) || '|' || sum(size) FROM tracks
                          WHERE album IS (SELECT album FROM tracks WHERE id = $DT)
                          AND albumartist IS (SELECT albumartist FROM tracks WHERE id = $DT)")
 expect 200 "items, none"       -b "$JAR" "$B$DI?uuid=$DU"
-expect_body '{"items":[],"tracks":0,"size":0}' "nothing on the DAP yet"
+expect_body '{"items":[],"tracks":0,"size":0,"estimate":false}' "nothing on the DAP yet"
 expect 400 "items no uuid"     -b "$JAR" "$B$DI"
 expect_body "query parameter 'uuid' must be a FAT or exFAT file system's UUID" "uuid message"
 expect 400 "items bad uuid"    -b "$JAR" "$B$DI?uuid=0a1b-c2d3"
@@ -2528,8 +2531,8 @@ query "album|track" "what goes on the DAP" \
 expect 200 "items"             -b "$JAR" "$B$DI?uuid=$DU"
 expect_body "\"kind\":\"album\"," "the album is listed"
 expect_body "\"kind\":\"track\"," "the track is listed"
-expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"count\":null}" "the album's tracks and size"
-expect_body "\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|}}" "a track in a selected album counts once"
+expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"count\":null,\"estimate\":false}" "the album's tracks and size"
+expect_body "\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"estimate\":false}" "a track in a selected album counts once"
 DR=/api/music/dap/items/remove
 DID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'track'")
 post "remove no id"            400 $DR '{}'
@@ -2539,7 +2542,7 @@ post "remove"                  200 $DR "{\"id\":$DID}"
 query "1" "removed" "SELECT count(*) FROM dap_items WHERE uuid = '$DU'"
 # Recipes, worked out at each sync: one of each kind a DAP.
 post "recipe other"            400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"all\"}"
-expect_body "'recipe' must be \\\"starred\\\", \\\"random\\\" or \\\"newest\\\"" "recipe message"
+expect_body "'recipe' must be \\\"starred\\\", \\\"random\\\", \\\"newest\\\" or \\\"random-starred\\\"" "recipe message"
 post "recipe number"           400 $DA "{\"uuid\":\"$DU\",\"recipe\":1}"
 post "recipe and a track"      400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":3,\"track\":$DT}"
 post "random no count"         400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\"}"
@@ -2549,13 +2552,22 @@ post "random count 201"        400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",
 post "random count text"       400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":\"5\"}"
 post "starred with a count"    400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\",\"count\":5}"
 post "starred, no navidrome"   503 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\"}"
+post "random starred no count" 400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random-starred\"}"
+expect_body "'count' must be a whole number of songs from 1 to 2000" "songs count message"
+post "random starred 2001"     400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random-starred\",\"count\":2001}"
+post "random starred, no navidrome" 503 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random-starred\",\"count\":2000}"
 post "random 200"              200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":200}"
 expect_body '{"added":true}' "a recipe added"
 post "random again"            200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":7}"
 expect_body '{"added":false}' "a recipe once: its count changes"
 post "newest"                  200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"newest\",\"count\":1}"
 expect 200 "items with recipes" -b "$JAR" "$B$DI?uuid=$DU"
-expect_body '"kind":"random","album":null,"albumartist":null,"title":null,"artist":null,"playlist":null,"name":null,"track":null,"tracks":0,"size":0,"count":7}' "a recipe listed with its count"
+RANDOM7=$(sqlite3 "$MDB" "WITH a AS (SELECT count(*) AS n, sum(size) AS bytes FROM tracks
+                          GROUP BY album, albumartist)
+                          SELECT CAST(min(7, count(*)) * avg(n) AS INTEGER) || ',\"size\":' ||
+                          CAST(min(7, count(*)) * avg(bytes) AS INTEGER) FROM a")
+expect_body "\"kind\":\"random\",\"album\":null,\"albumartist\":null,\"title\":null,\"artist\":null,\"playlist\":null,\"name\":null,\"track\":null,\"tracks\":$RANDOM7,\"count\":7,\"estimate\":true}" "a recipe listed with its count, and what it comes to, about"
+expect_body '"estimate":true}' "the total is an estimate"
 expect_body '"kind":"newest",' "the other recipe"
 DRID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'newest'")
 post "remove a recipe"         200 $DR "{\"id\":$DRID}"
