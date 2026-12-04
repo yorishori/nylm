@@ -118,3 +118,7 @@
 .auto-facts > div { display: grid; gap: 0.1rem; align-content: start; }
 .auto-facts dt { color: var(--muted); font-size: 0.8rem; }
 .auto-facts dd { margin: 0; }
+
+/* A list with a search and pages (pagedList()). */
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.paged input[type="search"] { max-width: 28rem; }

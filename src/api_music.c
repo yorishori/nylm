@@ -3072,6 +3072,83 @@ void music_qobuz_start(struct request *req, struct response *res)
     start_action(req, res, lock, rc, "qobuz", "nylm-qobuz.service", detail);
 }
 
+/* ---- tracks ------------------------------------------------------------- */
+
+#define TRACKS_PAGE  25     /* tracks a page of GET /api/music/tracks */
+#define TRACKS_MAX_Q 200    /* bytes of what is searched for */
+#define TRACKS_MAX_OFFSET 1000000
+
+/*
+ * GET /api/music/tracks?q=TEXT&offset=N: the tracks whose title, artist,
+ * album or album artist hold q (case aside for A-Z; every track without
+ * q), by album artist, album and path, TRACKS_PAGE from offset (0 if
+ * absent): {tracks: [{id, title, artist, album, albumartist}], total}.
+ * As the files have them (the DAP copies files).
+ */
+void music_tracks(struct request *req, struct response *res)
+{
+    const char *q = "", *o = NULL;
+    int has_q = http_query(req, "q", &q);
+    int has_o = http_query(req, "offset", &o);
+    if (has_q < 0 || (has_q == 0 && (strlen(q) > TRACKS_MAX_Q || !text_valid(q, 0)))) {
+        json_error(res, 400, "query parameter 'q' must be at most 200 bytes of text");
+        return;
+    }
+    if (has_q != 0)
+        q = "";
+    long offset = 0;
+    if (has_o < 0 || (has_o == 0 && (o[0] < '0' || o[0] > '9'))) {
+        json_error(res, 400, "query parameter 'offset' must be a whole number from 0 to 1000000");
+        return;
+    }
+    if (has_o == 0) {
+        char *end;
+        errno = 0;
+        offset = strtol(o, &end, 10);
+        if (errno != 0 || *end != '\0' || offset > TRACKS_MAX_OFFSET) {
+            json_error(res, 400, "query parameter 'offset' must be a whole number from 0 to 1000000");
+            return;
+        }
+    }
+#define TRACKS_WHERE                                                                           \
+    " WHERE ?1 = '' OR instr(lower(coalesce(t.title, '') || ' ' || coalesce(t.artist, '') ||" \
+    " ' ' || coalesce(t.album, '') || ' ' || coalesce(t.albumartist, '')), lower(?1)) > 0"
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT t.id, t.title, t.artist, t.album, t.albumartist FROM tracks t" TRACKS_WHERE
+        " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.path"
+        " LIMIT ?2 OFFSET ?3");
+    sqlite3_stmt *count = st != NULL ? db_prepare(music_db,
+        "SELECT count(*) FROM tracks t" TRACKS_WHERE) : NULL;
+#undef TRACKS_WHERE
+    cJSON *out = cJSON_CreateObject();
+    cJSON *list = out != NULL ? cJSON_AddArrayToObject(out, "tracks") : NULL;
+    int rc = list != NULL && count != NULL &&
+                     sqlite3_bind_text(st, 1, q, -1, SQLITE_STATIC) == SQLITE_OK &&
+                     sqlite3_bind_int(st, 2, TRACKS_PAGE) == SQLITE_OK &&
+                     sqlite3_bind_int64(st, 3, offset) == SQLITE_OK &&
+                     sqlite3_bind_text(count, 1, q, -1, SQLITE_STATIC) == SQLITE_OK
+                 ? SQLITE_ROW
+                 : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        cJSON *row = json_row(st, 5);
+        if (row == NULL || !cJSON_AddItemToArray(list, row))
+            rc = SQLITE_NOMEM;
+    }
+    if (rc == SQLITE_DONE &&
+        (sqlite3_step(count) != SQLITE_ROW ||
+         cJSON_AddNumberToObject(out, "total", (double)sqlite3_column_int64(count, 0)) == NULL))
+        rc = SQLITE_ERROR;
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "tracks");
+    sqlite3_finalize(st);
+    sqlite3_finalize(count);
+    if (rc != SQLITE_DONE) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
 /* ---- automation --------------------------------------------------------- */
 
 /* What runs by itself: its id, its timer and service, and its failures as

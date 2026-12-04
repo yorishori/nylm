@@ -65,6 +65,7 @@ void music_proposals(struct request *req, struct response *res);
 void music_proposal_decide(struct request *req, struct response *res);
 void music_audit(struct request *req, struct response *res);
 void music_automation(struct request *req, struct response *res);
+void music_tracks(struct request *req, struct response *res);
 void music_history(struct request *req, struct response *res);
 void music_undo(struct request *req, struct response *res);
 void music_upload_start(struct request *req, struct response *res);

@@ -629,8 +629,10 @@ password; each is in the audit table (client `udev`, `dap-autosync`).
 Any drive with that UUID gets the selection. The Sync button stays.
 
 What goes on a DAP (`dap_items`, by its UUID) is a list of rules, added
-from one panel: albums (by album and album artist, found by a search),
-songs (Navidrome's starred ones, one at a time), Navidrome playlists
+from one panel, each list searched and in pages of 25: albums (by album
+and album artist), tracks (all of them: `GET /api/music/tracks?q=&offset=`,
+searched by title, artist, album and album artist, by the server), songs
+(Navidrome's starred ones, one at a time), Navidrome playlists
 (they follow their changes at each sync), and recipes, worked out again
 at each sync (`{recipe, count}`, one of each a DAP): `starred` (Navidrome's
 starred albums and songs then), `random-starred` (count of those songs,
@@ -640,7 +642,8 @@ and `newest` (the count albums nylm saw last), 1 to 200 albums (`GET
 The list says what each comes to now and the whole against the DAP's
 capacity: albums and songs exactly, recipes about (newest exactly, random
 as an average album, the starred ones from the last Navidrome sync), a
-playlist's songs when it syncs. Sync (`POST /api/music/dap/sync`, the password
+playlist's songs when it syncs. The DAP's Syncs page lists the latest
+10 syncs: what each copied, kept and deleted, and each file that failed. Sync (`POST /api/music/dap/sync`, the password
 again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):
@@ -677,7 +680,9 @@ sync, each with its timer's next run and whether it is on
 the Jobs panel reads it), and its failures of the last 7 days with the
 latest one's note (failed or incomplete scans and unreadable files,
 failed MusicBrainz searches and lookups, failed Navidrome syncs); Run now
-starts it with the password, through the same route as before. Then the
+starts it with the password, through the same route as before. What a
+MusicBrainz task looked up (the latest 100) is a page of its own, searched
+and in pages. Then the
 DAPs set to sync when plugged in: when each last was, and how it went
 (the audit table's `dap-autosync`).
 
