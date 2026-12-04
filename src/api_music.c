@@ -1422,6 +1422,21 @@ void music_queue(struct request *req, struct response *res)
     "SELECT " c " AS value, count(*) AS tracks FROM p WHERE " c " IS NOT NULL GROUP BY " c
 #define LIST_NAME(f) \
     "SELECT value, count(DISTINCT track_id) AS tracks FROM pv WHERE field = '" f "' GROUP BY value"
+/* One person spelled more than one way across the artist, album artist and
+ * composer fields (a group in one field only is in that field's list):
+ * key, field, value, tracks. */
+#define PEOPLE_DUPES                                                                         \
+    PLANNED_CTE ", v AS (" ONE_FIELD("artist") " UNION ALL " ONE_FIELD("albumartist")        \
+    "  UNION ALL SELECT 'composer' AS field, value, count(DISTINCT track_id) AS tracks"      \
+    "  FROM pv WHERE field = 'composer' GROUP BY value),"                                     \
+    " keyed AS (SELECT dupe_key(value) AS k, field, value, tracks FROM v),"                  \
+    " g AS (SELECT k FROM keyed WHERE k IS NOT NULL GROUP BY k"                               \
+    "  HAVING count(DISTINCT value) > 1 AND count(DISTINCT field) > 1)"                       \
+    " SELECT keyed.k AS key, keyed.field, keyed.value, keyed.tracks FROM keyed JOIN g USING (k)" \
+    " ORDER BY keyed.k, keyed.value, keyed.field LIMIT ?1"
+#define ONE_FIELD(c) \
+    "SELECT '" c "' AS field, " c " AS value, count(*) AS tracks FROM p WHERE " c " IS NOT NULL" \
+    " GROUP BY " c
 
 /*
  * Adds name: {"rows": [...], "more": bool} to obj, the first max rows of
@@ -1460,13 +1475,14 @@ static int add_list(cJSON *obj, const char *name, const char *sql, int ncols, in
 /*
  * GET /api/music/duplicates: possible duplicates, by the planned tags.
  * Two names are the same when their keys are (src/dupes.h).
- * -> 200 {"tracks": {"trackid", "isrc", "title"},
- *         "albums": {"albumid", "barcode", "name", "title"},
- *         "names": {"artist", "albumartist", "composer", "genre"}}
+ * -> 200 {"tracks": {"trackid", "title"},
+ *         "albums": {"albumid", "name"},
+ *         "names": {"artist", "albumartist", "composer", "genre", "people"}}
  * each {"rows": [...], "more": bool}, the rows of a group together (key).
- * tracks: the same MusicBrainz track id, ISRC, artist and title; albums:
- * the same MusicBrainz album id, barcode, album and album artist, album
- * with album artists that differ.
+ * tracks: the same MusicBrainz track id, artist and title; albums: the
+ * same MusicBrainz album id, album and album artist (in several folders);
+ * people: one name spelled several ways across artist, album artist and
+ * composer (rows: key, field, value, tracks).
  */
 void music_duplicates(struct request *req, struct response *res)
 {
@@ -1476,18 +1492,16 @@ void music_duplicates(struct request *req, struct response *res)
         int ncols;
     } lists[] = {
         { "tracks", "trackid", TRACK_DUPES("dupe_key(musicbrainz_trackid)"), 7 },
-        { "tracks", "isrc", TRACK_DUPES("dupe_key(isrc)"), 7 },
         { "tracks", "title", TRACK_DUPES("dupe_key(artist) || ' ' || dupe_key(title)"), 7 },
         { "albums", "albumid", ALBUM_DUPES("dupe_key(musicbrainz_albumid)", "count(*) > 1"), 6 },
-        { "albums", "barcode", ALBUM_DUPES("dupe_key(barcode)", "count(*) > 1"), 6 },
         { "albums", "name",
           ALBUM_DUPES("dupe_key(album) || ' ' || coalesce(dupe_key(albumartist), '')",
                       "count(*) > 1"), 6 },
-        { "albums", "title", ALBUM_DUPES("dupe_key(album)", "count(DISTINCT ak) > 1"), 6 },
         { "names", "artist", NAME_DUPES(ONE_NAME("artist")), 3 },
         { "names", "albumartist", NAME_DUPES(ONE_NAME("albumartist")), 3 },
         { "names", "composer", NAME_DUPES(LIST_NAME("composer")), 3 },
         { "names", "genre", NAME_DUPES(LIST_NAME("genre")), 3 },
+        { "names", "people", PEOPLE_DUPES, 4 },
     };
     int rc = dupes_register(music_db);
     if (rc != SQLITE_OK) {

@@ -2206,16 +2206,14 @@ async function namesPage() {
  * (a track, an album, or a name of that field). */
 const DUPLICATE_LISTS = [
   ["tracks", "trackid", "Tracks: same MusicBrainz track ID", "track"],
-  ["tracks", "isrc", "Tracks: same ISRC", "track"],
   ["tracks", "title", "Tracks: same artist and title", "track"],
   ["albums", "albumid", "Albums: same MusicBrainz album ID", "album"],
-  ["albums", "barcode", "Albums: same barcode", "album"],
   ["albums", "name", "Albums: same album and album artist", "album"],
-  ["albums", "title", "Albums: same album, other album artist", "album"],
   ["names", "artist", "Artists", "artist"],
   ["names", "albumartist", "Album artists", "albumartist"],
   ["names", "composer", "Composers", "composer"],
   ["names", "genre", "Genres", "genre"],
+  ["names", "people", "People across fields", "people"],
 ];
 
 /* The list shown; kept while the page is drawn again. */
@@ -2342,6 +2340,42 @@ function nameGroup(field, group, busy) {
     }));
 }
 
+const FIELD_AS = { artist: "as artist", albumartist: "as album artist", composer: "as composer" };
+
+/* One person spelled several ways across artist, album artist and composer:
+ * each spelling with its field and tracks, and Use this one, which merges
+ * the other spellings into it in every field that has them. */
+function peopleGroup(group, busy) {
+  const use = async (chosen, button) => {
+    const others = [...new Set(group.filter((r) => r.value !== chosen).map((r) => r.value))];
+    if (!await sure(`Change ${others.map((v) => `"${v}"`).join(", ")} to "${chosen}" as artist, ` +
+                    "album artist and composer? The changes are queued; nothing is written " +
+                    "until you write them.", "Merge")) return;
+    await working(button, async () => {
+    const texts = [];
+    for (const field of [...new Set(group.map((r) => r.field))]) {
+      const from = group.filter((r) => r.field === field && r.value !== chosen).map((r) => r.value);
+      if (from.length) texts.push(mergeText(await api("POST", "/api/music/merge", { field, from, to: chosen })));
+    }
+    valueCache.clear();
+    setStatus(texts.join(". "));
+    refresh();
+    }).catch(handleError);
+  };
+  return el("li", { class: "card stack" },
+    group.map((r) => {
+      const bad = problem(r.field, r.field === "composer" ? [r.value] : r.value);
+      const button = el("button", { class: "btn go", type: "button", disabled: busy || Boolean(bad),
+                                    onclick: () => use(r.value, button) }, "Use this one");
+      return el("div", { class: "dupe" },
+        el("div", { class: "dupe-text" },
+          el("strong", { class: "path" }, r.value),
+          el("p", { class: bad ? "differs-text small" : "muted" },
+             bad ? `Breaks the rules: ${bad}` : `${FIELD_AS[r.field]} · ${plural(r.tracks, "track", "tracks")}`)),
+        el("div", { class: "actions" }, button));
+    }));
+}
+
 async function duplicatesPage() {
   const [o, d] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/duplicates")]);
   musicRoot = o.root || "";
@@ -2358,6 +2392,7 @@ async function duplicatesPage() {
     const l = lists.find((x) => x.key === duplicateList);
     const card = (g) => (l.kind === "track" ? trackGroup(g)
                          : l.kind === "album" ? albumGroup(g)
+                         : l.kind === "people" ? peopleGroup(g, Boolean(o.busy))
                          : nameGroup(l.kind, g, Boolean(o.busy)));
     body.replaceChildren(...[
       l.more ? el("p", { class: "warn" },

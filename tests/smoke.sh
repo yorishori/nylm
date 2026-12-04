@@ -936,7 +936,7 @@ expect_body '{"genres":[{"genre":"Pop","albums":1},{"genre":"Rock","albums":1}],
 # Possible duplicates, by the planned tags; merging names queues changes.
 expect 200 "duplicates"        -b "$JAR" "$B/api/music/duplicates"
 expect_body "\"name\":{\"rows\":[{\"key\":\"somealbum someartist\",\"id\":$T2,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\",\"folder\":\"$M/Artist/Album\",\"tracks\":2},{\"key\":\"somealbum someartist\",\"id\":$T3,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\",\"folder\":\"$M/Artist/Multi\",\"tracks\":1}],\"more\":false}" "one album in two folders"
-expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[],"more":false}}' "no name duplicates yet"
+expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[],"more":false},"people":{"rows":[],"more":false}}' "no name duplicates yet"
 DQ="{\"edits\":[{\"track\":$T1,\"field\":\"isrc\",\"value\":\"USAAA0000001\"},{\"track\":$T2,\"field\":\"isrc\",\"value\":\"us-aaa-00-00001\"}"
 DQ="$DQ,{\"track\":$T1,\"field\":\"musicbrainz_trackid\",\"value\":\"ABC-1\"},{\"track\":$T3,\"field\":\"musicbrainz_trackid\",\"value\":\"abc1\"}"
 DQ="$DQ,{\"track\":$T1,\"field\":\"title\",\"value\":\"Song\"},{\"track\":$T2,\"field\":\"title\",\"value\":\"song!\"},{\"track\":$T2,\"field\":\"artist\",\"value\":\"some artist\"}"
@@ -946,12 +946,12 @@ DQ="$DQ,{\"track\":$T3,\"field\":\"albumartist\",\"value\":\"Other Artist\"},{\"
 post "queue duplicates"        200 /api/music/queue "$DQ"
 expect 200 "duplicates planned" -b "$JAR" "$B/api/music/duplicates"
 expect_body "\"trackid\":{\"rows\":[{\"key\":\"abc1\",\"id\":$T1,\"path\":\"$M/Artist/Album/01.mp3\",\"artist\":\"Some Artist\",\"title\":\"Song\",\"album\":\"Some Album\",\"albumartist\":\"Some Artist\"},{\"key\":\"abc1\",\"id\":$T3," "same MusicBrainz track id"
-expect_body "\"isrc\":{\"rows\":[{\"key\":\"usaaa0000001\",\"id\":$T1," "same ISRC"
-expect_body "\"key\":\"usaaa0000001\",\"id\":$T2,\"path\":\"$M/Artist/Album/02.FLAC\",\"artist\":\"some artist\",\"title\":\"song!\"" "ISRC with planned tags"
+if grep -q '"isrc":\|"barcode":' "$TMP/body"; then
+    FAILED=$((FAILED + 1)); echo "FAIL: ISRC and barcode are not duplicates any more"
+else PASSED=$((PASSED + 1)); fi
 expect_body "\"title\":{\"rows\":[{\"key\":\"someartist song\",\"id\":$T1," "same artist and title"
-expect_body "\"barcode\":{\"rows\":[{\"key\":\"0123\",\"id\":$T3,\"album\":\"Some Album\",\"albumartist\":\"Other Artist\",\"folder\":\"$M/Artist/Multi\",\"tracks\":1},{\"key\":\"0123\",\"id\":$T1,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\"" "same barcode"
 expect_body '"name":{"rows":[],"more":false}' "album artists differ: not the same album"
-expect_body "\"title\":{\"rows\":[{\"key\":\"somealbum\",\"id\":$T3,\"album\":\"Some Album\",\"albumartist\":\"Other Artist\",\"folder\":\"$M/Artist/Multi\",\"tracks\":1},{\"key\":\"somealbum\",\"id\":$T2,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\",\"folder\":\"$M/Artist/Album\",\"tracks\":2}],\"more\":false}" "same album, other album artist"
+expect_body '"people":{"rows":[{"key":"someartist","field":"albumartist","value":"Some Artist","tracks":2},{"key":"someartist","field":"artist","value":"Some Artist","tracks":1},{"key":"someartist","field":"artist","value":"some artist","tracks":1}],"more":false}' "one person spelled two ways across fields"
 expect_body '"artist":{"rows":[{"key":"someartist","value":"Some Artist","tracks":1},{"key":"someartist","value":"some artist","tracks":1}],"more":false}' "artist spellings"
 expect_body '"composer":{"rows":[{"key":"handel","value":"Handel","tracks":1},{"key":"handel","value":"Händel","tracks":1}],"more":false}' "composer spellings"
 expect_body '"genre":{"rows":[{"key":"hiphop","value":"hip-hop","tracks":1},{"key":"hiphop","value":"hiphop","tracks":1},{"key":"rock","value":"Rock","tracks":1},{"key":"rock","value":"rock","tracks":1}],"more":false}' "genre spellings, a group each"
@@ -973,7 +973,7 @@ query "[\"hip-hop\",\"rock\"]|[\"Händel\"]" "merged lists queued" \
     "SELECT group_concat(value, '|') FROM (SELECT value FROM changes WHERE state = 'pending'
      AND track_id = $T1 AND field IN ('genre', 'composer') ORDER BY field DESC)"
 expect 200 "duplicates merged" -b "$JAR" "$B/api/music/duplicates"
-expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[{"key":"rock","value":"Rock","tracks":1},{"key":"rock","value":"rock","tracks":1}],"more":false}}' "merged names are gone, the skipped one stays"
+expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[{"key":"rock","value":"Rock","tracks":1},{"key":"rock","value":"rock","tracks":1}],"more":false},"people":{"rows":[],"more":false}}' "merged names are gone, the skipped one stays"
 
 expect 415 "merge needs json"  -b "$JAR" -d '{"field":"artist"}' "$B$MG"
 post "merge no field"          400 $MG '{"from":["a"],"to":"A"}'

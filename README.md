@@ -347,10 +347,12 @@ rules) and, for a genre or composer, Remove (`POST /api/music/remove
 with that name; a track whose list would still break the rules (another
 invalid genre, or no composer left) is left alone and counted. Duplicates (`GET /api/music/duplicates`, by the planned
 tags; at most 500 rows a list): tracks with the same MusicBrainz track
-id, ISRC, or artist and title; albums (the tracks of one album and album
-artist in one folder) with the same MusicBrainz album id, barcode, album
-and album artist, or album with other album artists; and the spellings of
-an artist, album artist, composer or genre. Names are the same when their
+id, or artist and title; albums (the tracks of one album and album artist
+in one folder) with the same MusicBrainz album id, or album and album
+artist (one album in several folders); the spellings of an artist, album
+artist, composer or genre; and People: one name spelled several ways
+across artist, album artist and composer, whose Use this one merges the
+others into it in each field that has them. Names are the same when their
 keys are (`src/dupes.c`): lower case, without accents on Latin letters,
 punctuation, symbols and spaces, `&` read as "and", a leading "The "
 dropped. A track or album has Copy path (or folder) and Open album; nylm
