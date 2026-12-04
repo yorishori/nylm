@@ -81,3 +81,40 @@
 /* A form that stays folded until needed (connect again, change the login). */
 .fold-section { margin-top: 1.5rem; }
 .fold-section > summary { cursor: pointer; font-weight: 650; margin-bottom: 0.75rem; }
+
+/* A DAP's selection: one rule a row, a chip for its kind, buttons at the end. */
+.rules { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.rule {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.rule > :only-child, .rule-text:first-child { grid-column: 1 / 3; }
+.rule-text { display: grid; gap: 0.1rem; min-width: 0; overflow-wrap: anywhere; }
+.rule .actions { flex-wrap: nowrap; }
+
+/* How full the DAP would be. */
+.capacity { display: grid; gap: 0.35rem; }
+.capacity-bar { height: 0.6rem; border-radius: 999px; background: var(--soft-bg); overflow: hidden; }
+.capacity-bar > span { display: block; height: 100%; background: var(--green); }
+.capacity-bar.near > span { background: var(--amber); }
+.capacity-bar.over > span { background: var(--red); }
+.capacity p { margin: 0; }
+
+/* The switch that has a DAP sync by itself. */
+.auto-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; }
+
+@media (max-width: 40rem) {
+  .rule { grid-template-columns: minmax(0, 1fr) auto; }
+  .rule > .chip { grid-column: 1 / -1; justify-self: start; }
+}
+
+/* Automation: a card per task, its facts in a row. */
+.auto-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.auto-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem 1rem; margin: 0; }
+.auto-facts > div { display: grid; gap: 0.1rem; align-content: start; }
+.auto-facts dt { color: var(--muted); font-size: 0.8rem; }
+.auto-facts dd { margin: 0; }

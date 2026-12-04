@@ -120,7 +120,9 @@ static cJSON *drive_json(const struct dap_drive *d, sqlite3_stmt *name)
  * GET /api/music/dap: the mount point, the USB drives with a FAT or exFAT
  * file system (drives, as drive_json() says), the one mounted at the mount
  * point (mounted: its drive, with free and total bytes; null if none),
- * whether something else is mounted there (other), whether a sync runs
+ * whether something else is mounted there (other), the DAPs nylm knows,
+ * plugged in or not (daps: uuid, name, auto, capacity: bytes or null,
+ * last_sync: when the latest sync ended, last_state), whether a sync runs
  * (syncing) and the latest 10 syncs (syncs: id, uuid, requested, started,
  * finished, state, files, missing, copied, kept, deleted, failed, bytes,
  * total, note).
@@ -155,6 +157,25 @@ void music_dap(struct request *req, struct response *res)
         ok = cJSON_AddNullToObject(obj, "mounted") != NULL;
     }
     sqlite3_finalize(name);
+    cJSON *daps = ok ? cJSON_AddArrayToObject(obj, "daps") : NULL;
+    sqlite3_stmt *known = daps != NULL ? db_prepare(music_db,
+        "SELECT d.uuid, d.name, d.auto, d.capacity,"
+        " (SELECT y.finished FROM dap_syncs y WHERE y.uuid = d.uuid ORDER BY y.id DESC LIMIT 1)"
+        "  AS last_sync,"
+        " (SELECT y.state FROM dap_syncs y WHERE y.uuid = d.uuid ORDER BY y.id DESC LIMIT 1)"
+        "  AS last_state FROM daps d ORDER BY d.name, d.uuid") : NULL;
+    int step = known != NULL ? SQLITE_ROW : SQLITE_ERROR;
+    while (step == SQLITE_ROW && (step = sqlite3_step(known)) == SQLITE_ROW) {
+        cJSON *row = json_row(known, 6);
+        cJSON *a = row != NULL ? cJSON_DetachItemFromObjectCaseSensitive(row, "auto") : NULL;
+        if (a == NULL || !cJSON_AddItemToArray(daps, row) ||
+            cJSON_AddBoolToObject(row, "auto", cJSON_IsNumber(a) && a->valueint == 1) == NULL)
+            step = SQLITE_NOMEM;
+    }
+    if (step != SQLITE_DONE && known != NULL)
+        db_log_error(music_db, "dap: known DAPs");
+    sqlite3_finalize(known);
+    ok = ok && step == SQLITE_DONE;
     int lock = ok ? music_dap_lock(0) : -1;
     music_unlock(lock);
     cJSON *syncs = lock != -1 && cJSON_AddBoolToObject(obj, "syncing", lock == MUSIC_BUSY) != NULL
@@ -261,7 +282,8 @@ void music_dap_unmount(struct request *req, struct response *res)
 }
 
 /* POST /api/music/dap/name {uuid, name}: the name nylm shows for a DAP (1
- * to 64 bytes of text), kept whether it is plugged in or not. */
+ * to 64 bytes of text), kept whether it is plugged in or not; and its
+ * capacity, when it is plugged in. */
 void music_dap_name(struct request *req, struct response *res)
 {
     cJSON *body = json_body(req, res);
@@ -273,11 +295,19 @@ void music_dap_name(struct request *req, struct response *res)
         json_error(res, 400, "'name' must be 1 to 64 bytes of text");
         return;
     }
+    /* Its capacity, if it is plugged in (kept when it is not). */
+    struct state s;
+    if (look(&s, res) != 0)
+        return;
+    const struct dap_drive *d = find(&s, uuid);
     sqlite3_stmt *st = db_prepare(music_db,
-        "INSERT INTO daps (uuid, name) VALUES (?, ?)"
-        " ON CONFLICT (uuid) DO UPDATE SET name = excluded.name");
+        "INSERT INTO daps (uuid, name, capacity) VALUES (?1, ?2, ?3)"
+        " ON CONFLICT (uuid) DO UPDATE SET name = excluded.name,"
+        " capacity = coalesce(excluded.capacity, capacity)");
     int ok = st != NULL && sqlite3_bind_text(st, 1, uuid, -1, SQLITE_STATIC) == SQLITE_OK &&
              sqlite3_bind_text(st, 2, name, -1, SQLITE_STATIC) == SQLITE_OK &&
+             (d != NULL ? sqlite3_bind_int64(st, 3, (sqlite3_int64)d->size) : sqlite3_bind_null(st, 3)) ==
+                 SQLITE_OK &&
              sqlite3_step(st) == SQLITE_DONE;
     if (st != NULL && !ok)
         db_log_error(music_db, "dap: keep a name");
@@ -355,14 +385,65 @@ static int two_numbers(const char *sql, const char *uuid, long long *a, long lon
 }
 
 /*
+ * What a recipe (kind, count) of the DAP comes to now, roughly: tracks and
+ * size (bytes) into *tracks and *size. newest: exact; random: count times
+ * an average album; starred and random-starred: from what the last
+ * Navidrome sync read (navidrome_songs). 0, or -1 (logged).
+ */
+static int recipe_size(const char *kind, long long count, long long *tracks, long long *size)
+{
+    static const struct {
+        const char *kind, *sql;
+    } estimates[] = {
+        { "newest",
+          "SELECT count(*), coalesce(sum(t.size), 0) FROM tracks t JOIN (SELECT album,"
+          " albumartist FROM tracks GROUP BY album, albumartist ORDER BY max(added) DESC,"
+          " album, albumartist LIMIT ?1) a ON t.album IS a.album AND t.albumartist IS a.albumartist" },
+        { "random",
+          "WITH a AS (SELECT count(*) AS n, sum(size) AS bytes FROM tracks"
+          "  GROUP BY album, albumartist)"
+          " SELECT CAST(coalesce(min(?1, count(*)) * avg(n), 0) AS INTEGER),"
+          " CAST(coalesce(min(?1, count(*)) * avg(bytes), 0) AS INTEGER) FROM a" },
+        { "starred",
+          "SELECT count(*), coalesce(sum(t.size), 0) FROM tracks t WHERE EXISTS (SELECT 1"
+          " FROM navidrome_songs s WHERE s.path = t.path AND (s.starred IS NOT NULL OR EXISTS"
+          " (SELECT 1 FROM navidrome_albums a WHERE a.id = s.album_id AND a.starred IS NOT NULL)))" },
+        { "random-starred",
+          "SELECT min(?1, count(*)), CAST(coalesce(min(?1, count(*)) * avg(t.size), 0) AS INTEGER)"
+          " FROM tracks t JOIN navidrome_songs s ON s.path = t.path WHERE s.starred IS NOT NULL" },
+    };
+    for (size_t i = 0; i < sizeof estimates / sizeof estimates[0]; i++) {
+        if (strcmp(kind, estimates[i].kind) != 0)
+            continue;
+        sqlite3_stmt *st = db_prepare(music_db, estimates[i].sql);
+        int ok = st != NULL && (strcmp(kind, "starred") == 0 ||
+                                sqlite3_bind_int64(st, 1, count) == SQLITE_OK) &&
+                 sqlite3_step(st) == SQLITE_ROW;
+        if (ok) {
+            *tracks = sqlite3_column_int64(st, 0);
+            *size = sqlite3_column_int64(st, 1);
+        } else {
+            db_log_error(music_db, "dap: a recipe's size");
+        }
+        sqlite3_finalize(st);
+        return ok ? 0 : -1;
+    }
+    *tracks = *size = 0;
+    return 0;
+}
+
+/*
  * GET /api/music/dap/items?uuid=U: what goes on the DAP U, in the order it
  * was added: id, kind ("album", "track", "playlist", or a recipe:
  * "starred", "random", "newest"; count: a recipe's albums), album, albumartist
  * (an album's, a track's), title and artist (a track's), playlist and name
  * (a playlist's id and name), track (one of the album's tracks, or the
  * track; null if the library no longer has it), tracks and size (the
- * library's now). Then the tracks and size of the albums and tracks
- * together (a playlist's songs are known when it syncs).
+ * library's now; a recipe's as recipe_size() works it out, with estimate
+ * true; a playlist's null: its songs are known when it syncs). Then the
+ * tracks and size of everything together, as near as is known: the albums
+ * and tracks exactly (each track once), plus the recipes' (estimate: a
+ * recipe is in it; a recipe's track also chosen otherwise counts twice).
  */
 void music_dap_items(struct request *req, struct response *res)
 {
@@ -397,26 +478,64 @@ void music_dap_items(struct request *req, struct response *res)
         db_log_error(music_db, "dap: items");
     sqlite3_finalize(st);
     long long tracks = 0, size = 0;
-    if (rc != SQLITE_DONE ||
+    int estimate = 0;
+    cJSON *it;
+    cJSON *done = rc == SQLITE_DONE ? list : NULL;
+    cJSON_ArrayForEach(it, done) {
+        const char *kind = cJSON_GetObjectItemCaseSensitive(it, "kind")->valuestring;
+        const cJSON *count = cJSON_GetObjectItemCaseSensitive(it, "count");
+        int recipe = strcmp(kind, "album") != 0 && strcmp(kind, "track") != 0 &&
+                     strcmp(kind, "playlist") != 0;
+        long long n = (long long)cJSON_GetObjectItemCaseSensitive(it, "tracks")->valuedouble;
+        long long bytes = (long long)cJSON_GetObjectItemCaseSensitive(it, "size")->valuedouble;
+        if (recipe && recipe_size(kind, cJSON_IsNumber(count) ? (long long)count->valuedouble : 0,
+                                  &n, &bytes) != 0) {
+            rc = SQLITE_ERROR;
+            break;
+        }
+        int playlist = strcmp(kind, "playlist") == 0;
+        if (!cJSON_ReplaceItemInObjectCaseSensitive(it, "tracks", playlist ? cJSON_CreateNull()
+                                                       : cJSON_CreateNumber((double)n)) ||
+            !cJSON_ReplaceItemInObjectCaseSensitive(it, "size", playlist ? cJSON_CreateNull()
+                                                       : cJSON_CreateNumber((double)bytes)) ||
+            cJSON_AddBoolToObject(it, "estimate", recipe) == NULL) {
+            rc = SQLITE_NOMEM;
+            break;
+        }
+        if (recipe) {
+            tracks += n;
+            size += bytes;
+            estimate = 1;
+        }
+    }
+    /* The albums and tracks together, each track once. */
+    long long exact_tracks = 0, exact_size = 0;
+    if (rc == SQLITE_DONE &&
         two_numbers("SELECT count(*), coalesce(sum(t.size), 0) FROM tracks t WHERE EXISTS"
                     " (SELECT 1 FROM dap_items i WHERE i.uuid = ?1 AND ((i.kind = 'album'"
                     " AND t.album IS i.album AND t.albumartist IS i.albumartist)"
                     " OR (i.kind = 'track' AND t.id = i.track_id)))",
-                    uuid, &tracks, &size) != 0 ||
-        cJSON_AddNumberToObject(obj, "tracks", (double)tracks) == NULL ||
-        cJSON_AddNumberToObject(obj, "size", (double)size) == NULL) {
+                    uuid, &exact_tracks, &exact_size) != 0)
+        rc = SQLITE_ERROR;
+    tracks += exact_tracks;
+    size += exact_size;
+    if (rc != SQLITE_DONE || cJSON_AddNumberToObject(obj, "tracks", (double)tracks) == NULL ||
+        cJSON_AddNumberToObject(obj, "size", (double)size) == NULL ||
+        cJSON_AddBoolToObject(obj, "estimate", estimate) == NULL) {
         json_error(res, 500, "internal error");
         return;
     }
     json_reply(res, 200, obj);
 }
 
-#define RECIPE_MAX 200 /* albums a random or newest recipe takes, at most */
+#define RECIPE_MAX 200          /* albums a random or newest recipe takes, at most */
+#define RECIPE_MAX_SONGS 2000   /* songs a random-starred recipe takes, at most */
 
 /*
  * The recipe part of POST /api/music/dap/items/add: {uuid, recipe:
- * "starred" | "random" | "newest", count (random and newest: 1 to
- * RECIPE_MAX albums)}. A DAP has one of each: adding it again sets its
+ * "starred" | "random" | "newest" | "random-starred", count (random and
+ * newest: 1 to RECIPE_MAX albums; random-starred: 1 to RECIPE_MAX_SONGS
+ * songs)}. A DAP has one of each: adding it again sets its
  * count. Worked out at each sync. -> 200 {added: false when it was there}
  */
 static void add_recipe(cJSON *body, const char *uuid, struct response *res)
@@ -424,19 +543,23 @@ static void add_recipe(cJSON *body, const char *uuid, struct response *res)
     const char *recipe = NULL;
     if (json_get_string(body, "recipe", 1, 16, &recipe) != NULL ||
         (strcmp(recipe, "starred") != 0 && strcmp(recipe, "random") != 0 &&
-         strcmp(recipe, "newest") != 0)) {
-        json_error(res, 400, "'recipe' must be \"starred\", \"random\" or \"newest\"");
+         strcmp(recipe, "newest") != 0 && strcmp(recipe, "random-starred") != 0)) {
+        json_error(res, 400, "'recipe' must be \"starred\", \"random\", \"newest\" or "
+                             "\"random-starred\"");
         return;
     }
-    int counted = recipe[0] != 's';
+    int counted = strcmp(recipe, "starred") != 0;
+    int songs = strcmp(recipe, "random-starred") == 0;
     long count = 0;
-    if (counted ? json_get_int(body, "count", 1, RECIPE_MAX, &count) != NULL
+    if (counted ? json_get_int(body, "count", 1, songs ? RECIPE_MAX_SONGS : RECIPE_MAX, &count) !=
+                      NULL
                 : cJSON_GetObjectItemCaseSensitive(body, "count") != NULL) {
-        json_error(res, 400, counted ? "'count' must be a whole number of albums from 1 to 200"
-                                     : "the starred recipe takes no 'count'");
+        json_error(res, 400, !counted ? "the starred recipe takes no 'count'"
+                             : songs  ? "'count' must be a whole number of songs from 1 to 2000"
+                                      : "'count' must be a whole number of albums from 1 to 200");
         return;
     }
-    if (!counted && navidrome_url() == NULL) {
+    if ((!counted || songs) && navidrome_url() == NULL) {
         json_error(res, 503, "Navidrome is not set up: set NYLM_NAVIDROME in /etc/nylm.conf");
         return;
     }

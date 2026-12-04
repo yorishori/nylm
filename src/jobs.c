@@ -46,14 +46,13 @@ int jobs_known(const char *unit)
     return 0;
 }
 
-cJSON *jobs_show(const char *const *units, size_t n)
+/* `systemctl show` of n units with the properties props (sysinfo_units()
+ * reads them), or NULL (logged). */
+static cJSON *show_units(const char *const *units, size_t n, char *props)
 {
     char *argv[8 + JOBS_MAX_UNITS];
     char systemctl[] = "/usr/bin/systemctl", show[] = "show", ts[] = "--timestamp=unix",
-         p[] = "-p", props[] = "Id,Description,LoadState,ActiveState,SubState,Result,"
-                               "ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp,"
-                               "ActiveEnterTimestamp,Type,Job",
-         dashes[] = "--";
+         p[] = "-p", dashes[] = "--";
     size_t argc = 0;
     if (n > JOBS_MAX_UNITS) {
         fprintf(stderr, "jobs: %zu units, at most %d at once\n", n, JOBS_MAX_UNITS);
@@ -79,6 +78,20 @@ cJSON *jobs_show(const char *const *units, size_t n)
         return NULL;
     }
     return list;
+}
+
+cJSON *jobs_show(const char *const *units, size_t n)
+{
+    char props[] = "Id,Description,LoadState,ActiveState,SubState,Result,ExecMainStatus,"
+                   "ExecMainStartTimestamp,ExecMainExitTimestamp,ActiveEnterTimestamp,Type,Job";
+    return show_units(units, n, props);
+}
+
+cJSON *jobs_timers(const char *const *timers, size_t n)
+{
+    char props[] = "Id,LoadState,ActiveState,UnitFileState,NextElapseUSecRealtime,"
+                   "LastTriggerUSec";
+    return show_units(timers, n, props);
 }
 
 cJSON *jobs_state(const char *const *units, size_t n)

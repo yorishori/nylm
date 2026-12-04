@@ -61,7 +61,8 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    app is a plain `#/<app>/...` link). Home is `public/home.js`.
    `public/<app>/index.html` only redirects old links. Anything more than
    one app needs (helpers, session, router, dropdown, calendar, colour
-   picker, `steppedList`, `watchRunning`, the question dialog `sure()`,
+   picker, `steppedList`, `watchRunning`, `switchButton`, the question
+   dialog `sure()`,
    the waiting signs `loadingNote()` and `working()`) lives in
    `public/common.js`.
    The look shared by all apps is in `public/style.css`; each app's own

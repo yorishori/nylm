@@ -793,6 +793,52 @@ static int add_starred(struct builder *b, sqlite3_stmt *album, sqlite3_stmt *kno
     return 0;
 }
 
+/*
+ * Adds count random songs of those starred in Navidrome that the library
+ * has (others each time). 0, or -1 with why in err (Navidrome does not
+ * answer: nothing must change).
+ */
+static int add_random_starred(struct builder *b, sqlite3_stmt *known, long long count,
+                              char *err, size_t errlen)
+{
+    char why[512];
+    cJSON *r = navidrome_call("getStarred2", "", NULL, NULL, NULL, why, sizeof why);
+    if (r == NULL) {
+        snprintf(err, errlen, "starred songs: %s", why);
+        return -1;
+    }
+    cJSON *paths = cJSON_CreateArray();
+    const cJSON *s;
+    cJSON_ArrayForEach(s, cJSON_GetObjectItemCaseSensitive(
+                              cJSON_GetObjectItemCaseSensitive(r, "starred2"), "song")) {
+        const char *path = text_of(s, "path");
+        char local[TAGS_MAX_PATH];
+        int rc = path != NULL && navidrome_local_path(navidrome_music(), music_root(), path,
+                                                      local, sizeof local) == 0
+                     ? sqlite3_bind_text(known, 1, local, -1, SQLITE_STATIC)
+                     : SQLITE_MISUSE;
+        rc = rc == SQLITE_OK ? sqlite3_step(known) : rc;
+        sqlite3_reset(known);
+        if (rc == SQLITE_ROW &&
+            (paths == NULL || !cJSON_AddItemToArray(paths, cJSON_CreateString(local)))) {
+            snprintf(err, errlen, "out of memory");
+            return -1;
+        }
+    }
+    /* SQLite picks them: random() is good enough to shuffle a playlist. */
+    char *text = paths != NULL ? cJSON_PrintUnformatted(paths) : NULL;
+    sqlite3_stmt *pick = text != NULL ? db_prepare(music_db,
+        "SELECT value FROM json_each(?1) ORDER BY random() LIMIT ?2") : NULL;
+    int rc = pick != NULL && sqlite3_bind_text(pick, 1, text, -1, SQLITE_STATIC) == SQLITE_OK &&
+                     sqlite3_bind_int64(pick, 2, count) == SQLITE_OK
+                 ? add_rows(b, pick, err, errlen)
+                 : -1;
+    if (pick == NULL)
+        snprintf(err, errlen, text == NULL ? "out of memory" : "database error (see the log)");
+    sqlite3_finalize(pick);
+    return rc;
+}
+
 /* The files of count albums, random ones (others each time) or the
  * newest (by their newest track's first scan). */
 #define RECIPE_ALBUMS(order)                                                          \
@@ -803,7 +849,8 @@ static int add_starred(struct builder *b, sqlite3_stmt *album, sqlite3_stmt *kno
 /*
  * The plan for the DAP uuid from its selection (dap_items): each album's
  * and track's file, each playlist's songs and its M3U8, the recipes'
- * files (starred, random, newest), the pictures of their folders. 0, or
+ * files (starred, random, newest, random-starred), the pictures of their
+ * folders. 0, or
  * -1 with why in err.
  */
 static int build_plan(const char *uuid, struct builder *b, char *err, size_t errlen)
@@ -855,6 +902,8 @@ static int build_plan(const char *uuid, struct builder *b, char *err, size_t err
             rc = -1;
         } else if (strcmp(kind, "starred") == 0) {
             rc = add_starred(b, album, known, err, errlen);
+        } else if (strcmp(kind, "random-starred") == 0) {
+            rc = add_random_starred(b, known, sqlite3_column_int64(items, 6), err, errlen);
         } else {
             rc = add_playlist(b, known, (const char *)sqlite3_column_text(items, 4),
                               (const char *)sqlite3_column_text(items, 5), err, errlen);

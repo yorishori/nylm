@@ -60,6 +60,8 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/music.c`     | music folder, lock, `nylm music-scan` and `music-write`  |
 | `src/move.c`      | the naming rule, `nylm music-move`                       |
 | `src/dupes.c`     | when two names are the same, for the duplicates          |
+| `src/checks.c`    | what is worth a look in an album, though no rule breaks   |
+| `src/languages.c` | the languages as genres (MusicBrainz, the checks)        |
 | `src/qobuz.c`     | Qobuz without the network: links, login, bundle, tags    |
 | `src/qobuz_*.c`   | `nylm-qobuz`, the Qobuz service (its own binary)         |
 | `src/musicbrainz*.c` | `nylm-musicbrainz`, album ids and genres from MusicBrainz |
@@ -294,7 +296,7 @@ and refuses to queue or discard anything while a service runs (409).
 
 The tags are edited in the Library app (`public/library/`): Inbox, Albums,
 Unsaved and Tools (Names, Duplicates, Fixes, Files, History, Stats).
-Music (`public/music/`) has Upload, Qobuz, Navidrome and DAP. Inbox (`GET
+Music (`public/music/`) has Upload, Qobuz, Navidrome, DAP and Automation. Inbox (`GET
 /api/music/albums`): the last scan with Scan again, then MusicBrainz's
 suggestions (below) with Accept and Dismiss, then the albums with
 unsaved changes, those that break the minimum (a required tag missing or
@@ -345,10 +347,12 @@ rules) and, for a genre or composer, Remove (`POST /api/music/remove
 with that name; a track whose list would still break the rules (another
 invalid genre, or no composer left) is left alone and counted. Duplicates (`GET /api/music/duplicates`, by the planned
 tags; at most 500 rows a list): tracks with the same MusicBrainz track
-id, ISRC, or artist and title; albums (the tracks of one album and album
-artist in one folder) with the same MusicBrainz album id, barcode, album
-and album artist, or album with other album artists; and the spellings of
-an artist, album artist, composer or genre. Names are the same when their
+id, or artist and title; albums (the tracks of one album and album artist
+in one folder) with the same MusicBrainz album id, or album and album
+artist (one album in several folders); the spellings of an artist, album
+artist, composer or genre; and People: one name spelled several ways
+across artist, album artist and composer, whose Use this one merges the
+others into it in each field that has them. Names are the same when their
 keys are (`src/dupes.c`): lower case, without accents on Latin letters,
 punctuation, symbols and spaces, `&` read as "and", a leading "The "
 dropped. A track or album has Copy path (or folder) and Open album; nylm
@@ -359,23 +363,34 @@ them (`POST /api/music/fix/...`), by the planned tags, queued as one
 batch like any edit; `"dry": true` works them out and queues nothing
 (Preview, then Queue). The reply lists the albums it changes (the first
 500, each with its tracks and new value) and those it leaves alone,
-breaking the rules (the first 50), with Open album. Split genres (`fix/split-genres`, delimiter `,`, `;` or `:`):
-a genre holding the delimiter becomes several, each part trimmed, spaces
-made one, lowercase; other genres stay as they are. Composer from the
-album artist (`fix/composers`): each track without a composer gets its
-album artist; compilations are not changed, an album without an album
-artist is left alone. Clean up stray tags, every album at once: Dry run
-(`GET /api/music/strays`) lists the albums whose files have stray tags,
-those it takes and those it leaves alone (why); Clean up (`POST
-/api/music/fix/strays {}`, or `{album}` from the album page, which
-says which stray tags its files have) queues, as one batch, a change (field
-`strays`) that removes all the stray tags of each such track, only for
-albums with no pending change and no missing or invalid tag. Album ids
-and genres from MusicBrainz (below). Files: the naming
+breaking the rules (the first 50), with Open album. They are for a new
+batch. Date to year (`fix/years`): a date that is more than a year
+("2011-05-03") becomes the year it starts with; an album with a date that
+does not start with one is left alone. Compilation from the artists
+(`fix/compilations`): an album whose tracks have different artists (case
+aside) is marked a compilation. Composer from the album artist
+(`fix/composers`): each track without a composer gets its album artist;
+compilations are not changed, an album without an album artist is left
+alone. The album page's
+Remove stray tags (`POST /api/music/fix/strays {album}`) queues, as one
+batch, a change (field `strays`) that removes all the stray tags of each
+of its tracks that has some, only when the album has no pending change
+and no missing or invalid tag (else 409, why). The album's track list
+shows each track's picture (or "none"): what is embedded in the file. Files: the naming
 rule, the tracks that can not move (why, Open album), those that move by
 folder (each opening on its files, now and becoming), Move files (a job
 of its own, only with no unsaved change; editing never moves a file),
-and what the moves did (`GET /api/music/moves`). Duplicates shows a chip
+and what the moves did (`GET /api/music/moves`). Checks (`src/checks.c`,
+`warnings` of each row of `GET /api/music/albums`, by the planned tags):
+what breaks no rule but is worth a look, never in the Inbox: a track's
+genres hold no language and not "instrumental" (the languages are those
+MusicBrainz proposes, `src/languages.c`); a title, artist, album or
+album artist in another script than Latin (to spell by hand); a disc
+missing a track number or having one twice; tracks of more than one file
+format; a picture less than 500 pixels wide; a compilation whose tracks
+all have one artist; a year after this one. The Checks tool lists the
+albums by check; an album's page shows a small warning with Checks.
+Duplicates shows a chip
 per list with its count. Qobuz: connect, download albums,
 and what came of each download. History: the
 written changes with their results, by save (by day before saves were
@@ -477,7 +492,7 @@ Qobuz's own and may change; then the service says that no secret signs
 downloads.
 
 MusicBrainz (`nylm-musicbrainz ids|genres`, `nylm-musicbrainz@.service`;
-Fixes tab): two jobs, each started
+Music's Automation tab): two jobs, each started
 with the password again (`POST /api/music/musicbrainz/start {password,
 what}`, audited), what they did in `GET /api/music/musicbrainz` (the
 latest 100 searches and lookups). Both ask musicbrainz.org (one request a
@@ -595,11 +610,15 @@ root): label, maker, model, size, UUID. One at a time is mounted at
 or exFAT, mounted nowhere, the mount point free) and mounts it for user
 `nylm` with `nosuid,nodev,noexec`; `dap-umount` writes out what is cached
 and unmounts it, so it can be unplugged. Both are recorded in the audit
-table. A DAP can be given a name (`daps`, by its UUID). The actions use
+table. A DAP can be given a name (`daps`, by its UUID; its capacity is
+kept when it is named while plugged in). The DAP tab lists the DAPs nylm
+knows, plugged in or not, and the drives it does not know yet; one is
+chosen, and what goes on it can be changed whether it is plugged in or
+not. The actions use
 `blkid`, `findmnt`, `mountpoint`, `mount` and `umount` (util-linux).
 
-Sync when plugged in (`POST /api/music/dap/auto {uuid, auto}`, a named
-DAP only, `daps.auto`): udev (`/etc/udev/rules.d/90-nylm-dap.rules`,
+Sync when plugged in (the DAP's switch; `POST /api/music/dap/auto {uuid,
+auto}`, a named DAP only, `daps.auto`): udev (`/etc/udev/rules.d/90-nylm-dap.rules`,
 from `deploy/`) starts `nylm-dap-plug@UUID.service` when a USB drive with
 a FAT or exFAT file system and a `XXXX-XXXX` UUID is plugged in. As user
 `nylm`, `nylm dap-plug UUID` does nothing unless that DAP is set to sync;
@@ -609,14 +628,19 @@ most 30 min), queues a sync and starts `nylm-dap-sync.service`
 password; each is in the audit table (client `udev`, `dap-autosync`).
 Any drive with that UUID gets the selection. The Sync button stays.
 
-What goes on a DAP (`dap_items`, by its UUID): albums (by album and album
-artist), tracks and Navidrome playlists, added on the DAP tab from the
-library's albums or Navidrome's starred albums and songs and playlists
-(`GET /api/music/dap/items?uuid=`, `POST .../items/add`,
-`.../items/remove`), and recipes, worked out at each sync (`{recipe,
-count}`, one of each a DAP): `starred` (Navidrome's starred albums and
-songs then), `random` (count albums, others each sync) and `newest` (the
-count albums nylm saw last), count 1 to 200. Sync (`POST /api/music/dap/sync`, the password
+What goes on a DAP (`dap_items`, by its UUID) is a list of rules, added
+from one panel: albums (by album and album artist, found by a search),
+songs (Navidrome's starred ones, one at a time), Navidrome playlists
+(they follow their changes at each sync), and recipes, worked out again
+at each sync (`{recipe, count}`, one of each a DAP): `starred` (Navidrome's
+starred albums and songs then), `random-starred` (count of those songs,
+others each sync, 1 to 2000), `random` (count albums, others each sync)
+and `newest` (the count albums nylm saw last), 1 to 200 albums (`GET
+/api/music/dap/items?uuid=`, `POST .../items/add`, `.../items/remove`).
+The list says what each comes to now and the whole against the DAP's
+capacity: albums and songs exactly, recipes about (newest exactly, random
+as an average album, the starred ones from the last Navidrome sync), a
+playlist's songs when it syncs. Sync (`POST /api/music/dap/sync`, the password
 again, audited) starts `nylm dap-sync`
 (`nylm-dap-sync.service`), which brings the folder `Music` on the DAP
 to the selection (`dap_syncs` records each, with its progress):
@@ -645,6 +669,17 @@ system; and it copies and deletes only through folder handles opened
 below `Music` without following links. While it runs it holds
 `$NYLM_DATA/music/dap.lock` and the library lock shared: tags can be
 edited, but scans, writes, moves, Qobuz and unmounting wait (409).
+
+Automation (Music's tab; `GET /api/music/automation`): what runs by
+itself: the nightly scan, MusicBrainz album ids and genres, the Navidrome
+sync, each with its timer's next run and whether it is on
+(`systemctl show` of the timer), how its last run went (its service, as
+the Jobs panel reads it), and its failures of the last 7 days with the
+latest one's note (failed or incomplete scans and unreadable files,
+failed MusicBrainz searches and lookups, failed Navidrome syncs); Run now
+starts it with the password, through the same route as before. Then the
+DAPs set to sync when plugged in: when each last was, and how it went
+(the audit table's `dap-autosync`).
 
 ## Server
 

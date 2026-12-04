@@ -839,8 +839,8 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "POST /api/music/cover" "GET /api/music/moves" "POST /api/music/move" \
              "GET /api/music/qobuz" "POST /api/music/qobuz/start" "GET /api/music/duplicates" \
              "POST /api/music/merge" "GET /api/music/names?field=genre" "POST /api/music/rename" \
-             "POST /api/music/remove" "POST /api/music/fix/split-genres" \
-             "POST /api/music/fix/composers" "GET /api/music/strays" \
+             "POST /api/music/remove" "POST /api/music/fix/years" "POST /api/music/fix/compilations" \
+             "POST /api/music/fix/composers" \
              "POST /api/music/fix/strays" "GET /api/music/musicbrainz" \
              "POST /api/music/musicbrainz/start" "GET /api/music/navidrome" \
              "POST /api/music/navidrome/login" "GET /api/music/navidrome/starred" \
@@ -872,7 +872,7 @@ expect_body "\"configured\":true,\"available\":true,\"root\":\"$M\",\"busy\":nul
 expect_body '"state":"done","files":4,"parsed":0,"removed":0,"failed":1,"others":[{"ext":"jpg","count":2},{"ext":"[blank]","count":1}]},"running":null' "last whole scan"
 
 expect 200 "albums"            -b "$JAR" "$B/api/music/albums"
-expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"tracks":3,"added":' "album row"
+expect_body '"album":"Some Album","albumartist":"Some Artist","date":"2001","compilation":"0","genre":null,"composer":[],"warnings":["language","numbers","formats"],"tracks":3,"added":' "album row, with its checks"
 expect_body '"mixed":["genre"],"changed":[],"empty":["composer"],"missing":["discnumber","composer"],"invalid":["tracknumber","genre"],"several_artists":true,"no_art":true,"cover":null,"mixed_art":false}]' "album row's problems"
 ADDED=$(grep -o '"added":[0-9]*' "$TMP/body" | head -1 | grep -o '[0-9]*')
 [ "$((ADDED - $(date +%s)))" -le 0 ] && [ "$(($(date +%s) - ADDED))" -lt 600 ] && PASSED=$((PASSED + 1)) ||
@@ -906,6 +906,21 @@ expect 404 "album missing"     -b "$JAR" "$B/api/music/album?track=999"
 expect 200 "one album row"     -b "$JAR" "$B/api/music/albums?track=$T3"
 expect_body "[{\"track\":$A," "albums?track= gives that album"
 expect 404 "one album, missing" -b "$JAR" "$B/api/music/albums?track=999"
+# Checks (src/checks.h): an album of the cache only, in Cyrillic, dated
+# next year, in Latin letters and this year after.
+NEXT_YEAR=$(( $(date -u +%Y) + 1 ))
+sqlite3 "$MDB" "INSERT INTO tracks (path, size, ext, scanned, title, album, albumartist, artist,
+                tracknumber, discnumber, date, compilation)
+                VALUES ('$M/check/1.flac', 1, 'flac', 1, 'Группа крови', 'Кино', 'Kino', 'Kino',
+                '1/1', '1/1', '$NEXT_YEAR', '0')"
+TC=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE path = '$M/check/1.flac'")
+expect 200 "album checks"      -b "$JAR" "$B/api/music/albums?track=$TC"
+expect_body '"warnings":["non_latin","future"],' "another script, a year to come"
+sqlite3 "$MDB" "UPDATE tracks SET title = 'Gruppa krovi', album = 'Kino', date = '$(date -u +%Y)'
+                WHERE id = $TC"
+expect 200 "album checks, fixed" -b "$JAR" "$B/api/music/albums?track=$TC"
+expect_body '"warnings":[],' "nothing worth a look"
+sqlite3 "$MDB" "DELETE FROM tracks WHERE id = $TC"
 expect 400 "one album, bad id" -b "$JAR" "$B/api/music/albums?track=x"
 expect 200 "artist values"     -b "$JAR" "$B/api/music/values?field=artist"
 expect_body '["Some Artist","Some Artist; Other Artist"]' "artist values"
@@ -921,7 +936,7 @@ expect_body '{"genres":[{"genre":"Pop","albums":1},{"genre":"Rock","albums":1}],
 # Possible duplicates, by the planned tags; merging names queues changes.
 expect 200 "duplicates"        -b "$JAR" "$B/api/music/duplicates"
 expect_body "\"name\":{\"rows\":[{\"key\":\"somealbum someartist\",\"id\":$T2,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\",\"folder\":\"$M/Artist/Album\",\"tracks\":2},{\"key\":\"somealbum someartist\",\"id\":$T3,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\",\"folder\":\"$M/Artist/Multi\",\"tracks\":1}],\"more\":false}" "one album in two folders"
-expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[],"more":false}}' "no name duplicates yet"
+expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[],"more":false},"people":{"rows":[],"more":false}}' "no name duplicates yet"
 DQ="{\"edits\":[{\"track\":$T1,\"field\":\"isrc\",\"value\":\"USAAA0000001\"},{\"track\":$T2,\"field\":\"isrc\",\"value\":\"us-aaa-00-00001\"}"
 DQ="$DQ,{\"track\":$T1,\"field\":\"musicbrainz_trackid\",\"value\":\"ABC-1\"},{\"track\":$T3,\"field\":\"musicbrainz_trackid\",\"value\":\"abc1\"}"
 DQ="$DQ,{\"track\":$T1,\"field\":\"title\",\"value\":\"Song\"},{\"track\":$T2,\"field\":\"title\",\"value\":\"song!\"},{\"track\":$T2,\"field\":\"artist\",\"value\":\"some artist\"}"
@@ -931,12 +946,12 @@ DQ="$DQ,{\"track\":$T3,\"field\":\"albumartist\",\"value\":\"Other Artist\"},{\"
 post "queue duplicates"        200 /api/music/queue "$DQ"
 expect 200 "duplicates planned" -b "$JAR" "$B/api/music/duplicates"
 expect_body "\"trackid\":{\"rows\":[{\"key\":\"abc1\",\"id\":$T1,\"path\":\"$M/Artist/Album/01.mp3\",\"artist\":\"Some Artist\",\"title\":\"Song\",\"album\":\"Some Album\",\"albumartist\":\"Some Artist\"},{\"key\":\"abc1\",\"id\":$T3," "same MusicBrainz track id"
-expect_body "\"isrc\":{\"rows\":[{\"key\":\"usaaa0000001\",\"id\":$T1," "same ISRC"
-expect_body "\"key\":\"usaaa0000001\",\"id\":$T2,\"path\":\"$M/Artist/Album/02.FLAC\",\"artist\":\"some artist\",\"title\":\"song!\"" "ISRC with planned tags"
+if grep -q '"isrc":\|"barcode":' "$TMP/body"; then
+    FAILED=$((FAILED + 1)); echo "FAIL: ISRC and barcode are not duplicates any more"
+else PASSED=$((PASSED + 1)); fi
 expect_body "\"title\":{\"rows\":[{\"key\":\"someartist song\",\"id\":$T1," "same artist and title"
-expect_body "\"barcode\":{\"rows\":[{\"key\":\"0123\",\"id\":$T3,\"album\":\"Some Album\",\"albumartist\":\"Other Artist\",\"folder\":\"$M/Artist/Multi\",\"tracks\":1},{\"key\":\"0123\",\"id\":$T1,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\"" "same barcode"
 expect_body '"name":{"rows":[],"more":false}' "album artists differ: not the same album"
-expect_body "\"title\":{\"rows\":[{\"key\":\"somealbum\",\"id\":$T3,\"album\":\"Some Album\",\"albumartist\":\"Other Artist\",\"folder\":\"$M/Artist/Multi\",\"tracks\":1},{\"key\":\"somealbum\",\"id\":$T2,\"album\":\"Some Album\",\"albumartist\":\"Some Artist\",\"folder\":\"$M/Artist/Album\",\"tracks\":2}],\"more\":false}" "same album, other album artist"
+expect_body '"people":{"rows":[{"key":"someartist","field":"albumartist","value":"Some Artist","tracks":2},{"key":"someartist","field":"artist","value":"Some Artist","tracks":1},{"key":"someartist","field":"artist","value":"some artist","tracks":1}],"more":false}' "one person spelled two ways across fields"
 expect_body '"artist":{"rows":[{"key":"someartist","value":"Some Artist","tracks":1},{"key":"someartist","value":"some artist","tracks":1}],"more":false}' "artist spellings"
 expect_body '"composer":{"rows":[{"key":"handel","value":"Handel","tracks":1},{"key":"handel","value":"Händel","tracks":1}],"more":false}' "composer spellings"
 expect_body '"genre":{"rows":[{"key":"hiphop","value":"hip-hop","tracks":1},{"key":"hiphop","value":"hiphop","tracks":1},{"key":"rock","value":"Rock","tracks":1},{"key":"rock","value":"rock","tracks":1}],"more":false}' "genre spellings, a group each"
@@ -958,7 +973,7 @@ query "[\"hip-hop\",\"rock\"]|[\"Händel\"]" "merged lists queued" \
     "SELECT group_concat(value, '|') FROM (SELECT value FROM changes WHERE state = 'pending'
      AND track_id = $T1 AND field IN ('genre', 'composer') ORDER BY field DESC)"
 expect 200 "duplicates merged" -b "$JAR" "$B/api/music/duplicates"
-expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[{"key":"rock","value":"Rock","tracks":1},{"key":"rock","value":"rock","tracks":1}],"more":false}}' "merged names are gone, the skipped one stays"
+expect_body '"names":{"artist":{"rows":[],"more":false},"albumartist":{"rows":[],"more":false},"composer":{"rows":[],"more":false},"genre":{"rows":[{"key":"rock","value":"Rock","tracks":1},{"key":"rock","value":"rock","tracks":1}],"more":false},"people":{"rows":[],"more":false}}' "merged names are gone, the skipped one stays"
 
 expect 415 "merge needs json"  -b "$JAR" -d '{"field":"artist"}' "$B$MG"
 post "merge no field"          400 $MG '{"from":["a"],"to":"A"}'
@@ -1090,7 +1105,7 @@ post "queue album fields"      200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"
 expect_body '"batch":1,"queued":9,"dropped":0' "one change per tag and track, one batch"
 same_file "queueing leaves the file alone" "$TMP/before.mp3" "$M/Artist/Album/01.mp3"
 expect 200 "album row planned" -b "$JAR" "$B/api/music/albums?track=$T1"
-expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"tracks":3,"added":' "row shows the planned values"
+expect_body '"date":"1999","compilation":"0","genre":["rock","pop"],"composer":["Bach","Händel"],"warnings":["language","numbers","formats"],"tracks":3,"added":' "row shows the planned values"
 expect_body '"mixed":[],"changed":["date","genre","composer"]' "row shows what changes"
 post "queue the same again"    200 $Q "{\"album\":$T1,\"set\":{\"date\":\"1999\"}}"
 expect_body '"queued":0,"dropped":0' "the same pending value is not queued again"
@@ -1256,9 +1271,9 @@ post "queue while busy"        409 $Q "{\"album\":$T1,\"set\":{\"date\":\"2000\"
 expect_body "the library is busy" "busy message"
 post "discard while busy"      409 $D "{\"track\":$T1}"
 post "merge while busy"        409 /api/music/merge '{"field":"artist","from":["some artist"],"to":"Some Artist"}'
-post "split while busy"        409 /api/music/fix/split-genres '{"delimiter":","}'
+post "years while busy"        409 /api/music/fix/years '{}'
 post "composers while busy"    409 /api/music/fix/composers '{}'
-post "strays while busy"       409 /api/music/fix/strays '{}'
+post "strays while busy"       409 /api/music/fix/strays "{\"album\":$T1}"
 post "scan while busy"         409 $S "{$PW}"
 post "write while busy"        409 $W "{$PW}"
 post "move while busy"         409 /api/music/move "{$PW}"
@@ -1797,50 +1812,60 @@ for i in $(seq -w 0 13); do
                     VALUES ('$M/fix/$i.mp3', 1, 'mp3', 1, 'T', 'Fix $i', 'Fixer')"
 done
 FIXID() { sqlite3 "$MDB" "SELECT id FROM tracks WHERE album = 'Fix $1'"; }
-FIXG() { sqlite3 "$MDB" "INSERT INTO track_values VALUES ($(FIXID "$1"), 'genre', $2, '$3')"; }
-FIXG 00 0 "Électro, Rock"   # A-Z only: électro breaks the rules, the album is left alone
-FIXG 01 0 "Rock,  Pop Rock" # parts trimmed, spaces made one, lowercase
-FIXG 01 1 "jazz"            # no delimiter: as it is
-FIXG 01 2 "Jazz"
-for i in $(seq -w 2 12); do FIXG "$i" 0 "Rock, rock"; done
-FIXG 12 1 "Pop;Soul"        # another delimiter: breaks the rules, left alone
-FIXG 13 0 "Pop;Soul"
-SP=/api/music/fix/split-genres
-post "split no body"           400 $SP '{}'
-expect_body "'delimiter' must be one of , ; :" "delimiter message"
-post "split delimiter number"  400 $SP '{"delimiter":1}'
-post "split delimiter empty"   400 $SP '{"delimiter":""}'
-post "split delimiter two"     400 $SP '{"delimiter":",,"}'
-post "split delimiter other"   400 $SP '{"delimiter":"/"}'
-expect 415 "split needs json"  -b "$JAR" -d '{"delimiter":","}' "$B$SP"
-post "split dry text"          400 $SP '{"delimiter":",","dry":"yes"}'
-post "split dry number"        400 $SP '{"delimiter":",","dry":1}'
-query "0" "refused splits queue nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
-post "split genres, dry run"   200 $SP '{"delimiter":",","dry":true}'
-expect_body '"left_alone":[{"track":'"$(FIXID 00)"',"album":"Fix 00","albumartist":"Fixer"},{"track":'"$(FIXID 01)"',"album":"Fix 01","albumartist":"Fixer"},{"track":'"$(FIXID 12)"',"album":"Fix 12","albumartist":"Fixer"}],"changes":[{"track":'"$(FIXID 02)"',"album":"Fix 02","albumartist":"Fixer","tracks":1,"value":"[\"rock\"]"},' "dry run: what it would change, and the albums the rules refuse"
-expect_body '"batch":-1,"albums":10,"queued":10,"dropped":0,"skipped":3}' "dry run: every album, counted"
-query "0" "the dry run queues nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
-post "split genres"            200 $SP '{"delimiter":","}'
-expect_body '"albums":10,"queued":10,"dropped":0,"skipped":3}' "every album at once"
-query '["rock"]' "a part given twice is kept once" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 02) AND state = 'pending'"
-query '["rock"]' "the 10th album too" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 11) AND state = 'pending'"
-query '0' "a value with another delimiter breaks the rules: left alone" \
-    "SELECT count(*) FROM changes WHERE track_id = $(FIXID 12) AND state = 'pending'"
-post "split again"             200 $SP '{"delimiter":","}'
-expect_body '"changes":[],"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":3}' "nothing left to split"
-post "split at ;"              200 $SP '{"delimiter":";"}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":1}' "split at ;"
-query '["pop","soul"]' "split at ;" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 13) AND state = 'pending'"
-sqlite3 "$MDB" "DELETE FROM track_values WHERE track_id = $(FIXID 01) AND position = 2"
-post "split, valid now"        200 $SP '{"delimiter":","}'
-expect_body '"albums":1,"queued":1,"dropped":0,"skipped":2}' "fixed album split"
-query '["rock","pop rock","jazz"]' "split, trimmed, lowercase; the other value as it is" \
-    "SELECT value FROM changes WHERE track_id = $(FIXID 01) AND state = 'pending'"
-post "split, nothing left"     200 $SP '{"delimiter":","}'
-expect_body '"batch":-1,"albums":0,"queued":0,"dropped":0,"skipped":2}' "planned values are split already"
+# Date to year: a date that starts with a year; a pending date counts.
+FIXD() { sqlite3 "$MDB" "UPDATE tracks SET date = '$2' WHERE album = 'Fix $1'"; }
+FIXD 02 "2011-05-03"
+FIXD 03 "2011/05"
+FIXD 04 "2011"        # a year already
+FIXD 05 "May 2011"    # no leading year: left alone
+sqlite3 "$MDB" "INSERT INTO changes (batch, track_id, field, value) VALUES (1, $(FIXID 06), 'date', '1999-12-31')"
+FY=/api/music/fix/years
+FYQ() { echo "SELECT coalesce(max(value), '-') FROM changes WHERE track_id = $(FIXID "$1")
+              AND field = 'date' AND state = 'pending'"; }
+expect 415 "years need json"   -b "$JAR" -d '{}' "$B$FY"
+post "years not an object"     400 $FY '[]'
+post "years dry text"          400 $FY '{"dry":"yes"}'
+post "years dry number"        400 $FY '{"dry":1}'
+post "years, dry run"          200 $FY '{"dry":true}'
+expect_body '"left_alone":[{"track":'"$(FIXID 05)"',"album":"Fix 05","albumartist":"Fixer"}],"changes":[{"track":'"$(FIXID 02)"',"album":"Fix 02","albumartist":"Fixer","tracks":1,"value":"2011"},' "dry run: what it changes, what it leaves alone"
+expect_body '"batch":-1,"albums":3,"queued":3,"dropped":0,"skipped":1}' "dry run counts"
+query "-" "the dry run queues nothing" "$(FYQ 02)"
+post "years"                   200 $FY '{}'
+expect_body '"albums":3,"queued":3,"dropped":0,"skipped":1}' "every album at once"
+query "2011" "2011-05-03 becomes 2011" "$(FYQ 02)"
+query "2011" "2011/05 becomes 2011" "$(FYQ 03)"
+query "-" "a year stays" "$(FYQ 04)"
+query "1999" "a pending date counts" "$(FYQ 06)"
+post "years again"             200 $FY '{}'
+expect_body '"albums":0,"queued":0,"dropped":0,"skipped":1}' "nothing left"
+post "discard the years"       200 /api/music/discard '{"all":true}'
+# Compilation from the artists: Fix 07 gets a track by another artist,
+# Fix 08 one by the same artist in other case, Fix 09 one already a
+# compilation.
+for i in 07 08 09; do
+    sqlite3 "$MDB" "INSERT INTO tracks (path, size, ext, scanned, title, album, albumartist, artist)
+                    VALUES ('$M/fix/$i-2.mp3', 1, 'mp3', 1, 'T2', 'Fix $i', 'Fixer', 'Other')"
+done
+sqlite3 "$MDB" "UPDATE tracks SET artist = 'Fixer' WHERE album GLOB 'Fix 0[789]' AND title = 'T';
+                UPDATE tracks SET artist = 'FIXER' WHERE album = 'Fix 08' AND title = 'T2';
+                UPDATE tracks SET compilation = '1' WHERE album = 'Fix 09'"
+FCO=/api/music/fix/compilations
+FCOQ() { echo "SELECT count(*) FROM changes c JOIN tracks t ON t.id = c.track_id
+               WHERE t.album = 'Fix $1' AND c.field = 'compilation' AND c.value = '1'
+               AND c.state = 'pending'"; }
+expect 415 "compilations need json" -b "$JAR" -d '{}' "$B$FCO"
+post "compilations dry text"   400 $FCO '{"dry":"no"}'
+post "compilations, dry run"   200 $FCO '{"dry":true}'
+expect_body '"changes":[{"track":'"$(FIXID 07 | head -1)"',"album":"Fix 07","albumartist":"Fixer","tracks":2,"value":"1"},' "dry run: the album with two artists"
+query "0" "the dry run queues nothing" "$(FCOQ 07)"
+post "compilations"            200 $FCO '{}'
+expect_body '"album":"Some Album","albumartist":"Some Artist","tracks":3,"value":"1"}' "the test album has two artists too"
+query "2" "both tracks marked" "$(FCOQ 07)"
+query "0" "the same artist in other case is not a compilation" "$(FCOQ 08)"
+query "0" "a compilation already is not changed" "$(FCOQ 09)"
+post "discard the compilations" 200 /api/music/discard '{"all":true}'
+sqlite3 "$MDB" "PRAGMA foreign_keys = ON; DELETE FROM tracks WHERE title = 'T2' AND album GLOB 'Fix 0[789]';
+                UPDATE tracks SET compilation = '0' WHERE album = 'Fix 09'"
 # Composers from the album artist (sorted first now): a compilation is not
 # changed, an album without an album artist is left alone.
 sqlite3 "$MDB" "UPDATE tracks SET albumartist = 'AAA Fixer' WHERE album GLOB 'Fix [0-9][0-9]';
@@ -1893,14 +1918,10 @@ sqlite3 "$MDB" "UPDATE tracks SET strays = 'DISC TRACKC' WHERE id = $(SID A);
                 UPDATE tracks SET date = NULL WHERE album = 'Stray C';
                 INSERT INTO changes (batch, track_id, field, value)
                 VALUES (1, $(SID B), 'title', 'U')"
-expect 200 "strays dry run"    -b "$JAR" "$B/api/music/strays"
-expect_body '"albums":[{"track":'"$(SID A)"',"album":"Stray A","albumartist":"Strayer","tracks":1,"strays":"DISC TRACKC"}],' "dry run: the album it cleans"
-expect_body '"left_alone":[{"track":'"$(SID B)"',"album":"Stray B","albumartist":"Strayer","tracks":1,"strays":"YEAR","why":"a track has pending changes: write or discard them first"},{"track":'"$(SID C)"',"album":"Stray C","albumartist":"Strayer","tracks":1,"strays":"YEAR","why":"a track has a missing or invalid tag: fix it first"}],' "dry run: the albums it leaves alone, why"
-expect_body '"count":1,"tracks":1,"left_count":2}' "dry run counts"
-query "1" "the dry run queues nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
 FS=/api/music/fix/strays
 expect 415 "strays need json"  -b "$JAR" -d '{}' "$B$FS"
 post "strays not an object"    400 $FS '[]'
+post "strays no album"         400 $FS '{}'
 post "strays album text"       400 $FS '{"album":"x"}'
 post "strays album 0"          400 $FS '{"album":0}'
 post "strays album missing"    404 $FS '{"album":999999}'
@@ -1912,7 +1933,7 @@ post "strays album none"       409 $FS "{\"album\":$(SID D)}"
 expect_body "this album has no stray tags" "album without stray tags refused"
 query "1" "refused clean-ups queue nothing" "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "strays one album"        200 $FS "{\"album\":$(SID A)}"
-expect_body '"albums":1,"queued":1,"left_alone":0}' "one album cleaned"
+expect_body '"queued":1}' "one album cleaned"
 query "$(SID A)|" "the track with stray tags gets the change" \
     "SELECT track_id, value FROM changes WHERE field = 'strays' AND state = 'pending'"
 expect 200 "album with stray tags" -b "$JAR" "$B/api/music/album?track=$(SID A)"
@@ -1920,13 +1941,6 @@ expect_body '"strays":"DISC TRACKC"' "the album page shows the stray tags"
 expect_body '"pending":{"strays":""}' "and that they go"
 expect 200 "changes with strays" -b "$JAR" "$B/api/music/changes"
 expect_body '"field":"strays","value":"","now":"DISC TRACKC"' "the change shows the stray tags now"
-post "strays all, A pending"   200 $FS '{}'
-expect_body '"albums":0,"queued":0,"left_alone":3}' "an album with its clean-up queued is left alone"
-post "discard A's clean-up"    200 /api/music/discard "{\"album\":$(SID A)}"
-post "strays all"              200 $FS '{}'
-expect_body '"albums":1,"queued":1,"left_alone":2}' "every album that can be cleaned"
-query "2" "B keeps its change, A gets its clean-up" \
-    "SELECT count(*) FROM changes WHERE state = 'pending'"
 post "discard the clean-up"    200 /api/music/discard '{"all":true}'
 sqlite3 "$MDB" "PRAGMA foreign_keys = ON; DELETE FROM tracks WHERE album GLOB 'Stray ?'"
 
@@ -2412,7 +2426,7 @@ start "http://127.0.0.1:$PORT/"
 # refusals are checked.
 DM=/api/music/dap/mount
 expect 200 "dap"               -b "$JAR" "$B/api/music/dap"
-expect_body '{"drives":[],"mount":"/mnt/nylm-dap","other":false,"mounted":null,"syncing":false,"syncs":[]}' "no DAP"
+expect_body '{"drives":[],"mount":"/mnt/nylm-dap","other":false,"mounted":null,"daps":[],"syncing":false,"syncs":[]}' "no DAP"
 expect 415 "mount needs json"  -b "$JAR" -d '{"uuid":"0A1B-C2D3"}' "$B$DM"
 post "mount no uuid"           400 $DM '{}'
 expect_body "'uuid' must be a FAT or exFAT file system's UUID, like ABCD-1234" "uuid message"
@@ -2440,7 +2454,10 @@ post "name newline"            400 $DN '{"uuid":"0A1B-C2D3","name":"a\nb"}'
 post "name 64 bytes"           200 $DN "{\"uuid\":\"0A1B-C2D3\",\"name\":\"$(printf '%064d' 0)\"}"
 post "name"                    200 $DN '{"uuid":"0A1B-C2D3","name":"FiiO M11 Plus"}'
 post "name again"              200 $DN '{"uuid":"0A1B-C2D3","name":"Car player"}'
-query "0A1B-C2D3|Car player" "the latest name is kept" "SELECT uuid, name FROM daps"
+query "0A1B-C2D3|Car player|" "the latest name is kept; not plugged in: no capacity" \
+    "SELECT uuid, name, capacity FROM daps"
+expect 200 "dap, a DAP nylm knows" -b "$JAR" "$B/api/music/dap"
+expect_body '"daps":[{"uuid":"0A1B-C2D3","name":"Car player","capacity":null,"last_sync":null,"last_state":null,"auto":false}],' "known, though not plugged in"
 # Synced when plugged in: a named DAP only; nylm dap-plug does the rest.
 DAU=/api/music/dap/auto
 post "auto no uuid"            400 $DAU '{"auto":true}'
@@ -2485,7 +2502,7 @@ DALBUM=$(sqlite3 "$MDB" "SELECT count(*) || '|' || sum(size) FROM tracks
                          WHERE album IS (SELECT album FROM tracks WHERE id = $DT)
                          AND albumartist IS (SELECT albumartist FROM tracks WHERE id = $DT)")
 expect 200 "items, none"       -b "$JAR" "$B$DI?uuid=$DU"
-expect_body '{"items":[],"tracks":0,"size":0}' "nothing on the DAP yet"
+expect_body '{"items":[],"tracks":0,"size":0,"estimate":false}' "nothing on the DAP yet"
 expect 400 "items no uuid"     -b "$JAR" "$B$DI"
 expect_body "query parameter 'uuid' must be a FAT or exFAT file system's UUID" "uuid message"
 expect 400 "items bad uuid"    -b "$JAR" "$B$DI?uuid=0a1b-c2d3"
@@ -2514,8 +2531,8 @@ query "album|track" "what goes on the DAP" \
 expect 200 "items"             -b "$JAR" "$B$DI?uuid=$DU"
 expect_body "\"kind\":\"album\"," "the album is listed"
 expect_body "\"kind\":\"track\"," "the track is listed"
-expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"count\":null}" "the album's tracks and size"
-expect_body "\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|}}" "a track in a selected album counts once"
+expect_body "\"track\":$DT,\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"count\":null,\"estimate\":false}" "the album's tracks and size"
+expect_body "\"tracks\":${DALBUM%|*},\"size\":${DALBUM#*|},\"estimate\":false}" "a track in a selected album counts once"
 DR=/api/music/dap/items/remove
 DID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'track'")
 post "remove no id"            400 $DR '{}'
@@ -2525,7 +2542,7 @@ post "remove"                  200 $DR "{\"id\":$DID}"
 query "1" "removed" "SELECT count(*) FROM dap_items WHERE uuid = '$DU'"
 # Recipes, worked out at each sync: one of each kind a DAP.
 post "recipe other"            400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"all\"}"
-expect_body "'recipe' must be \\\"starred\\\", \\\"random\\\" or \\\"newest\\\"" "recipe message"
+expect_body "'recipe' must be \\\"starred\\\", \\\"random\\\", \\\"newest\\\" or \\\"random-starred\\\"" "recipe message"
 post "recipe number"           400 $DA "{\"uuid\":\"$DU\",\"recipe\":1}"
 post "recipe and a track"      400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":3,\"track\":$DT}"
 post "random no count"         400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\"}"
@@ -2535,13 +2552,22 @@ post "random count 201"        400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",
 post "random count text"       400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":\"5\"}"
 post "starred with a count"    400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\",\"count\":5}"
 post "starred, no navidrome"   503 $DA "{\"uuid\":\"$DU\",\"recipe\":\"starred\"}"
+post "random starred no count" 400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random-starred\"}"
+expect_body "'count' must be a whole number of songs from 1 to 2000" "songs count message"
+post "random starred 2001"     400 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random-starred\",\"count\":2001}"
+post "random starred, no navidrome" 503 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random-starred\",\"count\":2000}"
 post "random 200"              200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":200}"
 expect_body '{"added":true}' "a recipe added"
 post "random again"            200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"random\",\"count\":7}"
 expect_body '{"added":false}' "a recipe once: its count changes"
 post "newest"                  200 $DA "{\"uuid\":\"$DU\",\"recipe\":\"newest\",\"count\":1}"
 expect 200 "items with recipes" -b "$JAR" "$B$DI?uuid=$DU"
-expect_body '"kind":"random","album":null,"albumartist":null,"title":null,"artist":null,"playlist":null,"name":null,"track":null,"tracks":0,"size":0,"count":7}' "a recipe listed with its count"
+RANDOM7=$(sqlite3 "$MDB" "WITH a AS (SELECT count(*) AS n, sum(size) AS bytes FROM tracks
+                          GROUP BY album, albumartist)
+                          SELECT CAST(min(7, count(*)) * avg(n) AS INTEGER) || ',\"size\":' ||
+                          CAST(min(7, count(*)) * avg(bytes) AS INTEGER) FROM a")
+expect_body "\"kind\":\"random\",\"album\":null,\"albumartist\":null,\"title\":null,\"artist\":null,\"playlist\":null,\"name\":null,\"track\":null,\"tracks\":$RANDOM7,\"count\":7,\"estimate\":true}" "a recipe listed with its count, and what it comes to, about"
+expect_body '"estimate":true}' "the total is an estimate"
 expect_body '"kind":"newest",' "the other recipe"
 DRID=$(sqlite3 "$MDB" "SELECT id FROM dap_items WHERE uuid = '$DU' AND kind = 'newest'")
 post "remove a recipe"         200 $DR "{\"id\":$DRID}"
@@ -2600,7 +2626,8 @@ for route in "GET /api/server" "GET /api/server/audit" "GET /api/server/log?unit
              "GET /api/server/containers" "GET /api/server/containers/log?name=web" \
              "POST /api/server/containers/restart" "GET /api/server/units" "GET /api/server/ports" \
              "GET /api/server/wireguard" "POST /api/server/wireguard/name" "GET /api/server/ssh" \
-             "GET /api/server/backups" "POST /api/server/backups/start" "GET /api/music/audit"; do
+             "GET /api/server/backups" "POST /api/server/backups/start" "GET /api/music/audit" \
+             "GET /api/music/automation"; do
     expect 401 "${route#* } needs login" -X "${route%% *}" -H "$J" "$B${route#* }"
 done
 
@@ -2625,6 +2652,20 @@ done
 expect 200 "music audit"         -b "$JAR" "$B/api/music/audit"
 expect_body '{"actions":[' "music audit lists actions"
 expect 405 "music audit is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/audit"
+# What runs by itself in Music: its timers, services and failures.
+expect 200 "music automation"  -b "$JAR" "$B/api/music/automation"
+expect_body '{"tasks":[{"id":"scan","timer":{"unit":"nylm-music-scan.timer",' "the nightly scan first, its timer"
+expect_body '"job":{"unit":"nylm-music-scan.service",' "and its service"
+expect_body '"failures":0,"last_failure":null,"note":null}' "no failures yet"
+expect_body '{"id":"navidrome-sync","timer":{"unit":"nylm-navidrome-sync.timer",' "the Navidrome sync"
+expect_body '],"daps":[]}' "no DAP syncs by itself"
+sqlite3 "$MDB" "INSERT INTO musicbrainz_searches (track, album, albumartist, state, note)
+                VALUES (1, 'A', 'B', 'failed', 'MusicBrainz answered 503')"
+expect 200 "music automation, a failure" -b "$JAR" "$B/api/music/automation"
+expect_body '"failures":1,"last_failure":' "a failed search counts"
+expect_body '"note":"MusicBrainz answered 503"}' "with why"
+sqlite3 "$MDB" "DELETE FROM musicbrainz_searches"
+expect 405 "music automation is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/music/automation"
 # SSH logins, through the root action (not installed here: 502).
 expect_either 200 502 "ssh logins" -b "$JAR" "$B/api/server/ssh"
 expect 405 "ssh logins is GET only" -b "$JAR" -X POST -H "$J" -d '{}' "$B/api/server/ssh"

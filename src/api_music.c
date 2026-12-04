@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -28,6 +29,7 @@
 #include "arena.h"
 #include "art.h"
 #include "audit.h"
+#include "checks.h"
 #include "db.h"
 #include "dupes.h"
 #include "jobs.h"
@@ -451,7 +453,8 @@ fail:
  * id, the album key (the files' album and album artist), the planned
  * album fields (album_fields order), when it was first scanned, when
  * Navidrome added it and whether its album is starred there (NULL if
- * Navidrome does not have it: navidrome_songs, by path), then
+ * Navidrome does not have it: navidrome_songs, by path), the width of its
+ * first picture (NULL if none or not decoded), its extension, then
  * MUSIC_TAG_COLUMNS.
  */
 #define ALBUMS_SQL                                                                     \
@@ -460,14 +463,18 @@ fail:
     PLANNED_LIST("composer") ", t.added,"                                              \
     " (SELECT max(s.created) FROM navidrome_songs s WHERE s.path = t.path),"           \
     " (SELECT max(a.starred) FROM navidrome_songs s JOIN navidrome_albums a"           \
-    "  ON a.id = s.album_id WHERE s.path = t.path), " MUSIC_TAG_COLUMNS                \
+    "  ON a.id = s.album_id WHERE s.path = t.path),"                                  \
+    " (SELECT a.width FROM track_pictures p JOIN art a ON a.hash = p.hash"            \
+    "  WHERE p.track_id = t.id ORDER BY p.position LIMIT 1), t.ext, " MUSIC_TAG_COLUMNS \
     " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
     " t.album, t.id"
 #define ALBUMS_ADDED_COL (3 + (int)NALBUM_FIELDS)
 #define ALBUMS_ND_ADDED_COL (4 + (int)NALBUM_FIELDS)
 #define ALBUMS_STARRED_COL (5 + (int)NALBUM_FIELDS)
-#define ALBUMS_TAGS_COL (6 + (int)NALBUM_FIELDS)
+#define ALBUMS_WIDTH_COL (6 + (int)NALBUM_FIELDS)
+#define ALBUMS_EXT_COL (7 + (int)NALBUM_FIELDS)
+#define ALBUMS_TAGS_COL (8 + (int)NALBUM_FIELDS)
 
 /* What an album row says about its tracks, gathered track by track. */
 struct album_sum {
@@ -479,6 +486,8 @@ struct album_sum {
     long long added;              /* the newest track's first scan */
     long long nd_added;           /* the newest track's in Navidrome; 0 if none */
     int starred;                  /* Navidrome's album of a track is starred */
+    struct check_album checks;    /* what is worth a look (src/checks.h) */
+    int this_year;
     char cover[ART_HASH_LEN + 1]; /* "" if no track has a picture */
     int cover_front;              /* cover is a "Front Cover" */
 };
@@ -510,8 +519,9 @@ static cJSON *album_row(sqlite3_stmt *st)
     return row;
 }
 
-/* Ends an album row: what was gathered. 0, or -1 when out of memory. */
-static int album_end(const struct album_sum *a)
+/* Ends an album row: what was gathered, and its checks' warnings. 0, or
+ * -1 when out of memory. */
+static int album_end(struct album_sum *a)
 {
     cJSON *row = a->row;
     /* A mixed value is not the album's: the row shows none. */
@@ -521,7 +531,13 @@ static int album_end(const struct album_sum *a)
             !cJSON_ReplaceItemInObjectCaseSensitive(row, name, cJSON_CreateNull()))
             return -1;
     }
-    return cJSON_AddNumberToObject(row, "tracks", a->tracks) != NULL &&
+    unsigned warnings = checks_end(&a->checks, a->this_year);
+    cJSON *list = cJSON_AddArrayToObject(row, "warnings");
+    for (int i = 0; list != NULL && i < CHECK_COUNT; i++)
+        if ((warnings & (1u << i)) &&
+            !cJSON_AddItemToArray(list, cJSON_CreateString(check_name[i])))
+            list = NULL;
+    return list != NULL && cJSON_AddNumberToObject(row, "tracks", a->tracks) != NULL &&
                    cJSON_AddNumberToObject(row, "added", (double)a->added) != NULL &&
                    (a->nd_added > 0 ? cJSON_AddNumberToObject(row, "nd_added", (double)a->nd_added)
                                     : cJSON_AddNullToObject(row, "nd_added")) != NULL &&
@@ -551,6 +567,16 @@ static int new_album(sqlite3_stmt *st, const char **album, const char **artist, 
     return !same;
 }
 
+/* This year (UTC), for the check of dates after it. */
+static int current_year(void)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    if (now == (time_t)-1 || gmtime_r(&now, &tm) == NULL)
+        return 9999; /* no clock: no date is after it */
+    return tm.tm_year + 1900;
+}
+
 /*
  * GET /api/music/albums[?track=N]: every album (or the album of track N),
  * one row each: track (one of its tracks), the planned album fields
@@ -564,7 +590,8 @@ static int new_album(sqlite3_stmt *st, const char **album, const char **artist, 
  * tracks' pictures differ (mixed_art), added (when its newest track
  * was first scanned), nd_added (when Navidrome added its newest track;
  * null if Navidrome has none, as of the last sync) and starred (its
- * album is starred in Navidrome).
+ * album is starred in Navidrome), and warnings: the names of the checks
+ * it fails (src/checks.h), which break no rule.
  */
 void music_albums(struct request *req, struct response *res)
 {
@@ -588,6 +615,7 @@ void music_albums(struct request *req, struct response *res)
 
     struct album_sum a;
     memset(&a, 0, sizeof a);
+    int this_year = current_year();
     const char *key_album = NULL, *key_artist = NULL;
     while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
         if (new_album(st, &key_album, &key_artist, a.row == NULL)) {
@@ -595,6 +623,8 @@ void music_albums(struct request *req, struct response *res)
                 break;
             memset(&a, 0, sizeof a);
             a.all_compilation = 1;
+            a.this_year = this_year;
+            checks_begin(&a.checks);
             a.row = album_row(st);
             const char *k1 = (const char *)sqlite3_column_text(st, 1);
             const char *k2 = (const char *)sqlite3_column_text(st, 2);
@@ -637,6 +667,9 @@ void music_albums(struct request *req, struct response *res)
         long long nd_added = sqlite3_column_int64(st, ALBUMS_ND_ADDED_COL);
         a.nd_added = nd_added > a.nd_added ? nd_added : a.nd_added;
         a.starred |= sqlite3_column_type(st, ALBUMS_STARRED_COL) != SQLITE_NULL;
+        const char *ext = (const char *)sqlite3_column_text(st, ALBUMS_EXT_COL);
+        checks_track(&a.checks, &t, ext != NULL ? ext : "",
+                     sqlite3_column_int(st, ALBUMS_WIDTH_COL));
         a.changed |= changed;
         a.missing |= missing;
         a.invalid |= invalid;
@@ -1389,6 +1422,21 @@ void music_queue(struct request *req, struct response *res)
     "SELECT " c " AS value, count(*) AS tracks FROM p WHERE " c " IS NOT NULL GROUP BY " c
 #define LIST_NAME(f) \
     "SELECT value, count(DISTINCT track_id) AS tracks FROM pv WHERE field = '" f "' GROUP BY value"
+/* One person spelled more than one way across the artist, album artist and
+ * composer fields (a group in one field only is in that field's list):
+ * key, field, value, tracks. */
+#define PEOPLE_DUPES                                                                         \
+    PLANNED_CTE ", v AS (" ONE_FIELD("artist") " UNION ALL " ONE_FIELD("albumartist")        \
+    "  UNION ALL SELECT 'composer' AS field, value, count(DISTINCT track_id) AS tracks"      \
+    "  FROM pv WHERE field = 'composer' GROUP BY value),"                                     \
+    " keyed AS (SELECT dupe_key(value) AS k, field, value, tracks FROM v),"                  \
+    " g AS (SELECT k FROM keyed WHERE k IS NOT NULL GROUP BY k"                               \
+    "  HAVING count(DISTINCT value) > 1 AND count(DISTINCT field) > 1)"                       \
+    " SELECT keyed.k AS key, keyed.field, keyed.value, keyed.tracks FROM keyed JOIN g USING (k)" \
+    " ORDER BY keyed.k, keyed.value, keyed.field LIMIT ?1"
+#define ONE_FIELD(c) \
+    "SELECT '" c "' AS field, " c " AS value, count(*) AS tracks FROM p WHERE " c " IS NOT NULL" \
+    " GROUP BY " c
 
 /*
  * Adds name: {"rows": [...], "more": bool} to obj, the first max rows of
@@ -1427,13 +1475,14 @@ static int add_list(cJSON *obj, const char *name, const char *sql, int ncols, in
 /*
  * GET /api/music/duplicates: possible duplicates, by the planned tags.
  * Two names are the same when their keys are (src/dupes.h).
- * -> 200 {"tracks": {"trackid", "isrc", "title"},
- *         "albums": {"albumid", "barcode", "name", "title"},
- *         "names": {"artist", "albumartist", "composer", "genre"}}
+ * -> 200 {"tracks": {"trackid", "title"},
+ *         "albums": {"albumid", "name"},
+ *         "names": {"artist", "albumartist", "composer", "genre", "people"}}
  * each {"rows": [...], "more": bool}, the rows of a group together (key).
- * tracks: the same MusicBrainz track id, ISRC, artist and title; albums:
- * the same MusicBrainz album id, barcode, album and album artist, album
- * with album artists that differ.
+ * tracks: the same MusicBrainz track id, artist and title; albums: the
+ * same MusicBrainz album id, album and album artist (in several folders);
+ * people: one name spelled several ways across artist, album artist and
+ * composer (rows: key, field, value, tracks).
  */
 void music_duplicates(struct request *req, struct response *res)
 {
@@ -1443,18 +1492,16 @@ void music_duplicates(struct request *req, struct response *res)
         int ncols;
     } lists[] = {
         { "tracks", "trackid", TRACK_DUPES("dupe_key(musicbrainz_trackid)"), 7 },
-        { "tracks", "isrc", TRACK_DUPES("dupe_key(isrc)"), 7 },
         { "tracks", "title", TRACK_DUPES("dupe_key(artist) || ' ' || dupe_key(title)"), 7 },
         { "albums", "albumid", ALBUM_DUPES("dupe_key(musicbrainz_albumid)", "count(*) > 1"), 6 },
-        { "albums", "barcode", ALBUM_DUPES("dupe_key(barcode)", "count(*) > 1"), 6 },
         { "albums", "name",
           ALBUM_DUPES("dupe_key(album) || ' ' || coalesce(dupe_key(albumartist), '')",
                       "count(*) > 1"), 6 },
-        { "albums", "title", ALBUM_DUPES("dupe_key(album)", "count(DISTINCT ak) > 1"), 6 },
         { "names", "artist", NAME_DUPES(ONE_NAME("artist")), 3 },
         { "names", "albumartist", NAME_DUPES(ONE_NAME("albumartist")), 3 },
         { "names", "composer", NAME_DUPES(LIST_NAME("composer")), 3 },
         { "names", "genre", NAME_DUPES(LIST_NAME("genre")), 3 },
+        { "names", "people", PEOPLE_DUPES, 4 },
     };
     int rc = dupes_register(music_db);
     if (rc != SQLITE_OK) {
@@ -2354,18 +2401,6 @@ static void run_fix(struct response *res, const char *what, const char *find_sql
     " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"  \
     " t.album, t.id"
 
-/* Splits the genres at the delimiter (ctx); 2 when the album has a genre
- * from somewhere else that breaks the rules. */
-static int split_fix(const struct tags *t, const void *ctx, struct edit *e)
-{
-    e->field = TAG_GENRE;
-    int found = tags_split_genres(&t->value[TAG_GENRE], *(const char *)ctx, &e->value);
-    if (found <= 0)
-        return found;
-    e->stored = music_values_json(&e->value);
-    return e->stored != NULL ? 1 : -1;
-}
-
 /* Reads the optional "dry" of a fix's body into *dry (absent: 0). 1, or 0
  * after replying 400. */
 static int fix_dry(const cJSON *body, struct response *res, int *dry)
@@ -2377,32 +2412,6 @@ static int fix_dry(const cJSON *body, struct response *res, int *dry)
     if (err != NULL)
         json_error(res, 400, err);
     return err == NULL;
-}
-
-/*
- * POST /api/music/fix/split-genres {"delimiter": "," | ";" | ":", dry?}:
- * in every album with a planned genre that holds the delimiter, splits
- * each such genre into several (tags_split_genres()). An album whose
- * genres would then break the rules is left alone. -> run_fix()
- */
-void music_fix_split(struct request *req, struct response *res)
-{
-    cJSON *body = json_body(req, res);
-    if (body == NULL)
-        return;
-    const char *d = NULL;
-    if (json_get_string(body, "delimiter", 1, 1, &d) != NULL || strchr(",;:", d[0]) == NULL) {
-        json_error(res, 400, "'delimiter' must be one of , ; :");
-        return;
-    }
-    int dry;
-    if (!fix_dry(body, res, &dry))
-        return;
-    run_fix(res, "splitting genres",
-            PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE EXISTS"
-            " (SELECT 1 FROM pv WHERE pv.track_id = t.id AND pv.field = 'genre'"
-            "  AND instr(pv.value, ?1) > 0)" FIX_ORDER,
-            d, split_fix, d, dry);
 }
 
 /* The album artist as the only composer, unless the track is a
@@ -2440,9 +2449,84 @@ void music_fix_composers(struct request *req, struct response *res)
             NULL, composer_fix, NULL, dry);
 }
 
-/* ---- fixes: stray tags --------------------------------------------------- */
+/* The date cut to the year it starts with (tags_year()); 2 when it does
+ * not start with one. */
+static int year_fix(const struct tags *t, const void *ctx, struct edit *e)
+{
+    (void)ctx;
+    const struct tag_values *d = &t->value[TAG_DATE];
+    if (d->n == 0)
+        return 0;
+    char year[5];
+    int r = tags_year(d->v[0], year);
+    if (r <= 0)
+        return r == 0 ? 0 : 2;
+    char *y = arena_strndup(year, 4);
+    const char **v = arena_alloc(sizeof *v);
+    if (y == NULL || v == NULL)
+        return -1;
+    v[0] = y;
+    e->field = TAG_DATE;
+    e->value.n = 1;
+    e->value.v = v;
+    e->stored = y;
+    return 1;
+}
 
-#define MAX_STRAY_LIST 500 /* albums listed by the dry run, each list */
+/*
+ * POST /api/music/fix/years {dry?}: in every album with a planned date that
+ * is more than a year ("2011-05-03"), keeps only the year it starts with;
+ * an album with a date that does not start with one is left alone.
+ * -> run_fix()
+ */
+void music_fix_years(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    int dry;
+    if (body == NULL || !fix_dry(body, res, &dry))
+        return;
+    run_fix(res, "dates to years",
+            "SELECT t.id, t.album, t.albumartist FROM tracks t WHERE length(t.date) <> 4"
+            " OR EXISTS (SELECT 1 FROM changes c WHERE c.state = 'pending'"
+            "  AND c.track_id = t.id AND c.field = 'date')" FIX_ORDER,
+            NULL, year_fix, NULL, dry);
+}
+
+/* Compilation "1" for a track that is not marked one (the find SQL picks
+ * the albums whose tracks have several artists). */
+static int compilation_fix(const struct tags *t, const void *ctx, struct edit *e)
+{
+    (void)ctx;
+    static const char *one[] = { "1" };
+    const struct tag_values *c = &t->value[TAG_COMPILATION];
+    if (c->n == 1 && strcmp(c->v[0], "1") == 0)
+        return 0;
+    e->field = TAG_COMPILATION;
+    e->value.n = 1;
+    e->value.v = one;
+    e->stored = "1";
+    return 1;
+}
+
+/*
+ * POST /api/music/fix/compilations {dry?}: marks as a compilation every
+ * album whose tracks have several planned artists (case aside) and are
+ * not all marked one already. -> run_fix()
+ */
+void music_fix_compilations(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    int dry;
+    if (body == NULL || !fix_dry(body, res, &dry))
+        return;
+    run_fix(res, "compilations from artists",
+            PLANNED_CTE " SELECT t.id, t.album, t.albumartist FROM tracks t WHERE"
+            " (SELECT count(DISTINCT lower(p.artist)) FROM tracks u JOIN p ON p.id = u.id"
+            "  WHERE u.album IS t.album AND u.albumartist IS t.albumartist) > 1" FIX_ORDER,
+            NULL, compilation_fix, NULL, dry);
+}
+
+/* ---- fixes: stray tags --------------------------------------------------- */
 
 /* One album as the clean-up of stray tags sees it. */
 struct stray_album {
@@ -2469,18 +2553,15 @@ static const char *stray_refusal(const struct stray_album *a)
 /* Called for each album with stray tags; 0, or -1 to stop (logged). */
 typedef int (*stray_fn)(const struct stray_album *a, void *ctx);
 
-/* Every track (or those of the album of track ?1, if ?2 is 1) by album:
- * id, the album key, then MUSIC_TAG_COLUMNS. */
+/* The tracks of the album of track ?1: id, the album key, then
+ * MUSIC_TAG_COLUMNS. */
 #define STRAYS_SQL                                                                     \
     "SELECT t.id, t.album, t.albumartist, " MUSIC_TAG_COLUMNS                          \
-    " FROM tracks t WHERE ?2 = 0 OR (" SAME_ALBUM ")"                                  \
-    " ORDER BY t.albumartist COLLATE NOCASE, t.album COLLATE NOCASE, t.albumartist,"   \
-    " t.album, t.id"
+    " FROM tracks t WHERE" SAME_ALBUM " ORDER BY t.id"
 #define STRAYS_TAGS_COL 3
 
 /*
- * Goes through the albums (or the album of track one, if not 0) in the
- * order of the albums list and calls fn for each one whose files have
+ * Goes through the album of track one and calls fn if its files have
  * stray tags (the cache's), with whether its planned tags are all valid
  * and whether it has pending changes. 0, or -1 (logged).
  */
@@ -2488,10 +2569,8 @@ static int stray_albums(long long one, stray_fn fn, void *ctx)
 {
     sqlite3_stmt *st = db_prepare(music_db, STRAYS_SQL);
     sqlite3_stmt *pending = st != NULL ? db_prepare(music_db, PENDING_SQL) : NULL;
-    int rc = pending != NULL && sqlite3_bind_int64(st, 1, one) == SQLITE_OK &&
-                     sqlite3_bind_int(st, 2, one != 0) == SQLITE_OK
-                 ? SQLITE_ROW
-                 : SQLITE_ERROR;
+    int rc = pending != NULL && sqlite3_bind_int64(st, 1, one) == SQLITE_OK ? SQLITE_ROW
+                                                                            : SQLITE_ERROR;
     struct stray_album a;
     memset(&a, 0, sizeof a);
     int open = 0;
@@ -2543,76 +2622,12 @@ static int stray_albums(long long one, stray_fn fn, void *ctx)
     return rc == SQLITE_DONE ? 0 : -1;
 }
 
-/* Adds {track, album, albumartist, tracks, strays} for a to list, and
- * why if not NULL. 0, or -1 when out of memory. */
-static int add_stray_album(cJSON *list, const struct stray_album *a, const char *why)
-{
-    int oom;
-    const char *strays = tags_strays_text(a->strays, &oom);
-    cJSON *o = cJSON_CreateObject();
-    int ok = !oom && o != NULL && cJSON_AddItemToArray(list, o) &&
-             cJSON_AddNumberToObject(o, "track", (double)a->track) != NULL &&
-             (a->album != NULL ? cJSON_AddStringToObject(o, "album", a->album)
-                               : cJSON_AddNullToObject(o, "album")) != NULL &&
-             (a->albumartist != NULL ? cJSON_AddStringToObject(o, "albumartist", a->albumartist)
-                                     : cJSON_AddNullToObject(o, "albumartist")) != NULL &&
-             cJSON_AddNumberToObject(o, "tracks", a->with_strays) != NULL &&
-             cJSON_AddStringToObject(o, "strays", strays != NULL ? strays : "") != NULL &&
-             (why == NULL || cJSON_AddStringToObject(o, "why", why) != NULL);
-    if (!ok)
-        fprintf(stderr, "music: out of memory listing stray tags\n");
-    return ok ? 0 : -1;
-}
-
-/* What the dry run gathers. */
-struct stray_list {
-    cJSON *albums, *left_alone;
-    long albums_count, tracks, left_count;
-};
-
-/* stray_albums()'s fn for the dry run: lists a as cleaned or left alone. */
-static int list_stray_album(const struct stray_album *a, void *ctx)
-{
-    struct stray_list *l = ctx;
-    const char *why = stray_refusal(a);
-    if (why != NULL)
-        return l->left_count++ < MAX_STRAY_LIST ? add_stray_album(l->left_alone, a, why) : 0;
-    l->tracks += a->with_strays;
-    return l->albums_count++ < MAX_STRAY_LIST ? add_stray_album(l->albums, a, NULL) : 0;
-}
-
-/*
- * GET /api/music/strays: the dry run of the clean-up of stray tags. The
- * albums whose files have stray tags (the first 500 of each list, in the
- * order of the albums list): those it would clean (no pending change,
- * every planned tag valid) and those it leaves alone (why), each
- * {track, album, albumartist, tracks: those with stray tags, strays: the
- * stray tags they have, "DISC TRACKC"}; and how many in all.
- * -> 200 {albums, count, tracks, left_alone, left_count}
- */
-void music_strays(struct request *req, struct response *res)
-{
-    (void)req;
-    struct stray_list l = { 0 };
-    cJSON *out = cJSON_CreateObject();
-    l.albums = out != NULL ? cJSON_AddArrayToObject(out, "albums") : NULL;
-    l.left_alone = l.albums != NULL ? cJSON_AddArrayToObject(out, "left_alone") : NULL;
-    if (l.left_alone == NULL || stray_albums(0, list_stray_album, &l) != 0 ||
-        cJSON_AddNumberToObject(out, "count", (double)l.albums_count) == NULL ||
-        cJSON_AddNumberToObject(out, "tracks", (double)l.tracks) == NULL ||
-        cJSON_AddNumberToObject(out, "left_count", (double)l.left_count) == NULL) {
-        json_error(res, 500, "internal error");
-        return;
-    }
-    json_reply(res, 200, out);
-}
-
 /* What the clean-up does. */
 struct stray_run {
     sqlite3_stmt *queue;
     long long batch;
     long albums, queued, left;
-    const char *refused; /* one album was asked for and is left alone: why */
+    const char *refused; /* the album is left alone: why */
 };
 
 /* stray_albums()'s fn for the clean-up: queues the removal of the stray
@@ -2640,14 +2655,12 @@ static int queue_stray_album(const struct stray_album *a, void *ctx)
 }
 
 /*
- * POST /api/music/fix/strays {} | {"album": track id}: the clean-up of
- * stray tags, for every album or one. For each album whose files have
- * stray tags, no track a pending change and every planned tag valid,
- * queues, as one batch, a change that removes all the stray tags of each
- * of its tracks that has some; the others are left alone (counted). One
- * album that is left alone is refused (409, why). Nothing is written to
- * the files until the write service runs.
- * -> 200 {batch, albums, queued, left_alone}
+ * POST /api/music/fix/strays {"album": track id}: removes the stray tags
+ * of that track's album. If its files have stray tags, no track a pending
+ * change and every planned tag valid, queues, as one batch, a change that
+ * removes all the stray tags of each of its tracks that has some; else
+ * refuses (409, why). Nothing is written to the files until the write
+ * service runs. -> 200 {batch, queued}
  */
 void music_fix_strays(struct request *req, struct response *res)
 {
@@ -2655,15 +2668,13 @@ void music_fix_strays(struct request *req, struct response *res)
     if (body == NULL)
         return;
     long long album = 0;
-    if (cJSON_GetObjectItemCaseSensitive(body, "album") != NULL) {
-        const char *err = get_id(body, "album", &album);
-        if (err != NULL) {
-            json_error(res, 400, err);
-            return;
-        }
-        if (track_exists(res, album) != 1)
-            return;
+    const char *err = get_id(body, "album", &album);
+    if (err != NULL) {
+        json_error(res, 400, err);
+        return;
     }
+    if (track_exists(res, album) != 1)
+        return;
     int lock = lock_for_write(res);
     if (lock < 0)
         return;
@@ -2679,11 +2690,11 @@ void music_fix_strays(struct request *req, struct response *res)
     if (rc == 0)
         rc = stray_albums(album, queue_stray_album, &r);
     sqlite3_finalize(r.queue);
-    /* One album asked for: it must be cleaned (it has no stray tags when
-     * stray_albums() did not call back). */
-    const char *refused = album == 0 ? NULL
-                          : r.albums == 0 && r.left == 0 ? "this album has no stray tags"
-                                                         : r.left > 0 ? r.refused : NULL;
+    /* It must be cleaned (it has no stray tags when stray_albums() did not
+     * call back). */
+    const char *refused = r.albums == 0 && r.left == 0 ? "this album has no stray tags"
+                          : r.left > 0                 ? r.refused
+                                                       : NULL;
     if (rc == 0 && refused == NULL)
         rc = db_exec(music_db, "COMMIT");
     if ((rc != 0 || refused != NULL) && sqlite3_get_autocommit(music_db) == 0)
@@ -2700,9 +2711,7 @@ void music_fix_strays(struct request *req, struct response *res)
     }
     cJSON *out = cJSON_CreateObject();
     if (out == NULL || cJSON_AddNumberToObject(out, "batch", (double)r.batch) == NULL ||
-        cJSON_AddNumberToObject(out, "albums", (double)r.albums) == NULL ||
-        cJSON_AddNumberToObject(out, "queued", (double)r.queued) == NULL ||
-        cJSON_AddNumberToObject(out, "left_alone", (double)r.left) == NULL) {
+        cJSON_AddNumberToObject(out, "queued", (double)r.queued) == NULL) {
         json_error(res, 500, "internal error");
         return;
     }
@@ -3066,6 +3075,109 @@ void music_qobuz_start(struct request *req, struct response *res)
     snprintf(detail, sizeof detail, "{\"login\":%s,\"albums\":%d}", login != NULL ? "true" : "false",
              nurls);
     start_action(req, res, lock, rc, "qobuz", "nylm-qobuz.service", detail);
+}
+
+/* ---- automation --------------------------------------------------------- */
+
+/* What runs by itself: its id, its timer and service, and its failures as
+ * rows (at, note). */
+static const struct {
+    const char *id, *timer, *unit, *failures;
+} automated[] = {
+    { "scan", "nylm-music-scan.timer", "nylm-music-scan.service",
+      "SELECT coalesce(finished, requested) AS at, CASE WHEN state IN ('failed', 'incomplete')"
+      " THEN 'the scan ' || state ELSE failed || ' files or folders could not be read' END AS note"
+      " FROM scans WHERE state IN ('failed', 'incomplete') OR failed > 0" },
+    { "musicbrainz-ids", "nylm-musicbrainz-ids.timer", "nylm-musicbrainz@ids.service",
+      "SELECT looked AS at, note FROM musicbrainz_searches WHERE state = 'failed'" },
+    { "musicbrainz-genres", "nylm-musicbrainz-genres.timer", "nylm-musicbrainz@genres.service",
+      "SELECT looked AS at, note FROM musicbrainz_lookups WHERE state = 'failed'" },
+    { "navidrome-sync", "nylm-navidrome-sync.timer", "nylm-navidrome-sync.service",
+      "SELECT coalesce(finished, started) AS at, note FROM navidrome_scans"
+      " WHERE reason = 'sync' AND state = 'failed'" },
+};
+#define NAUTOMATED (sizeof automated / sizeof automated[0])
+#define FAILURE_DAYS 7 /* failures counted, back from now */
+
+/* Adds to task its failures of the last FAILURE_DAYS (failures, and the
+ * latest's time and note: last_failure, note; null if none) from sql. 0,
+ * or -1 (logged). */
+static int add_failures(cJSON *task, const char *sql)
+{
+    char query[1024];
+    int n = snprintf(query, sizeof query,
+                     "WITH f AS (%s), r AS (SELECT * FROM f WHERE at > unixepoch() - %d * 86400)"
+                     " SELECT count(*) AS failures, max(at) AS last_failure,"
+                     " (SELECT note FROM r ORDER BY at DESC LIMIT 1) AS note FROM r",
+                     sql, FAILURE_DAYS);
+    sqlite3_stmt *st = n > 0 && (size_t)n < sizeof query ? db_prepare(music_db, query) : NULL;
+    int rc = st != NULL ? sqlite3_step(st) : SQLITE_ERROR;
+    cJSON *row = rc == SQLITE_ROW ? json_row(st, 3) : NULL;
+    int ok = row != NULL;
+    cJSON *item;
+    while (ok && (item = row->child) != NULL)
+        ok = cJSON_AddItemToObject(task, item->string, cJSON_DetachItemViaPointer(row, item));
+    if (rc != SQLITE_ROW)
+        db_log_error(music_db, "automation: failures");
+    sqlite3_finalize(st);
+    return ok ? 0 : -1;
+}
+
+/*
+ * GET /api/music/automation: what runs by itself, each {id, timer: its
+ * timer's state (jobs_timers(): enabled, next, last_trigger), job: its
+ * service's state (jobs_state()), failures, last_failure, note: of the
+ * last 7 days}; and the DAPs set to sync when plugged in, each {uuid,
+ * name, last: when it was last plugged in (the audit table's
+ * dap-autosync), result}.
+ */
+void music_automation(struct request *req, struct response *res)
+{
+    (void)req;
+    const char *timers[NAUTOMATED], *units[NAUTOMATED];
+    for (size_t i = 0; i < NAUTOMATED; i++) {
+        timers[i] = automated[i].timer;
+        units[i] = automated[i].unit;
+    }
+    cJSON *timer = jobs_timers(timers, NAUTOMATED);
+    cJSON *job = timer != NULL ? jobs_state(units, NAUTOMATED) : NULL;
+    if (job == NULL) {
+        json_error(res, 500, "can not read the timers' and services' state; see the server log");
+        return;
+    }
+    cJSON *out = cJSON_CreateObject();
+    cJSON *tasks = out != NULL ? cJSON_AddArrayToObject(out, "tasks") : NULL;
+    int ok = tasks != NULL;
+    for (size_t i = 0; ok && i < NAUTOMATED; i++) {
+        cJSON *t = cJSON_CreateObject();
+        ok = t != NULL && cJSON_AddItemToArray(tasks, t) &&
+             cJSON_AddStringToObject(t, "id", automated[i].id) != NULL &&
+             cJSON_AddItemToObject(t, "timer", cJSON_DetachItemFromArray(timer, 0)) &&
+             cJSON_AddItemToObject(t, "job", cJSON_DetachItemFromArray(job, 0)) &&
+             add_failures(t, automated[i].failures) == 0;
+    }
+    cJSON *daps = ok ? cJSON_AddArrayToObject(out, "daps") : NULL;
+    sqlite3_stmt *st = daps != NULL ? db_prepare(music_db,
+        "SELECT d.uuid, d.name,"
+        " (SELECT a.at FROM audit a WHERE a.action = 'dap-autosync'"
+        "  AND a.detail = json_object('uuid', d.uuid) ORDER BY a.id DESC LIMIT 1) AS last,"
+        " (SELECT a.result FROM audit a WHERE a.action = 'dap-autosync'"
+        "  AND a.detail = json_object('uuid', d.uuid) ORDER BY a.id DESC LIMIT 1) AS result"
+        " FROM daps d WHERE d.auto = 1 ORDER BY d.name") : NULL;
+    int rc = st != NULL ? SQLITE_ROW : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        cJSON *row = json_row(st, 4);
+        if (row == NULL || !cJSON_AddItemToArray(daps, row))
+            rc = SQLITE_NOMEM;
+    }
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "automation: DAPs");
+    sqlite3_finalize(st);
+    if (!ok || rc != SQLITE_DONE) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
 }
 
 /* ---- MusicBrainz ------------------------------------------------------- */
