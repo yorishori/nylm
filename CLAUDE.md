@@ -35,7 +35,9 @@ If a rule blocks the task, stop and ask the user; do not work around it.
    (approved) OpenSSL libssl, linked into `nylm-qobuz`, (approved
    2026-10-05) `nylm-musicbrainz` and (approved 2026-10-19) the server, for
    HTTPS only; `install.sh` runs the `openssl` command to make the
-   certificate; and (approved 2026-11-26) zlib (`zlib`), for gzip answers.
+   certificate; and (approved 2026-11-26) zlib (`zlib`), for gzip answers;
+   and (approved 2026-12-05) the `ffmpeg` command, run by the
+   `nylm music-bpm` job only, to decode audio for its BPM.
    (approved) The server app's actions and jobs run these distro tools:
    `smartmontools`, `wireguard-tools`, `zstd`, and `rsync` for copying
    backups to a PC.
