@@ -45,7 +45,7 @@ iface_cidr() {
 
 step "packages"
 pacman -S --needed --noconfirm gcc make openssl sqlite cjson taglib libjpeg-turbo libpng zlib \
-    smartmontools wireguard-tools zstd rsync \
+    smartmontools wireguard-tools zstd rsync ffmpeg \
     sudo curl iproute2 util-linux
 
 step "build and test"

@@ -646,6 +646,16 @@ const char *const music_migrations[] = {
     "CREATE UNIQUE INDEX dap_items_once ON dap_items (uuid, kind, coalesce(album, ''),"
     "    coalesce(albumartist, ''), coalesce(track_id, 0), coalesce(playlist, ''));"
     "ALTER TABLE daps ADD COLUMN capacity INTEGER;",
+
+    /* 23: the BPM found in each track's audio by `nylm music-bpm`
+     * (src/bpm.h): bpm NULL when none was (note says why), analysed when. A
+     * track is analysed once; it goes with its track. */
+    "CREATE TABLE bpm_results ("
+    "    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,"
+    "    bpm      INTEGER CHECK (bpm IS NULL OR bpm BETWEEN 60 AND 200),"
+    "    analysed INTEGER NOT NULL DEFAULT (unixepoch()),"
+    "    note     TEXT    NOT NULL DEFAULT ''"
+    ") STRICT;",
 };
 
 const int music_migration_count = sizeof music_migrations / sizeof music_migrations[0];

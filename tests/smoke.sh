@@ -840,6 +840,7 @@ for route in "GET /api/music" "GET /api/music/albums" "GET /api/music/album?trac
              "GET /api/music/qobuz" "POST /api/music/qobuz/start" "GET /api/music/duplicates" \
              "POST /api/music/merge" "GET /api/music/names?field=genre" "POST /api/music/rename" \
              "POST /api/music/remove" "POST /api/music/fix/years" "POST /api/music/fix/compilations" \
+             "POST /api/music/fix/bpm" "GET /api/music/bpm" "POST /api/music/bpm/start" \
              "POST /api/music/fix/composers" \
              "POST /api/music/fix/strays" "GET /api/music/musicbrainz" \
              "POST /api/music/musicbrainz/start" "GET /api/music/navidrome" \
@@ -1925,6 +1926,57 @@ post "discard the fixes"       200 /api/music/discard '{"all":true}'
 sqlite3 "$MDB" "PRAGMA foreign_keys = ON; DELETE FROM tracks WHERE album GLOB 'Fix [0-9][0-9]'"
 query "0" "no values of removed tracks are left" \
     "SELECT count(*) FROM track_values WHERE track_id NOT IN (SELECT id FROM tracks)"
+
+# BPM from the audio: ffmpeg decodes, nylm finds the beat (src/bpm.h). A
+# click track at 120 BPM, 20 s; the other files are too short for a beat.
+mkdir -p "$M/bpm"
+ffmpeg -nostdin -hide_banner -loglevel error -f lavfi \
+    -i "aevalsrc=0.7*sin(2*PI*1000*mod(t\,0.5))*exp(-60*mod(t\,0.5)):s=44100:d=20" \
+    -metadata title=Click -metadata album=Clicks -metadata albumartist=Clicker \
+    "$M/bpm/click.flac"
+service 0 "scan the click track" music-scan
+CLICK=$(sqlite3 "$MDB" "SELECT id FROM tracks WHERE path = '$M/bpm/click.flac'")
+BS=/api/music/bpm
+expect 200 "bpm, before"       -b "$JAR" "$B$BS"
+expect_body '"analysed":0,"found":0,' "nothing analysed yet"
+expect_body '"job":{"unit":"nylm-music-bpm.service",' "its job"
+expect_body '"none_found":[]}' "nothing without a beat yet"
+post "bpm start no password"   400 $BS/start '{}'
+post "bpm start wrong password" 403 $BS/start '{"password":"nope"}'
+expect 415 "bpm start needs json" -b "$JAR" -d '{"password":"x"}' "$B$BS/start"
+post "bpm start, no action here" 500 $BS/start "{$PW}"
+query "music-bpm|{}|failed: the action did not start the service" "the start is recorded" \
+    "SELECT action, detail, result FROM audit ORDER BY id DESC LIMIT 1"
+flock "$LOCK" sleep 2 &
+LOCKER=$!
+sleep 0.3
+service 1 "music-bpm while the library is busy" music-bpm
+logged "the library is busy" "it says why"
+wait "$LOCKER"
+service 0 "music-bpm" music-bpm
+logged "a BPM found for 1" "the click track's beat found"
+query "120" "120 BPM" "SELECT bpm FROM bpm_results WHERE track_id = $CLICK"
+query "shorter than 10 seconds" "a short file: none, and why" \
+    "SELECT note FROM bpm_results WHERE bpm IS NULL LIMIT 1"
+service 0 "music-bpm again: nothing left" music-bpm
+logged "0 tracks analysed" "each track once"
+expect 200 "bpm, after"        -b "$JAR" "$B$BS"
+expect_body '"found":1,"to_analyse":0,' "found, nothing left"
+expect_body '"note":"shorter than 10 seconds"}' "the tracks without a beat listed"
+FB=/api/music/fix/bpm
+post "bpm fix dry text"        400 $FB '{"dry":"yes"}'
+post "bpm fix, dry run"        200 $FB '{"dry":true}'
+expect_body "\"changes\":[{\"track\":$CLICK,\"album\":\"Clicks\",\"albumartist\":\"Clicker\",\"tracks\":1,\"value\":\"120\"}]" "what it would queue"
+query "0" "the dry run queues nothing" "SELECT count(*) FROM changes WHERE field = 'bpm' AND state = 'pending'"
+post "bpm fix"                 200 $FB '{}'
+query "120" "queued as an edit" "SELECT value FROM changes WHERE track_id = $CLICK AND field = 'bpm' AND state = 'pending'"
+post "bpm fix again"           200 $FB '{}'
+expect_body '"albums":0,"queued":0' "a planned BPM is not changed"
+post "discard the bpm"         200 /api/music/discard '{"all":true}'
+rm -r "$M/bpm"
+service 0 "scan without the click track" music-scan
+query "0" "its result goes with the track" "SELECT count(*) FROM bpm_results WHERE track_id = $CLICK"
+sqlite3 "$MDB" "DELETE FROM bpm_results"
 
 # The clean-up of stray tags. Albums of the cache only, by Strayer, every
 # tag valid: A (two tracks, one with stray tags), B (stray tags, a pending

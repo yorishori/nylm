@@ -2201,11 +2201,11 @@ void music_discard(struct request *req, struct response *res)
 #define FIX_SKIPPED 50  /* albums left alone named in the reply, at most */
 
 /*
- * What a fix makes of one track's planned tags t: 1 and e filled (the
+ * What a fix makes of track id's planned tags t: 1 and e filled (the
  * edit; e->track is set by the caller), 0 if the track needs none, 2 if
- * its album must be left alone, -1 when out of memory.
+ * its album must be left alone, -1 on error (out of memory; logged).
  */
-typedef int (*fix_fn)(const struct tags *t, const void *ctx, struct edit *e);
+typedef int (*fix_fn)(const struct tags *t, long long id, const void *ctx, struct edit *e);
 
 /* 1 if a and b (either may be NULL) are the same text. */
 static int same_text(const char *a, const char *b)
@@ -2264,7 +2264,7 @@ static long long fix_album(const struct fix_track *t, long long n, fix_fn fn, co
         if (sqlite3_bind_int64(track, 1, t[i].id) == SQLITE_OK &&
             sqlite3_step(track) == SQLITE_ROW &&
             planned_tags(track, 0, t[i].id, pending, &tags, &changed) == 0)
-            r = fn(&tags, ctx, &edits[k]);
+            r = fn(&tags, t[i].id, ctx, &edits[k]);
         sqlite3_reset(track);
         if (r < 0)
             return -1;
@@ -2411,8 +2411,9 @@ static int fix_dry(const cJSON *body, struct response *res, int *dry)
 
 /* The album artist as the only composer, unless the track is a
  * compilation; 2 when it has no album artist. */
-static int composer_fix(const struct tags *t, const void *ctx, struct edit *e)
+static int composer_fix(const struct tags *t, long long id, const void *ctx, struct edit *e)
 {
+    (void)id;
     (void)ctx;
     const struct tag_values *c = &t->value[TAG_COMPILATION];
     const struct tag_values *a = &t->value[TAG_ALBUMARTIST];
@@ -2446,8 +2447,9 @@ void music_fix_composers(struct request *req, struct response *res)
 
 /* The date cut to the year it starts with (tags_year()); 2 when it does
  * not start with one. */
-static int year_fix(const struct tags *t, const void *ctx, struct edit *e)
+static int year_fix(const struct tags *t, long long id, const void *ctx, struct edit *e)
 {
+    (void)id;
     (void)ctx;
     const struct tag_values *d = &t->value[TAG_DATE];
     if (d->n == 0)
@@ -2489,8 +2491,9 @@ void music_fix_years(struct request *req, struct response *res)
 
 /* Compilation "1" for a track that is not marked one (the find SQL picks
  * the albums whose tracks have several artists). */
-static int compilation_fix(const struct tags *t, const void *ctx, struct edit *e)
+static int compilation_fix(const struct tags *t, long long id, const void *ctx, struct edit *e)
 {
+    (void)id;
     (void)ctx;
     static const char *one[] = { "1" };
     const struct tag_values *c = &t->value[TAG_COMPILATION];
@@ -2519,6 +2522,65 @@ void music_fix_compilations(struct request *req, struct response *res)
             " (SELECT count(DISTINCT lower(p.artist)) FROM tracks u JOIN p ON p.id = u.id"
             "  WHERE u.album IS t.album AND u.albumartist IS t.albumartist) > 1" FIX_ORDER,
             NULL, compilation_fix, NULL, dry);
+}
+
+/* bpm_fix()'s ctx: "SELECT bpm FROM bpm_results WHERE track_id = ? AND
+ * bpm IS NOT NULL". */
+struct bpm_ctx {
+    sqlite3_stmt *found;
+};
+
+/* The BPM `nylm music-bpm` found for track id, for a track without a
+ * planned BPM. */
+static int bpm_fix(const struct tags *t, long long id, const void *ctx, struct edit *e)
+{
+    const struct bpm_ctx *c = ctx;
+    sqlite3_stmt *st = c->found;
+    if (t->value[TAG_BPM].n > 0)
+        return 0;
+    int rc = sqlite3_bind_int64(st, 1, id) == SQLITE_OK ? sqlite3_step(st) : SQLITE_ERROR;
+    int bpm = rc == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0;
+    sqlite3_reset(st);
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+        db_log_error(music_db, "fix: bpm");
+        return -1;
+    }
+    if (rc == SQLITE_DONE)
+        return 0;
+    char *text = arena_alloc(8);
+    const char **v = arena_alloc(sizeof *v);
+    if (text == NULL || v == NULL)
+        return -1;
+    snprintf(text, 8, "%d", bpm);
+    v[0] = text;
+    e->field = TAG_BPM;
+    e->value.n = 1;
+    e->value.v = v;
+    e->stored = text;
+    return 1;
+}
+
+/*
+ * POST /api/music/fix/bpm {dry?}: gives every track without a planned BPM
+ * the one `nylm music-bpm` found in its audio (src/bpm.h). -> run_fix()
+ */
+void music_fix_bpm(struct request *req, struct response *res)
+{
+    cJSON *body = json_body(req, res);
+    int dry;
+    if (body == NULL || !fix_dry(body, res, &dry))
+        return;
+    struct bpm_ctx c = { db_prepare(music_db,
+        "SELECT bpm FROM bpm_results WHERE track_id = ? AND bpm IS NOT NULL") };
+    if (c.found == NULL) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    run_fix(res, "BPM from the audio",
+            "SELECT t.id, t.album, t.albumartist FROM tracks t JOIN bpm_results r"
+            " ON r.track_id = t.id WHERE r.bpm IS NOT NULL" FIX_ORDER,
+            NULL, bpm_fix, &c, dry);
+    sqlite3_finalize(c.found);
 }
 
 /* ---- fixes: stray tags --------------------------------------------------- */
@@ -3336,6 +3398,73 @@ void music_musicbrainz_start(struct request *req, struct response *res)
     start_action(req, res, lock, 0, "musicbrainz",
                  ids ? "nylm-musicbrainz@ids.service" : "nylm-musicbrainz@genres.service",
                  ids ? "{\"what\":\"ids\"}" : "{\"what\":\"genres\"}");
+}
+
+/*
+ * GET /api/music/bpm: the BPM analysis: its job's state (job), the tracks,
+ * those with a BPM (planned or in the files), those analysed, with a BPM
+ * found, and those still to analyse (no BPM, not analysed); and the
+ * latest 20 it found none for (track, album, albumartist, title, note).
+ */
+void music_bpm_state(struct request *req, struct response *res)
+{
+    (void)req;
+    static const char *const unit[] = { "nylm-music-bpm.service" };
+    cJSON *job = jobs_state(unit, 1);
+    if (job == NULL) {
+        json_error(res, 500, "can not read the job's state; see the server log");
+        return;
+    }
+    sqlite3_stmt *st = db_prepare(music_db,
+        "SELECT (SELECT count(*) FROM tracks) AS tracks,"
+        " (SELECT count(*) FROM tracks t WHERE t.bpm IS NOT NULL OR EXISTS (SELECT 1 FROM"
+        "  changes c WHERE c.state = 'pending' AND c.track_id = t.id AND c.field = 'bpm'"
+        "  AND c.value <> '')) AS with_bpm,"
+        " (SELECT count(*) FROM bpm_results) AS analysed,"
+        " (SELECT count(*) FROM bpm_results WHERE bpm IS NOT NULL) AS found,"
+        " (SELECT count(*) FROM tracks t WHERE t.bpm IS NULL AND NOT EXISTS (SELECT 1 FROM"
+        "  bpm_results r WHERE r.track_id = t.id) AND NOT EXISTS (SELECT 1 FROM changes c"
+        "  WHERE c.state = 'pending' AND c.track_id = t.id AND c.field = 'bpm')) AS to_analyse");
+    sqlite3_stmt *none = st != NULL ? db_prepare(music_db,
+        "SELECT t.id AS track, t.album, t.albumartist, t.title, r.note FROM bpm_results r"
+        " JOIN tracks t ON t.id = r.track_id WHERE r.bpm IS NULL"
+        " ORDER BY r.analysed DESC, t.path LIMIT 20") : NULL;
+    int rc = none != NULL ? sqlite3_step(st) : SQLITE_ERROR;
+    cJSON *out = rc == SQLITE_ROW ? json_row(st, 5) : NULL;
+    cJSON *list = out != NULL && cJSON_AddItemToObject(out, "job", cJSON_DetachItemFromArray(job, 0))
+                      ? cJSON_AddArrayToObject(out, "none_found")
+                      : NULL;
+    rc = list != NULL ? SQLITE_ROW : SQLITE_ERROR;
+    while (rc == SQLITE_ROW && (rc = sqlite3_step(none)) == SQLITE_ROW) {
+        cJSON *row = json_row(none, 5);
+        if (row == NULL || !cJSON_AddItemToArray(list, row))
+            rc = SQLITE_NOMEM;
+    }
+    if (rc != SQLITE_DONE)
+        db_log_error(music_db, "bpm state");
+    sqlite3_finalize(st);
+    sqlite3_finalize(none);
+    if (rc != SQLITE_DONE) {
+        json_error(res, 500, "internal error");
+        return;
+    }
+    json_reply(res, 200, out);
+}
+
+/*
+ * POST /api/music/bpm/start {password}: starts nylm-music-bpm.service,
+ * which finds the BPM of the tracks without one in their audio (it reads
+ * the files, writes none). -> 202
+ */
+void music_bpm_start(struct request *req, struct response *res)
+{
+    cJSON *body = password_checked(req, res);
+    if (body == NULL)
+        return;
+    int lock = lock_for_write(res);
+    if (lock < 0)
+        return;
+    start_action(req, res, lock, 0, "music-bpm", "nylm-music-bpm.service", "{}");
 }
 
 /*

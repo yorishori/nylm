@@ -869,6 +869,7 @@ const ACTION_TEXT = {
   backup: "Backup",
   "music-scan": "Library scan",
   "music-save": "Save tags to the files",
+  "music-bpm": "BPM analysis",
   "music-write": "Write tags to the files",
   "music-move": "Move files",
   "music-upload": "Upload",

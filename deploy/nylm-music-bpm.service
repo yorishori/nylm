@@ -1,0 +1,18 @@
+[Unit]
+Description=nylm BPM analysis
+Documentation=file:///usr/local/share/nylm/README.md
+
+# Started from the web app (root action job-start) or by hand:
+#   sudo systemctl start nylm-music-bpm
+# ffmpeg decodes the start of each track without a BPM; nylm finds its
+# tempo and keeps it in its music database, for the Library's Fixes to
+# queue. Reads the music files; writes none.
+[Service]
+Type=oneshot
+User=nylm
+Group=nylm
+EnvironmentFile=/etc/nylm.conf
+ExecStart=/usr/local/bin/nylm music-bpm
+WorkingDirectory=/var/lib/nylm
+Nice=10
+IOSchedulingClass=idle
