@@ -380,6 +380,10 @@ button.square { cursor: pointer; }
   .year-grid .square { border-radius: 6px; }
   .year-legend .square { border-radius: 3px; }
   .ticks, .plants { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  /* Beside the weeks there is room for one plant a row: its care under its name. */
+  .year-layout .plants { grid-template-columns: minmax(0, 1fr); }
+  .year-layout .plant-row { grid-template-columns: minmax(0, 1fr); }
+  .year-layout .plant-next { justify-content: flex-start; }
 }
 
 /* ---- phone ----------------------------------------------------------------- */
