@@ -314,8 +314,7 @@ never moves a file: that is Files, a job of its own. Albums finds an
 album: a search (album, album artist, year, genres, composers), a filter
 (all, needs work, not saved, no genre, no cover, new) and an order (A-Z,
 newest, by year); each opens its page. The album page also has buttons that search RateYourMusic, Wikipedia and MusicBrainz for it
-(in a new tab), Change cover… under the cover (and Use this cover on all
-tracks while the tracks' pictures differ), Remove stray tags at the foot
+(in a new tab), Change cover… and Write to every track… under the cover, Remove stray tags at the foot
 of the album's form when its files have some, a read-only ★ on what is
 starred in Navidrome, and every track with every tag, edited in place, under an album line
 that sets a tag for every track at once (not the tags each track has its
@@ -455,10 +454,10 @@ A new album cover is a JPEG of at most 700 KiB, sent as base64 in JSON
 (`POST /api/music/cover`; the browser scales it down first). The server
 checks only that it is base64 and starts like a JPEG, stores it in the
 art folder, and queues a `picture` change (its hash) for every track of
-the album. A picture already stored can be used the same way by its hash
-(`{album, hash}`, Use this cover on all tracks) when it is a JPEG of at
-most 700 KiB, as it is; any other the browser makes a JPEG and sends like
-an upload. The write service checks that the stored bytes still have
+the album. Write to every track… makes the album's cover a new JPEG the
+same way and sends it like an upload: as new bytes it is written into
+every track, also those that hold the old ones (a picture with the same
+hash is never written again). The write service checks that the stored bytes still have
 that hash and decode completely (which makes the thumbnail), then
 replaces all of the track's pictures with it as the front cover, and
 checks it reads back.

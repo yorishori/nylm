@@ -1171,35 +1171,15 @@ function plannedPictures(t) {
 }
 
 /*
- * The album's pictures: each stored picture once, with how many tracks have
- * it, and the new cover (not written yet) first if there is one.
- */
-function albumPictures(tracks) {
-  const found = new Map();
-  for (const t of tracks) {
-    for (const p of t.pictures) {
-      if (!found.has(p.hash)) found.set(p.hash, { ...p, tracks: new Set() });
-      found.get(p.hash).tracks.add(t.id);
-    }
-  }
-  const pending = tracks.filter((t) => COVER_FIELD in t.pending);
-  return {
-    next: pending.length ? { hash: pending[0].pending[COVER_FIELD], tracks: pending.length } : null,
-    stored: [...found.values()],
-  };
-}
-
-/*
  * The buttons under the album's cover. Change cover…: a picture file is
  * made a JPEG here (see makeCover), shown in a dialog, and queued for
- * every track of album id. Use this cover on all tracks (only while the
- * tracks' pictures differ): the cover shown, a JPEG the write service
- * takes as it is, is queued by its hash; any other is made a JPEG and
- * shown first, like a file.
+ * every track of album id. Write to every track…: the cover shown, made
+ * again a plain JPEG of at most COVER_SIDE pixels (many DAPs show no
+ * progressive or very large JPEG), shown and queued the same way: as new
+ * bytes it is written into every track, also those that have it already.
  */
 function coverButtons(id, tracks, row, readOnly) {
   if (readOnly) return null;
-  const { next, stored } = albumPictures(tracks);
   const file = el("input", { type: "file", accept: "image/*", hidden: true });
   const choose = el("button", { class: "btn", type: "button", onclick: () => file.click() },
                     "Change cover…");
@@ -1254,21 +1234,17 @@ function coverButtons(id, tracks, row, readOnly) {
       setStatus(err.message, true);
     }
   });
-  const shown = !next && row.mixed_art ? stored.find((p) => p.hash === row.cover) : null;
-  const useAll = shown && shown.mime !== null ? el("button", {
+  const writeAll = row.cover ? el("button", {
     class: "btn", type: "button",
-    title: "Makes it every track's only picture (queued until written).",
-    onclick: () => working(useAll, async () => {
-      if (shown.mime === "image/jpeg" && shown.size <= COVER_BYTES) {
-        queued(await api("POST", "/api/music/cover", { album: id, hash: shown.hash }));
-      } else {
-        const r = await fetch(artUrl(shown.hash, "full"), { credentials: "same-origin" });
-        if (!r.ok) throw new Error(`The picture could not be loaded (${r.status}).`);
-        await showPreview(await r.blob(), useAll);
-      }
+    title: "Writes this cover into every track's file again, as a plain JPEG every player " +
+           "shows (queued until saved).",
+    onclick: () => working(writeAll, async () => {
+      const r = await fetch(artUrl(row.cover, "full"), { credentials: "same-origin" });
+      if (!r.ok) throw new Error(`The cover could not be loaded (${r.status}).`);
+      await showPreview(await r.blob(), writeAll);
     }).catch(handleError),
-  }, "Use this cover on all tracks") : null;
-  return el("div", { class: "actions cover-actions" }, choose, useAll, file);
+  }, "Write to every track…") : null;
+  return el("div", { class: "actions cover-actions" }, choose, writeAll, file);
 }
 
 function trackOrder(a, b) {
