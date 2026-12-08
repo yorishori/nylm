@@ -18,7 +18,7 @@ JOBS_LOCK=/usr/local/lib/nylm/jobs
 # nylm's jobs: the units the action job-start starts (and the backup job of
 # each entry in NYLM_BACKUP). Must match src/jobs.c.
 NYLM_JOB_UNITS="nylm-music-scan.service nylm-music-write.service nylm-music-move.service
-nylm-qobuz.service nylm-musicbrainz@ids.service nylm-musicbrainz@genres.service
+nylm-music-bpm.service nylm-qobuz.service nylm-musicbrainz@ids.service nylm-musicbrainz@genres.service
 nylm-navidrome-sync.service nylm-dap-sync.service nylm-disk-usage.service nylm-backup@nylm.service"
 
 # nylm's own units: their logs are always shown.

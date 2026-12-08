@@ -60,6 +60,7 @@ browser ── HTTPS ─> nylm ──> /api/*  router ──> handler ──> SQ
 | `src/music.c`     | music folder, lock, `nylm music-scan` and `music-write`  |
 | `src/move.c`      | the naming rule, `nylm music-move`                       |
 | `src/dupes.c`     | when two names are the same, for the duplicates          |
+| `src/bpm.c`       | `nylm music-bpm`: the tempo in a track's audio (ffmpeg decodes) |
 | `src/checks.c`    | what is worth a look in an album, though no rule breaks   |
 | `src/languages.c` | the languages as genres (MusicBrainz, the checks)        |
 | `src/qobuz.c`     | Qobuz without the network: links, login, bundle, tags    |
@@ -368,7 +369,16 @@ batch. Date to year (`fix/years`): a date that is more than a year
 ("2011-05-03") becomes the year it starts with; an album with a date that
 does not start with one is left alone. Compilation from the artists
 (`fix/compilations`): an album whose tracks have different artists (case
-aside) is marked a compilation. Composer from the album artist
+aside) is marked a compilation. BPM from the audio (`fix/bpm`): each track
+without a BPM gets the one `nylm music-bpm` found in its audio. That job
+(`nylm-music-bpm.service`; Analyze…, `POST /api/music/bpm/start`, the
+password, audited; how far it is: `GET /api/music/bpm`) holds the library
+lock shared and, for each track without a BPM not analysed yet, has
+ffmpeg decode its first 2 minutes to 11025 Hz mono, then finds the beat
+(the rise of each 93 ms frame's loudness, 12 ms apart, and its
+autocorrelation from 60 to 200 BPM, the tempo nearer 120 preferred), and
+keeps it in `bpm_results` (none, with why, for a track shorter than 10 s
+or without a steady beat). It reads the files and writes none. Composer from the album artist
 (`fix/composers`): each track without a composer gets its album artist;
 compilations are not changed, an album without an album artist is left
 alone. The album page's
@@ -866,6 +876,7 @@ sudo systemctl start nylm-dap-sync     # copy the queued selection to the mounte
 sudo systemctl start nylm-musicbrainz@ids     # MusicBrainz album ids, 10 albums
 sudo systemctl start nylm-musicbrainz@genres  # genres from MusicBrainz, 10 albums
 sudo systemctl start nylm-navidrome-sync      # Navidrome scans; nylm reads its songs
+sudo systemctl start nylm-music-bpm  # find the BPM of the tracks without one
 systemctl list-timers 'nylm-*'         # the nightly scan, lookups and Navidrome sync
 journalctl -u 'nylm-dap-plug@*'        # what a DAP did when it was plugged in
 sudo -u nylm env NYLM_DATA=/mnt/data/nylm NYLM_MUSIC=/mnt/data/music \
@@ -902,5 +913,5 @@ Build needs `gcc`, `make` and the system libraries `sqlite` (3.44+), `cjson`,
 `libjpeg-turbo`, `libpng` and `zlib`, linked dynamically: `pacman -Syu` brings their
 fixes. `make` builds `nylm`, `nylm-qobuz` and `nylm-musicbrainz`. The server app's root
 actions also use `smartmontools`, `wireguard-tools`, `zstd`, and `rsync` for
-the copy to your PC (`install.sh` installs them; it also removes the
+the copy to your PC, and the BPM job `ffmpeg` (`install.sh` installs them; it also removes the
 actions, jobs and units of nylm's that are no longer in `deploy/`).

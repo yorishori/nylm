@@ -18,6 +18,7 @@ const struct job job_list[] = {
     { "nylm-music-scan.service",         "music",  "Library scan" },
     { "nylm-music-write.service",        "music",  "Writing tags" },
     { "nylm-music-move.service",         "music",  "Moving files" },
+    { "nylm-music-bpm.service",          "music",  "BPM analysis" },
     { "nylm-qobuz.service",              "music",  "Qobuz downloads" },
     { "nylm-musicbrainz@ids.service",    "music",  "MusicBrainz album ids" },
     { "nylm-musicbrainz@genres.service", "music",  "MusicBrainz genres" },

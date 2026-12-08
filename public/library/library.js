@@ -2559,8 +2559,54 @@ function fixSection(key, title, about, controls, path, body, busy, why) {
     last ? fixResult(last, why, queue) : null);
 }
 
+/*
+ * BPM from the audio: how far the analysis is, Analyze… (the job, with the
+ * password; it checks back while it runs), then the fix that queues what
+ * it found.
+ */
+function bpmSection(b, busy) {
+  const running = jobRunning(b.job);
+  const status = el("p", { class: running ? "loading" : "" },
+    running ? [el("span", { class: "spin", "aria-hidden": "true" }), "Listening to the tracks…"]
+      : `${plural(b.with_bpm, "track has", "tracks have")} a BPM, of ${b.tracks}. ` +
+        `${plural(b.analysed, "track was", "tracks were")} analysed, a BPM found for ${b.found}; ` +
+        `${b.to_analyse} still to analyse.`);
+  if (running) {
+    const poll = async () => {
+      if (!status.isConnected) return;
+      try {
+        const now = await api("GET", "/api/music/bpm");
+        if (!status.isConnected) return;
+        if (jobRunning(now.job)) setTimeout(poll, POLL_MS);
+        else {
+          setStatus("BPM analysis finished: preview what it found");
+          refresh();
+        }
+      } catch (err) {
+        handleError(err);
+      }
+    };
+    setTimeout(poll, POLL_MS);
+  }
+  const start = passwordForm("/api/music/bpm/start", {},
+    `ffmpeg decodes the first ${BPM_SECONDS / 60} minutes of each track without a BPM, and nylm ` +
+    "finds its beat. It reads the files and writes none; it takes about a second a track.",
+    "Analyze", "BPM analysis started");
+  const analyze = el("button", { class: "btn", type: "button", disabled: running || busy || !b.to_analyse,
+                                 onclick: () => start.open() }, "Analyze…");
+  return el("div", { class: "stack" }, status,
+    el("div", { class: "actions" }, analyze), start,
+    b.none_found.length ? el("details", { class: "fold-section" },
+      el("summary", {}, `No beat found (the latest ${b.none_found.length})`),
+      el("ul", { class: "small" }, b.none_found.map((x) => el("li", {},
+        navButton(`${x.title ?? "No title"} · ${x.album ?? "No album name"}`, `#/album/${x.track}`, "mini"),
+        " ", el("span", { class: "muted" }, x.note))))) : null);
+}
+
+const BPM_SECONDS = 120; /* of each track decoded (src/bpm.h) */
+
 async function fixesPage() {
-  const o = await api("GET", "/api/music");
+  const [o, bpm] = await Promise.all([api("GET", "/api/music"), api("GET", "/api/music/bpm")]);
   const busy = Boolean(o.busy);
   return shell("fixes", o,
     el("section", { class: "card stack" },
@@ -2579,6 +2625,11 @@ async function fixesPage() {
       "An album whose tracks have different artists is marked a compilation. Featured " +
       "artists count as different: check the preview.",
       null, "/api/music/fix/compilations", () => ({}), busy, "a value breaks the rules."),
+    fixSection("bpm", "BPM from the audio",
+      "Each track without a BPM gets the one found in its audio: first Analyze (it listens " +
+      "to the tracks, in the background), then Preview and Queue what it found. A tempo twice " +
+      "or half as fast fits a beat as well: the one nearer 120 is taken, so check a few.",
+      bpmSection(bpm, busy), "/api/music/fix/bpm", () => ({}), busy, "a value breaks the rules."),
     fixSection("composers", "Composer from the album artist",
       "Each track without a composer gets its album artist as the composer. Compilations " +
       "are not changed; an album without an album artist is left alone.",

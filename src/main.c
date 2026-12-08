@@ -11,6 +11,7 @@
 #include "api.h"
 #include "arena.h"
 #include "auth.h"
+#include "bpm.h"
 #include "dapsync.h"
 #include "db.h"
 #include "json.h"
@@ -195,6 +196,8 @@ static void usage(void)
             "       nylm music-scan PATH scan a folder or file in the music library\n"
             "       nylm music-write     write the pending music tag changes\n"
             "       nylm music-move      move the music files to where their tags put them\n"
+            "       nylm music-bpm       find the BPM of the tracks without one in their\n"
+            "                            audio (ffmpeg decodes it)\n"
             "       nylm navidrome-sync  have Navidrome scan, then read its songs and\n"
             "                            albums (added, starred) into the cache\n"
             "       nylm dap-sync        copy the queued selection to the DAP mounted at\n"
@@ -235,6 +238,7 @@ int main(int argc, char **argv)
     if ((argc > 2 && !scan_path && !plug) || (argc == 2 && strcmp(cmd, "dap-plug") == 0) ||
         (argc == 2 && strcmp(cmd, "set-password") != 0 && strcmp(cmd, "music-scan") != 0 &&
          strcmp(cmd, "music-write") != 0 && strcmp(cmd, "music-move") != 0 &&
+         strcmp(cmd, "music-bpm") != 0 &&
          strcmp(cmd, "navidrome-sync") != 0 && strcmp(cmd, "dap-sync") != 0)) {
         usage();
         return 2;
@@ -268,6 +272,7 @@ int main(int argc, char **argv)
             rc = strcmp(cmd, "music-scan") == 0       ? music_scan(scan_path ? argv[2] : NULL)
                  : strcmp(cmd, "music-write") == 0    ? music_write()
                  : strcmp(cmd, "navidrome-sync") == 0 ? navidrome_sync()
+                 : strcmp(cmd, "music-bpm") == 0      ? music_bpm()
                                                       : music_move();
         }
     } else {
